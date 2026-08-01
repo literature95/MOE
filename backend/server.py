@@ -387,6 +387,69 @@ async def workspace_search(ws_path: str = "", q: str = "", limit: int = 100, sho
     return {"results": results}
 
 
+@app.get("/api/workspace/search-content")
+async def workspace_search_content(ws_path: str = "", q: str = "", limit: int = 50, show_all: bool = False):
+    """按文件内容搜索，返回匹配文件、行号和简短预览。"""
+    if not ws_path or not q.strip():
+        return {"results": []}
+    base = Path(ws_path).resolve()
+    if not base.exists() or not base.is_dir():
+        return {"results": []}
+
+    query = q.strip().lower()
+    results = []
+    limit = max(1, min(limit, 100))
+
+    try:
+        for path in base.rglob("*"):
+            if not path.is_file():
+                continue
+            if _entry_ignored(path.name, show_all):
+                continue
+            try:
+                rel = str(path.relative_to(base)).replace(os.sep, "/")
+            except Exception:
+                continue
+            try:
+                size = path.stat().st_size
+            except OSError:
+                size = 0
+            if size > MAX_READ_BYTES:
+                continue
+            try:
+                raw = path.read_bytes()
+            except Exception:
+                continue
+            if b"\x00" in raw[:8192]:
+                continue
+            try:
+                text = raw.decode("utf-8", errors="replace")
+            except Exception:
+                continue
+            if query not in text.lower():
+                continue
+
+            for line_no, line in enumerate(text.splitlines(), 1):
+                if query in line.lower():
+                    preview = line.strip()
+                    if len(preview) > 180:
+                        preview = preview[:177] + "..."
+                    results.append({
+                        "path": rel,
+                        "type": "file",
+                        "name": path.name,
+                        "line": line_no,
+                        "content": preview,
+                    })
+                    break
+            if len(results) >= limit:
+                break
+    except Exception:
+        pass
+
+    return {"results": results}
+
+
 @app.get("/api/workspace/read")
 async def workspace_read(ws_path: str = "", file_path: str = ""):
     if not ws_path or not file_path:

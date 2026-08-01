@@ -79,6 +79,30 @@ export async function fetchSubTree(wsPath: string, dirPath: string): Promise<any
   }
 }
 
+export async function searchWorkspace(wsPath: string, query: string, limit = 50): Promise<any[]> {
+  if (!wsPath || !query.trim()) return []
+  try {
+    const res = await fetchWithRetry(`${BASE}/api/workspace/search?ws_path=${encodeURIComponent(wsPath)}&q=${encodeURIComponent(query)}&limit=${limit}`)
+    const data = await res.json()
+    return data.results || []
+  } catch (e) {
+    console.warn('[api] searchWorkspace failed:', e)
+    return []
+  }
+}
+
+export async function searchWorkspaceContent(wsPath: string, query: string, limit = 50): Promise<any[]> {
+  if (!wsPath || !query.trim()) return []
+  try {
+    const res = await fetchWithRetry(`${BASE}/api/workspace/search-content?ws_path=${encodeURIComponent(wsPath)}&q=${encodeURIComponent(query)}&limit=${limit}`)
+    const data = await res.json()
+    return data.results || []
+  } catch (e) {
+    console.warn('[api] searchWorkspaceContent failed:', e)
+    return []
+  }
+}
+
 export async function fetchFileContent(wsPath: string, filePath: string): Promise<string> {
   try {
     const res = await fetchWithRetry(`${BASE}/api/workspace/read?ws_path=${encodeURIComponent(wsPath)}&file_path=${encodeURIComponent(filePath)}`)

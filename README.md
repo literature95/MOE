@@ -1,234 +1,156 @@
 # MOE Agent
 
-MOE Agent 是一款桌面 AI 助手，提供对话式交互、文件工作区、网页工作区、技能系统和记忆持久化。
+MOE Agent 是一款面向开发者的桌面 AI 助手，目标是把“聊天、工作区理解、文件操作、技能扩展”整合成一个可直接使用的本地智能代理。
 
-## 架构
+## 项目定位
 
+当前版本已经具备一套可运行的基础能力：让模型能够在上下文中读取、理解并操作本地工作区文件，同时通过技能机制增强任务执行能力。
+
+## 核心能力
+
+- 基于 SSE 的流式对话
+- 多模型配置与切换
+- 角色预设与自定义系统提示词
+- 文件工作区支持：目录树、文件阅读、内容注入
+- 文件工具调用：读取、写入、编辑、搜索、列举
+- 技能系统：自动触发、模型覆盖、能力注入
+- 会话记忆、用量统计、摘要压缩
+- Electron 桌面应用启动与网页视图嵌入
+
+## 架构概览
+
+```text
+React / TypeScript 前端
+        │
+        ▼
+Electron 主进程
+  - 启动 Python 后端
+  - 管理窗口与 WebContentsView
+  - 处理文件选择与 IPC
+        │
+        ▼
+FastAPI 后端（Python）
+  - SSE 流式聊天
+  - 工作区工具调用
+  - 技能加载与触发
+  - 会话与记忆管理
 ```
-┌────────────────────────────────────────────────────┐
-│                  Electron                           │
-│  ┌────────────────────────┐  ┌──────────────────┐  │
-│  │  主进程 (main.js)       │  │  渲染进程          │  │
-│  │  - Python 子进程管理    │◀─┤  (React + Vite)   │  │
-│  │  - WebContentsView     │  │  - ChatPage       │  │
-│  │  - 文件对话框           │  │  - FileTree       │  │
-│  │  - IPC 桥接            │  │  - FileEditor     │  │
-│  │  - 窗口管理             │  │  - 环境/设置面板   │  │
-│  └──────────┬─────────────┘  └────────┬─────────┘  │
-│             │                         │            │
-│             │     HTTP (127.0.0.1:8720)             │
-│             └────────────┬────────────┘            │
-└──────────────────────────┼─────────────────────────┘
-                           │
-┌──────────────────────────┼─────────────────────────┐
-│              Python FastAPI 后端                     │
-│  ┌──────────┐  ┌──────────────┐  ┌──────────────┐  │
-│  │  Chat    │  │  Skills      │  │  Store       │  │
-│  │  (SSE)   │  │  - 解析      │  │  - SQLite    │  │
-│  │  - 流式   │  │  - 注入      │  │  - 会话      │  │
-│  │  - 工具   │  │  - 触发      │  │  - 记忆      │  │
-│  │  - @file │  │  - model     │  │              │  │
-│  └──────────┘  │    覆盖       │  │              │  │
-│                 └──────────────┘  └──────────────┘  │
-│  ┌──────────────────────────────────────────────┐   │
-│  │  模型 (OpenAI / Anthropic / DeepSeek 等)      │   │
-│  └──────────────────────────────────────────────┘   │
-└─────────────────────────────────────────────────────┘
-```
 
-## 功能
+## 技术栈
 
-### 聊天界面
-- 基于 SSE 的流式响应
-- 选择卡片 — LLM 可通过 ```choices 提供多个方案
-- 角色预设（编程/翻译/审查/通用）+ 自定义提示词
-- 模型切换器，多配置保存
-- 60 秒超时保护
-
-### 工作空间
-支持两种工作空间类型，环境面板自动适配：
-
-- **文件夹工作空间** — 选择本地目录，显示文件树
-  - 文件树懒加载（按需展开子目录）
-  - 文件搜索过滤
-  - 多选文件加入上下文（`@file:path` 格式）
-  - 路径穿越防护
-- **网页工作空间** — 输入 URL，内置浏览器
-  - Electron 环境：原生 `WebContentsView` 渲染
-  - 浏览器环境：服务端 HTML 抓取降级
-  - 后退/前进/刷新导航
-  - 选中文本发送到 AI
-
-### 文件工具
-- **read_file** — 读取文件内容
-- **write_file** — 创建/覆写文件
-- **edit_file** — 查找替换
-- **list_files** — 通配符列出文件
-- **grep** — 文件内容搜索
-
-### 技能系统
-- 以目录组织 `SKILL.md` 文件
-- 解析 `## triggers`（自动触发关键词）
-- 解析 `## model`（模型覆盖）
-- 技能激活时注入系统提示词
-- 日志记录激活事件和触发词
-
-### 记忆持久化
-- SQLite 存储对话记录
-- 三种模式：关闭 / 基础（N 轮）/ 总结
-- 基于 `session_id` 的会话隔离
-- 记忆用量环形指示器
-
-### 首次设置向导
-4 步引导：模型 → 角色 → 记忆 → 技能
+- 前端：React 18 + TypeScript + Vite + Tailwind CSS + Zustand
+- 后端：FastAPI + Uvicorn + LangChain + SSE Starlette
+- 桌面：Electron
+- 依赖管理：npm + pip
 
 ## 快速开始
 
 ### 环境要求
+
 - Node.js >= 18
 - Python >= 3.10
 
-### 安装
+### 安装依赖
 
 ```bash
-# 前端依赖
 npm install
 
-# 后端依赖
 cd backend
 pip install -r requirements.txt
 cd ..
 ```
 
-### 运行
+### 启动服务
 
 ```bash
-# 终端 1: 启动 Python 后端
 cd backend
 python -m uvicorn server:app --host 127.0.0.1 --port 8720
-
-# 终端 2: 启动桌面应用
-npm run dev:electron
 ```
 
-Electron 主进程会自动检测后端健康状态，后端未就绪时显示等待界面。
-
-### 构建
+### 启动桌面应用
 
 ```bash
-npx vite build
+npm run dev:electron
 ```
 
 ## 项目结构
 
-```
+```text
 MOE/
-├── electron/
-│   ├── main.js              # Electron 主进程
-│   ├── preload.js           # IPC 桥接
-│   └── webview-preload.js   # WebContentsView 注入
-├── src/
-│   ├── App.tsx              # 根组件 + 首次设置向导
-│   ├── main.tsx             # React 入口
-│   ├── api.ts               # 后端 API 客户端
-│   ├── store.ts             # Zustand 状态管理
-│   ├── roles.ts             # 角色预设管理
-│   ├── index.css            # Tailwind + CSS 变量
-│   ├── pages/
-│   │   └── ChatPage.tsx     # 主聊天界面 + 面板
-│   └── components/
-│       ├── FileTree.tsx     # 递归目录树（懒加载）
-│       └── FileEditor.tsx   # 文件查看/编辑
-├── backend/
-│   ├── server.py            # FastAPI 服务（所有端点）
-│   ├── requirements.txt     # Python 依赖
-│   ├── models/
-│   │   ├── base.py          # LLM 工厂
-│   │   ├── providers.py     # 模型提供商列表
-│   │   └── usage.py         # API 用量追踪
-│   ├── tools/
-│   │   └── workspace.py     # 文件工具实现
-│   ├── skills/
-│   │   ├── manager.py       # SKILL.md 加载/解析
-│   │   └── base.py          # Skill 数据模型
-│   └── store/
-│       └── memory.py        # SQLite 会话持久化
-├── skills/                  # 用户技能目录
-├── package.json
-├── vite.config.ts
-├── tsconfig.json
-├── tailwind.config.js
-└── postcss.config.js
+├── electron/           # Electron 主进程与 preload
+├── src/                # React 前端
+│   ├── App.tsx         # 根组件与首次设置引导
+│   ├── api.ts          # 后端 API 客户端
+│   ├── store.ts        # 状态管理
+│   └── pages/          # 聊天页与界面模块
+├── backend/            # FastAPI 后端
+│   ├── server.py       # HTTP / SSE 入口
+│   ├── models/         # 模型工厂与提供商配置
+│   ├── skills/         # 技能加载与解析
+│   ├── tools/          # 工作区工具实现
+│   └── store/          # 会话与记忆存储
+├── skills/             # 用户技能目录
+└── README.md
 ```
+
+## 使用方式
+
+### 文件工作区
+
+- 选择本地目录后即可查看文件树
+- 支持按目录展开与文件过滤
+- 支持通过 `@file:relative/path` 把文件内容注入到上下文中
+- 后端对路径访问进行越界保护
+
+### 网页工作区
+
+- 可在 Electron 中打开网页视图
+- 支持前进、后退、刷新和导航
+- 支持提取网页内容并送入模型上下文
+
+### 技能系统
+
+- 将技能放在 `skills/` 下的独立目录中
+- 目录内包含 `SKILL.md`
+- 支持 `## triggers`、`## model`、`## tools` 等元信息
+
+## 记忆与会话
+
+- 会话记录默认保存在 `~/.moe-agent/sessions`
+- 支持 `off`、`basic`、`summary` 三种记忆模式
+- 提供记忆用量查看与摘要压缩接口
+
+## 配置说明
+
+前端配置保存在浏览器本地存储中，键名为 `moe-config`，常见字段包括：
+
+- `provider` / `baseUrl` / `apiKey` / `model`
+- `workspace`：当前工作区路径
+- `activeSkills`：已启用技能
+- `systemPrompt`：自定义系统提示词
+- `memoryMode` / `memoryTurns`：记忆策略
+- `sessionId`：当前会话 ID
 
 ## API 端点
 
-| 方法 | 路径 | 说明 |
-|------|------|------|
-| GET | `/api/health` | 健康检查 |
-| POST | `/api/test` | 测试 LLM 连接 |
-| GET | `/api/skills` | 列出可用技能 |
-| POST | `/api/chat` | SSE 流式聊天 |
-| GET | `/api/models/providers` | 模型提供商列表 |
-| GET | `/api/models/usage` | API 用量统计 |
-| GET | `/api/messages` | 获取会话历史 |
-| GET | `/api/sessions` | 历史会话列表 |
-| GET | `/api/memory/usage` | 记忆用量 |
-| POST | `/api/memory/compress` | 压缩记忆 |
-| GET | `/api/workspace/tree` | 工作区文件列表（浅层） |
-| GET | `/api/workspace/subtree` | 子目录文件列表（懒加载） |
-| GET | `/api/workspace/read` | 读取文件内容 |
-| POST | `/api/workspace/write` | 写入文件内容 |
-| GET | `/api/web/fetch` | 抓取网页内容 |
+后端主要提供以下接口：
 
-## 配置
-
-保存在 `localStorage`，key 为 `moe-config`。
-
-```typescript
-interface AppConfig {
-  provider: string            // 'openai' | 'anthropic' | ...
-  baseUrl: string
-  apiKey: string
-  model: string
-  temperature: number
-  workspace: string           // 文件夹路径 或 http(s):// URL
-  workspaceFiles: string[]
-  activeSkills: string[]
-  systemPrompt: string
-  roleId: string | null
-  models: ModelEntry[]
-  memoryMode: 'off' | 'basic' | 'summary'
-  memoryTurns: number
-  webSearchEnabled: boolean
-  webSearchEngine: string
-  webSearchApiKey: string
-  sessionId: string
-}
-```
+- `GET /api/health`：健康检查
+- `POST /api/test`：测试模型连通性
+- `POST /api/chat`：SSE 流式聊天
+- `GET /api/workspace/tree` / `subtree` / `read` / `write`：工作区文件操作
+- `GET /api/web/fetch`：抓取网页内容
+- `GET /api/messages` / `GET /api/sessions`：会话历史
+- `GET /api/memory/usage` / `POST /api/memory/compress`：记忆管理
 
 ## 后续计划
 
-### 短期
-- [ ] `@` 提及自动补全（文件路径 / 技能名）
-- [ ] Webview 拖拽调整大小
-- [ ] 对话历史侧边栏
+- `@` 提及补全（文件路径 / 技能名）
+- Webview 拖拽调整大小
+- 文件编辑器语法高亮
+- 多会话管理（重命名、删除、导出）
+- 技能市场与插件体系
 
-### 中期
-- [ ] 文件编辑器语法高亮
-- [ ] 多会话管理（重命名/删除/导出）
-- [ ] 技能市场（在线下载）
-- [ ] 系统托盘 + 全局快捷键
-- [ ] Markdown 渲染优化（代码复制、表格）
-
-### 长期
-- [ ] 插件系统（第三方扩展）
-- [ ] MCP 协议支持
-- [ ] 本地模型（Ollama / llama.cpp）
-- [ ] 内置终端
-- [ ] 工作空间快照与恢复
-- [ ] 多语言界面
-
-## 许可
+## 许可证
 
 MIT

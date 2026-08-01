@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, useCallback, memo } from 'react'
 import { useStore, type Choice, type Message, type ToolStep } from '../store'
-import { chatStream, testConnection, fetchSkills, fetchFileTree, fetchFileContent, webFetchContent, fetchProviders, fetchUsage, fetchMessages, fetchSessions, fetchMemoryUsage } from '../api'
+import { chatStream, testConnection, fetchSkills, fetchFileTree, fetchFileContent, webFetchContent, fetchProviders, fetchUsage, fetchMessages, fetchSessions, fetchMemoryUsage, searchWorkspace, searchWorkspaceContent } from '../api'
 
 import { loadRoles, addRole, updateRole, deleteRole, getRoleById } from '../roles'
 import { Zap, Settings, Folder, Send, Globe, Square } from 'lucide-react'
@@ -521,10 +521,16 @@ function EnvironmentPanel({ config, setConfig, selectedFiles, setSelectedFiles, 
   const [tree, setTree] = useState<any[]>([])
   const [treeLoading, setTreeLoading] = useState(false)
   const [fileSearch, setFileSearch] = useState('')
+  const [searchMode, setSearchMode] = useState<'path' | 'content'>('path')
+  const [searchResults, setSearchResults] = useState<any[]>([])
+  const [searchLoading, setSearchLoading] = useState(false)
+  const [recentFiles, setRecentFiles] = useState<string[]>([])
   const [webUrlInput, setWebUrlInput] = useState('')
+  const [webHistory, setWebHistory] = useState<string[]>([])
   const [webResult, setWebResult] = useState<{ title: string; content: string } | null>(null)
   const [webError, setWebError] = useState('')
   const [webLoading, setWebLoading] = useState(false)
+  const [webPageState, setWebPageState] = useState<{ title: string; url: string; canGoBack: boolean; canGoForward: boolean } | null>(null)
   const [workspaceTab, setWorkspaceTab] = useState<'folder' | 'web'>('folder')
   const panelRef = useRef<HTMLDivElement>(null)
   const cleanupRef = useRef<(() => void) | null>(null)
@@ -545,6 +551,21 @@ function EnvironmentPanel({ config, setConfig, selectedFiles, setSelectedFiles, 
   }, [config.workspace])
 
   useEffect(() => {
+    try {
+      const saved = localStorage.getItem('moe-recent-files')
+      if (saved) setRecentFiles(JSON.parse(saved))
+    } catch {
+      setRecentFiles([])
+    }
+    try {
+      const savedHistory = localStorage.getItem('moe-web-history')
+      if (savedHistory) setWebHistory(JSON.parse(savedHistory))
+    } catch {
+      setWebHistory([])
+    }
+  }, [])
+
+  useEffect(() => {
     if (!webviewActive) return
     const ea = (window as any).electronAPI
     if (!ea?.webview?.onParentResize) return
@@ -561,6 +582,22 @@ function EnvironmentPanel({ config, setConfig, selectedFiles, setSelectedFiles, 
     return cleanup
   }, [webviewActive])
 
+  useEffect(() => {
+    if (!webviewActive) return
+    const ea = (window as any).electronAPI
+    if (!ea?.webview?.onNavigated) return
+    const cleanup = ea.webview.onNavigated((data: any) => {
+      setWebPageState({
+        title: data?.title || '加载中...',
+        url: data?.url || '',
+        canGoBack: !!data?.canGoBack,
+        canGoForward: !!data?.canGoForward,
+      })
+      setWebLoading(false)
+    })
+    return cleanup
+  }, [webviewActive])
+
   const toggleSelect = (path: string) => {
     setSelectedFiles((prev: Set<string>) => {
       const next = new Set(prev)
@@ -570,9 +607,36 @@ function EnvironmentPanel({ config, setConfig, selectedFiles, setSelectedFiles, 
     })
   }
 
+  const normalizeWebUrl = (value: string) => {
+    const trimmed = value.trim()
+    if (!trimmed) return ''
+    if (/^https?:\/\//i.test(trimmed) || /^mailto:/i.test(trimmed)) return trimmed
+    return `https://${trimmed}`
+  }
+
+  const saveWebHistory = (url: string) => {
+    if (!url) return
+    setWebHistory((prev) => {
+      const next = [url, ...prev.filter((item) => item !== url)].slice(0, 8)
+      try {
+        localStorage.setItem('moe-web-history', JSON.stringify(next))
+      } catch {
+        // ignore
+      }
+      return next
+    })
+  }
+
   function openWebPage(url: string) {
+    const normalized = normalizeWebUrl(url)
+    if (!normalized) return
+    setWebUrlInput(normalized)
     setWebError('')
     setWebResult(null)
+    setWebLoading(true)
+    setWebPageState({ title: '加载中...', url: normalized, canGoBack: false, canGoForward: false })
+    saveWebHistory(normalized)
+    setConfig({ workspace: normalized })
     const ea = (window as any).electronAPI
     if (ea?.webview && panelRef.current) {
       const rect = panelRef.current.getBoundingClientRect()
@@ -581,15 +645,14 @@ function EnvironmentPanel({ config, setConfig, selectedFiles, setSelectedFiles, 
         width: window.innerWidth - rect.width,
         height: window.innerHeight - 60,
       }
-      ea.webview.open(url, webviewBounds)
+      ea.webview.open(normalized, webviewBounds)
       if (cleanupRef.current) cleanupRef.current()
       cleanupRef.current = ea.webview.onSelection((data: any) => {
         appendToInput(`[${data.url}]\n${data.text}`)
       })
       setWebviewActive(true)
     } else {
-      setWebLoading(true)
-      webFetchContent(url).then(res => {
+      webFetchContent(normalized).then(res => {
         if (res.error) setWebError(res.error)
         else setWebResult({ title: res.title, content: res.content })
       }).catch((e: any) => {
@@ -612,6 +675,48 @@ function EnvironmentPanel({ config, setConfig, selectedFiles, setSelectedFiles, 
       openWebPage(config.workspace)
     }
   }, [config.workspace])
+
+  const saveRecentFiles = (items: string[]) => {
+    try {
+      localStorage.setItem('moe-recent-files', JSON.stringify(items))
+    } catch {
+      // ignore
+    }
+  }
+
+  const addRecentFile = (filePath: string) => {
+    if (!filePath) return
+    setRecentFiles((prev) => {
+      const next = [filePath, ...prev.filter((p) => p !== filePath)].slice(0, 8)
+      saveRecentFiles(next)
+      return next
+    })
+  }
+
+  const handleOpenFile = (filePath: string) => {
+    addRecentFile(filePath)
+    onFileSelect(filePath)
+  }
+
+  const handleSearch = async (value: string) => {
+    setFileSearch(value)
+    if (!config.workspace || !value.trim()) {
+      setSearchResults([])
+      return
+    }
+    setSearchLoading(true)
+    try {
+      const results = searchMode === 'path'
+        ? await searchWorkspace(config.workspace, value, 50)
+        : await searchWorkspaceContent(config.workspace, value, 50)
+      setSearchResults(results)
+    } catch (e) {
+      console.warn('[search] failed', e)
+      setSearchResults([])
+    } finally {
+      setSearchLoading(false)
+    }
+  }
 
   const pickFolder = async () => {
     if ((window as any).electronAPI) {
@@ -641,7 +746,7 @@ function EnvironmentPanel({ config, setConfig, selectedFiles, setSelectedFiles, 
   const setWebWorkspace = () => {
     if (webUrlInput.trim()) {
       closeWebview()
-      setConfig({ workspace: webUrlInput })
+      openWebPage(webUrlInput)
     }
   }
 
@@ -691,23 +796,38 @@ function EnvironmentPanel({ config, setConfig, selectedFiles, setSelectedFiles, 
               )}
               {/* 网页工作空间 */}
               {workspaceTab === 'web' && (
-                <div className="flex gap-2">
-                  <input value={webUrlInput} onChange={e => { setWebUrlInput(e.target.value); setWebError('') }}
-                    onKeyDown={e => { if (e.key === 'Enter') setWebWorkspace() }}
-                    placeholder="输入网址..."
-                    className="flex-1 px-2.5 py-1.5 rounded-lg border text-xs"
-                    style={{ background: 'var(--bg)', color: 'var(--text)', borderColor: 'var(--border)' }} />
-                  <button onClick={setWebWorkspace}
-                    className="px-3 py-1.5 rounded-lg text-xs text-white"
-                    style={{ background: 'var(--accent)' }}>
-                    打开网页
-                  </button>
+                <div className="space-y-2">
+                  <div className="flex gap-2">
+                    <input value={webUrlInput} onChange={e => { setWebUrlInput(e.target.value); setWebError('') }}
+                      onKeyDown={e => { if (e.key === 'Enter') setWebWorkspace() }}
+                      placeholder="输入网址或域名..."
+                      className="flex-1 px-2.5 py-1.5 rounded-lg border text-xs"
+                      style={{ background: 'var(--bg)', color: 'var(--text)', borderColor: 'var(--border)' }} />
+                    <button onClick={setWebWorkspace}
+                      className="px-3 py-1.5 rounded-lg text-xs text-white"
+                      style={{ background: 'var(--accent)' }}>
+                      打开网页
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap gap-1">
+                    {['https://www.google.com', 'https://developer.mozilla.org', 'https://github.com', 'https://www.bing.com'].map((item) => (
+                      <button key={item} onClick={() => { setWebUrlInput(item); setWebWorkspace() }} className="px-2 py-1 rounded-full text-[10px]" style={{ background: 'var(--bg-secondary)', color: 'var(--text-tertiary)' }}>{item.replace('https://', '')}</button>
+                    ))}
+                  </div>
                 </div>
               )}
             </div>
           ) : isWeb ? (
             <div className="space-y-3">
               <div className="text-xs font-medium" style={{ color: 'var(--text-tertiary)' }}>网页工作空间</div>
+              <div className="rounded-lg border p-2 text-[11px] space-y-1" style={{ background: 'var(--card-bg)', borderColor: 'var(--border)' }}>
+                <div className="font-medium truncate">{webPageState?.title || '未加载页面'}</div>
+                <div className="truncate" style={{ color: 'var(--text-tertiary)' }}>{webPageState?.url || config.workspace}</div>
+                <div className="flex gap-2 text-[10px]" style={{ color: 'var(--text-tertiary)' }}>
+                  <span>后退 {webPageState?.canGoBack ? '可用' : '不可用'}</span>
+                  <span>前进 {webPageState?.canGoForward ? '可用' : '不可用'}</span>
+                </div>
+              </div>
               <div className="flex gap-2">
                 <input value={webUrlInput || config.workspace} onChange={e => { setWebUrlInput(e.target.value); setWebError('') }}
                   onKeyDown={e => { if (e.key === 'Enter') openWebPage(webUrlInput || config.workspace) }}
@@ -719,6 +839,16 @@ function EnvironmentPanel({ config, setConfig, selectedFiles, setSelectedFiles, 
                   {webLoading ? '...' : '前往'}
                 </button>
               </div>
+              {webHistory.length > 0 && (
+                <div className="space-y-1">
+                  <div className="text-[10px] font-medium" style={{ color: 'var(--text-tertiary)' }}>最近访问</div>
+                  <div className="flex flex-wrap gap-1">
+                    {webHistory.map((item) => (
+                      <button key={item} onClick={() => openWebPage(item)} className="px-2 py-1 rounded-full text-[10px] max-w-full truncate" style={{ background: 'var(--bg-secondary)', color: 'var(--text-tertiary)' }} title={item}>{item}</button>
+                    ))}
+                  </div>
+                </div>
+              )}
               <div className="flex gap-1">
                 <button onClick={() => (window as any).electronAPI?.webview?.goBack()}
                   className="flex-1 py-1.5 rounded-lg text-xs"
@@ -777,15 +907,59 @@ function EnvironmentPanel({ config, setConfig, selectedFiles, setSelectedFiles, 
                   </button>
                 </div>
               </div>
+              <div className="flex gap-1 mb-2">
+                <button onClick={() => setSearchMode('path')} className={`flex-1 py-1 rounded-lg text-[11px] ${searchMode === 'path' ? 'text-white' : ''}`} style={{ background: searchMode === 'path' ? 'var(--accent)' : 'var(--bg-secondary)', color: searchMode === 'path' ? '#fff' : 'var(--text-tertiary)' }}>路径</button>
+                <button onClick={() => setSearchMode('content')} className={`flex-1 py-1 rounded-lg text-[11px] ${searchMode === 'content' ? 'text-white' : ''}`} style={{ background: searchMode === 'content' ? 'var(--accent)' : 'var(--bg-secondary)', color: searchMode === 'content' ? '#fff' : 'var(--text-tertiary)' }}>内容</button>
+              </div>
               <div className="mb-2">
-                <input type="text" placeholder="搜索文件..." value={fileSearch}
-                  onChange={e => setFileSearch(e.target.value)}
+                <input type="text" placeholder={searchMode === 'path' ? '搜索文件或路径...' : '搜索文件内容...'} value={fileSearch}
+                  onChange={e => handleSearch(e.target.value)}
                   className="w-full px-2.5 py-1.5 rounded-lg border text-xs"
                   style={{ background: 'var(--bg)', color: 'var(--text)', borderColor: 'var(--border)' }} />
               </div>
+              <div className="text-[11px] mb-2" style={{ color: 'var(--text-tertiary)' }}>
+                {searchLoading ? '正在搜索...' : fileSearch.trim() ? `找到 ${searchResults.length} 条结果` : '输入关键词即可搜索文件和路径'}
+              </div>
               <div className="max-h-[50vh] overflow-y-auto">
-                <FileTree tree={filterTree(tree, fileSearch)} selected={selectedFiles}
-                  onSelect={onFileSelect} onToggleSelect={toggleSelect} wsPath={config.workspace} />
+                {fileSearch.trim() ? (
+                  <div className="space-y-1">
+                    {searchResults.length === 0 ? (
+                      <div className="text-xs" style={{ color: 'var(--text-tertiary)' }}>没有匹配结果</div>
+                    ) : searchResults.map((item: any, idx: number) => (
+                      <button
+                        key={`${item.type}-${item.path}-${idx}`}
+                        onClick={() => handleOpenFile(item.path)}
+                        className="w-full text-left px-2 py-1.5 rounded-lg border text-xs transition-all hover:opacity-80"
+                        style={{ background: 'var(--card-bg)', borderColor: 'var(--border)', color: 'var(--text)' }}
+                      >
+                        <div className="font-medium truncate">{item.name || item.path}</div>
+                        <div className="text-[10px] mt-0.5" style={{ color: 'var(--text-tertiary)' }}>{item.path}</div>
+                        {item.line != null && (
+                          <div className="text-[10px] mt-1 opacity-70" style={{ color: 'var(--text-secondary)' }}>
+                            第 {item.line} 行: {item.content}
+                          </div>
+                        )}
+                      </button>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {recentFiles.length > 0 && (
+                      <div>
+                        <div className="text-[11px] font-medium mb-1" style={{ color: 'var(--text-tertiary)' }}>最近打开</div>
+                        <div className="space-y-1">
+                          {recentFiles.map((filePath) => (
+                            <button key={filePath} onClick={() => handleOpenFile(filePath)} className="w-full text-left px-2 py-1.5 rounded-lg border text-xs transition-all hover:opacity-80" style={{ background: 'var(--card-bg)', borderColor: 'var(--border)', color: 'var(--text)' }}>
+                              {filePath}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                    <FileTree tree={filterTree(tree, fileSearch)} selected={selectedFiles}
+                      onSelect={handleOpenFile} onToggleSelect={toggleSelect} wsPath={config.workspace} />
+                  </div>
+                )}
               </div>
               {selectedFiles.size > 0 && (
                 <button onClick={onSelectedToContext}
