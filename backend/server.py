@@ -80,6 +80,23 @@ async def models_providers():
     return {"providers": list_providers()}
 
 
+@app.get("/api/skills")
+async def skills_api():
+    root_skills = Path(__file__).resolve().parent.parent / "skills"
+    all_skills = load_skills_from_dir(str(root_skills)) if root_skills.exists() else []
+    payload = []
+    for skill in all_skills:
+        payload.append({
+            "name": skill.name,
+            "description": skill.description,
+            "instructions": skill.instructions,
+            "tools": skill.tools,
+            "triggers": skill.triggers,
+            "model": skill.model,
+        })
+    return {"skills": payload}
+
+
 @app.get("/api/models/usage")
 async def models_usage():
     return get_usage()

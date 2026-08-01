@@ -637,28 +637,12 @@ function EnvironmentPanel({ config, setConfig, selectedFiles, setSelectedFiles, 
     setWebPageState({ title: '加载中...', url: normalized, canGoBack: false, canGoForward: false })
     saveWebHistory(normalized)
     setConfig({ workspace: normalized })
-    const ea = (window as any).electronAPI
-    if (ea?.webview && panelRef.current) {
-      const rect = panelRef.current.getBoundingClientRect()
-      const webviewBounds = {
-        x: rect.width, y: 0,
-        width: window.innerWidth - rect.width,
-        height: window.innerHeight - 60,
-      }
-      ea.webview.open(normalized, webviewBounds)
-      if (cleanupRef.current) cleanupRef.current()
-      cleanupRef.current = ea.webview.onSelection((data: any) => {
-        appendToInput(`[${data.url}]\n${data.text}`)
-      })
-      setWebviewActive(true)
-    } else {
-      webFetchContent(normalized).then(res => {
-        if (res.error) setWebError(res.error)
-        else setWebResult({ title: res.title, content: res.content })
-      }).catch((e: any) => {
-        setWebError(e.message || '请求失败')
-      }).finally(() => setWebLoading(false))
-    }
+    webFetchContent(normalized).then(res => {
+      if (res.error) setWebError(res.error)
+      else setWebResult({ title: res.title, content: res.content })
+    }).catch((e: any) => {
+      setWebError(e.message || '请求失败')
+    }).finally(() => setWebLoading(false))
   }
 
   function closeWebview() {
@@ -826,6 +810,21 @@ function EnvironmentPanel({ config, setConfig, selectedFiles, setSelectedFiles, 
                 <div className="flex gap-2 text-[10px]" style={{ color: 'var(--text-tertiary)' }}>
                   <span>后退 {webPageState?.canGoBack ? '可用' : '不可用'}</span>
                   <span>前进 {webPageState?.canGoForward ? '可用' : '不可用'}</span>
+                </div>
+              </div>
+              <div className="rounded-lg border overflow-hidden" style={{ background: 'var(--card-bg)', borderColor: 'var(--border)' }}>
+                <div className="px-2 py-1 text-[10px] font-medium" style={{ background: 'var(--bg-secondary)', color: 'var(--text-tertiary)' }}>工作区内预览</div>
+                <div className="h-64">
+                  {config.workspace ? (
+                    <iframe
+                      src={config.workspace}
+                      title="workspace-web-preview"
+                      className="w-full h-full border-0"
+                      referrerPolicy="no-referrer"
+                    />
+                  ) : (
+                    <div className="h-full flex items-center justify-center text-[11px]" style={{ color: 'var(--text-tertiary)' }}>输入网址后会在这里显示网页内容</div>
+                  )}
                 </div>
               </div>
               <div className="flex gap-2">
@@ -1527,31 +1526,55 @@ function MemoryTab({ config, setConfig }: any) {
 }
 
 function SkillTab({ config, setConfig, skills, setSkills }: any) {
+  const [query, setQuery] = useState('')
+
+  const visibleSkills = skills.filter((s: any) => {
+    const q = query.trim().toLowerCase()
+    if (!q) return true
+    return [s.name, s.description, ...(s.triggers || []), ...(s.tools || [])].join(' ').toLowerCase().includes(q)
+  })
+
   return (
     <div className="space-y-3">
       <div>
-        <div className="text-xs font-medium mb-2" style={{ color: 'var(--text-tertiary)' }}>可用能力</div>
-        {skills.length === 0 ? (
-          <div className="text-xs" style={{ color: 'var(--text-tertiary)' }}>暂无能力</div>
-        ) : skills.map((s: any) => {
+        <div className="flex items-center justify-between mb-2">
+          <div className="text-xs font-medium" style={{ color: 'var(--text-tertiary)' }}>可用能力</div>
+          <div className="text-[10px]" style={{ color: 'var(--text-tertiary)' }}>{config.activeSkills.length} / {skills.length} 已启用</div>
+        </div>
+        <input
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder="搜索技能、触发词、工具..."
+          className="w-full px-2.5 py-1.5 rounded-lg border text-xs mb-2"
+          style={{ background: 'var(--bg)', color: 'var(--text)', borderColor: 'var(--border)' }}
+        />
+        {visibleSkills.length === 0 ? (
+          <div className="text-xs" style={{ color: 'var(--text-tertiary)' }}>暂无匹配能力</div>
+        ) : visibleSkills.map((s: any) => {
           const active = config.activeSkills.includes(s.name)
           return (
             <button key={s.name} onClick={() => { const updated = active ? config.activeSkills.filter((n: string) => n !== s.name) : [...config.activeSkills, s.name]; setConfig({ activeSkills: updated }) }}
-              className={`w-full text-left px-3 py-2.5 rounded-xl text-sm mb-1 transition-all ${active ? '' : 'opacity-60 hover:opacity-100'}`}
+              className={`w-full text-left px-3 py-2.5 rounded-xl text-sm mb-1 transition-all ${active ? '' : 'opacity-70 hover:opacity-100'}`}
               style={{ background: active ? 'var(--accent)' : 'var(--card-bg)', color: active ? '#fff' : 'var(--text)', border: active ? 'none' : '1px solid var(--border)' }}>
-              <div className="flex items-center gap-2"><span>{active ? '●' : '○'}</span><span className="font-medium">{s.name}</span></div>
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span>{active ? '●' : '○'}</span>
+                  <span className="font-medium">{s.name}</span>
+                </div>
+                <span className="text-[10px] px-1.5 py-0.5 rounded-full" style={{ background: active ? 'rgba(255,255,255,0.16)' : 'var(--bg-secondary)' }}>{active ? '已启用' : '可启用'}</span>
+              </div>
               <div className="text-xs mt-0.5 ml-5 opacity-80">{s.description}</div>
               {s.tools?.length > 0 && (
                 <div className="flex gap-1 mt-1 ml-5 flex-wrap">
                   {s.tools.map((t: string) => (
-                    <span key={t} className="text-[10px] px-1 rounded" style={{background: 'var(--bg-secondary)'}}>🔧 {t}</span>
+                    <span key={t} className="text-[10px] px-1 rounded" style={{background: active ? 'rgba(255,255,255,0.14)' : 'var(--bg-secondary)'}}>🔧 {t}</span>
                   ))}
                 </div>
               )}
               {s.triggers?.length > 0 && (
                 <div className="flex gap-1 mt-0.5 ml-5 flex-wrap">
                   {s.triggers.map((t: string) => (
-                    <span key={t} className="text-[10px] px-1 rounded" style={{background: 'var(--bg-secondary)'}}>⚡ {t}</span>
+                    <span key={t} className="text-[10px] px-1 rounded" style={{background: active ? 'rgba(255,255,255,0.14)' : 'var(--bg-secondary)'}}>⚡ {t}</span>
                   ))}
                 </div>
               )}
