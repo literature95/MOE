@@ -1,0 +1,404 @@
+import { useEffect, useState } from 'react'
+import { useStore } from './store'
+import { checkHealth, fetchSkills, fetchProviders, fetchSessions, fetchMessages } from './api'
+
+import { loadRoles, getRoleById } from './roles'
+import ChatPage from './pages/ChatPage'
+
+export default function App() {
+  const { dark, backendReady, setBackendReady, config, setConfig } = useStore()
+  const [showSetup, setShowSetup] = useState(true)
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', dark)
+  }, [dark])
+
+  useEffect(() => {
+    let cancelled = false
+    const poll = async () => {
+      while (!cancelled) {
+        const ok = await checkHealth()
+        if (ok) { setBackendReady(true); return }
+        await new Promise(r => setTimeout(r, 1000))
+      }
+    }
+    poll()
+    return () => { cancelled = true }
+  }, [setBackendReady])
+
+  return (
+    <div className="h-full w-full flex flex-col" style={{ background: 'var(--bg)' }}>
+      <ChatPage />
+      {showSetup && (
+        <FirstTimeSetup
+          config={config}
+          setConfig={setConfig}
+          onDone={() => setShowSetup(false)}
+        />
+      )}
+      {!showSetup && !backendReady && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center"
+          style={{ background: 'var(--bg)' }}>
+          <div className="text-center space-y-3">
+            <div className="w-6 h-6 border-2 border-t-transparent rounded-full animate-spin mx-auto"
+              style={{ borderColor: 'var(--accent)', borderTopColor: 'transparent' }} />
+            <div className="text-sm" style={{ color: 'var(--text-tertiary)' }}>后端连接中...</div>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
+function FirstTimeSetup({ config, setConfig, onDone }: any) {
+  const [step, setStep] = useState(0)
+  const [skills, setSkills] = useState<any[]>([])
+  const [allRoles, setAllRoles] = useState<any[]>([])
+  const [providers, setProviders] = useState<Record<string, any>>({})
+  const [newProvider, setNewProvider] = useState('openai')
+  const [newBaseUrl, setNewBaseUrl] = useState('https://api.openai.com/v1')
+  const [newApiKey, setNewApiKey] = useState('')
+  const [newModel, setNewModel] = useState('gpt-4o')
+  const [sessions, setSessions] = useState<any[]>([])
+  const [activeCategory, setActiveCategory] = useState<string>('official')
+
+  useEffect(() => {
+    setAllRoles(loadRoles())
+    fetchProviders().then(setProviders).catch(() => {})
+    fetchSkills().then(setSkills).catch(() => {})
+  }, [])
+
+  useEffect(() => {
+    if (config.memoryMode !== 'off') {
+      fetchSessions().then(setSessions).catch(() => {})
+    }
+  }, [config.memoryMode])
+
+  const selectModel = (m: any) => {
+    setNewProvider(m.provider)
+    setNewBaseUrl(m.baseUrl)
+    setNewModel(m.model)
+    setNewApiKey(m.apiKey)
+  }
+
+  const addModel = () => {
+    if (!newModel || !newApiKey) return
+    const existing = config.models.find((m: any) => m.id === `setup-${newProvider}-${newModel}`)
+    const entry = {
+      id: existing ? existing.id : `setup-${newProvider}-${newModel}`,
+      provider: newProvider,
+      label: newBaseUrl.replace('https://', '').split('.')[0] || '自定义',
+      baseUrl: newBaseUrl,
+      apiKey: newApiKey,
+      model: newModel,
+    }
+    const updated = existing
+      ? config.models.map((m: any) => m.id === entry.id ? entry : m)
+      : [...config.models, entry]
+    setConfig({
+      provider: newProvider, baseUrl: newBaseUrl, apiKey: newApiKey, model: newModel,
+      models: updated,
+    })
+    setStep(1)
+    setNewModel(''); setNewBaseUrl(''); setNewApiKey('')
+  }
+
+  const pickProvider = (key: string, info: any) => {
+    setNewProvider(key)
+    setNewBaseUrl(info.base_url || '')
+    setNewModel(info.default_model || 'gpt-4o')
+  }
+
+  const categoryLabels: Record<string, string> = {
+    official: '官方 API',
+    cn_official: '国内官方',
+    aggregator: '聚合平台',
+    third_party: '第三方',
+    local: '本地部署',
+  }
+
+  const categoryOrder = ['official', 'cn_official', 'aggregator', 'third_party', 'local']
+
+  const steps = ['模型', '角色', '记忆', '技能']
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center">
+      <div className="absolute inset-0 bg-black/40 backdrop-blur-sm" />
+      <div className="relative w-[380px] h-[500px] mx-4 rounded-2xl border shadow-xl p-6 overflow-y-auto flex flex-col"
+        style={{ background: 'var(--bg)', borderColor: 'var(--border)' }}>
+        <h1 className="text-lg font-semibold mb-1">MOE Agent</h1>
+        <p className="text-xs mb-4" style={{ color: 'var(--text-tertiary)' }}>
+          {['选择一个模型开始', '选择角色设定', '配置记忆方式', '配置可用技能'][step]}
+        </p>
+
+        {/* 步骤指示器 */}
+        <div className="flex gap-1.5 mb-4 justify-center">
+          {steps.map((label, i) => (
+            <div key={i}
+              className={`flex items-center gap-1 px-3 py-1 rounded-full text-xs transition-all ${
+                step === i ? 'text-white' : 'opacity-40'
+              }`}
+              style={{
+                background: step === i ? 'var(--accent)' : 'var(--bg-secondary)',
+                color: step === i ? '#fff' : 'var(--text)',
+              }}>
+              {i + 1}. {label}
+            </div>
+          ))}
+        </div>
+
+        {/* 内容区域 - 可滚动 */}
+        <div className="flex-1 overflow-y-auto">
+        {/* Step 0: 模型 */}
+        {step === 0 && (
+          <div className="space-y-3">
+            {config.models.length > 0 && (
+              <div>
+                <div className="text-xs font-medium mb-2" style={{ color: 'var(--text-tertiary)' }}>已有模型</div>
+                <div className="space-y-1.5">
+                  {config.models.map((m: any) => (
+                    <button key={m.id} onClick={() => selectModel(m)}
+                      className={`w-full text-left px-3 py-2.5 rounded-xl border text-sm transition-all hover:-translate-y-0.5 hover:shadow-md ${
+                        !m.apiKey ? 'opacity-50' : ''
+                      }`}
+                      style={{ background: 'var(--card-bg)', borderColor: 'var(--border)' }}>
+                      <div className="font-medium">{m.model}</div>
+                      <div className="text-xs opacity-60 mt-0.5">{m.label}</div>
+                      <div className={`text-xs mt-1 ${m.apiKey ? 'text-green-500' : ''}`}
+                        style={{ color: m.apiKey ? '' : 'var(--text-tertiary)' }}>
+                        {m.apiKey ? '✓ 已配置 Key' : '需补充 API Key'}
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+            {Object.keys(providers).length > 0 && (
+              <>
+                {/* 分类标签 */}
+                <div className="flex gap-1 mb-2">
+                  {categoryOrder.map(cat => {
+                    const list = Object.entries(providers).filter(([, v]: any) => v.category === cat)
+                    if (list.length === 0) return null
+                    const isActive = activeCategory === cat
+                    return (
+                      <button key={cat} onClick={() => setActiveCategory(cat)}
+                        className={`flex-1 min-0 px-1 py-1 rounded-lg text-[10px] transition-all truncate ${
+                          isActive ? 'text-white' : ''
+                        }`}
+                        style={{
+                          background: isActive ? 'var(--accent)' : 'var(--card-bg)',
+                          color: isActive ? '#fff' : 'var(--text-tertiary)',
+                          border: isActive ? 'none' : '1px solid var(--border)',
+                        }}>
+                        {categoryLabels[cat] || cat}
+                      </button>
+                    )
+                  })}
+                </div>
+                {/* 当前分类的模型列表 */}
+                {(() => {
+                  const list = Object.entries(providers).filter(([, v]: any) => v.category === activeCategory)
+                  if (list.length === 0) return null
+                  return (
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {list.map(([key, info]: [string, any]) => {
+                        const active = newProvider === key
+                        return (
+                          <button key={key} onClick={() => pickProvider(key, info)}
+                            className={`flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs text-left transition-all ${
+                              active ? 'text-white' : 'hover:opacity-80'
+                            }`}
+                            style={{
+                              background: active ? 'var(--accent)' : 'var(--card-bg)',
+                              border: active ? 'none' : '1px solid var(--border)',
+                              color: active ? '#fff' : 'var(--text)',
+                            }}>
+                            <span style={{ fontSize: 16 }}>{info.icon || '🤖'}</span>
+                            <span className="truncate">{info.name || key}</span>
+                          </button>
+                        )
+                      })}
+                    </div>
+                  )
+                })()}
+              </>
+            )}
+            <div className="p-3 rounded-xl border space-y-2"
+              style={{ background: 'var(--card-bg)', borderColor: 'var(--border)' }}>
+              <div className="text-xs font-medium" style={{ color: 'var(--text-tertiary)' }}>
+                {newProvider && providers[newProvider] ? providers[newProvider].name || newProvider : '自定义'}
+              </div>
+              <input value={newBaseUrl} onChange={e => setNewBaseUrl(e.target.value)}
+                placeholder="Base URL"
+                className="w-full px-2.5 py-1.5 rounded-lg border text-xs"
+                style={{ background: 'var(--bg)', color: 'var(--text)', borderColor: 'var(--border)' }} />
+              <input value={newApiKey} onChange={e => setNewApiKey(e.target.value)}
+                type="password" placeholder="API Key"
+                className="w-full px-2.5 py-1.5 rounded-lg border text-xs"
+                style={{ background: 'var(--bg)', color: 'var(--text)', borderColor: 'var(--border)' }} />
+              <input value={newModel} onChange={e => setNewModel(e.target.value)}
+                placeholder="模型名 (如 gpt-4o)"
+                className="w-full px-2.5 py-1.5 rounded-lg border text-xs"
+                style={{ background: 'var(--bg)', color: 'var(--text)', borderColor: 'var(--border)' }} />
+              <button onClick={addModel} disabled={!newModel || !newApiKey}
+                className="w-full py-1.5 rounded-lg text-xs text-white disabled:opacity-40"
+                style={{ background: 'var(--accent)' }}>添加并继续</button>
+            </div>
+          </div>
+        )}
+
+        {/* Step 1: 角色 */}
+        {step === 1 && (
+          <div className="space-y-3">
+            <div className="text-xs font-medium" style={{ color: 'var(--text-tertiary)' }}>选择角色</div>
+            <div className="space-y-1.5">
+              {allRoles.map((r: any) => {
+                const active = config.roleId === r.id || config.systemPrompt === r.prompt
+                return (
+                  <button key={r.id} onClick={() => { setConfig({ roleId: r.id, systemPrompt: r.prompt, activeSkills: r.skills || [] }); setStep(2) }}
+                    className={`w-full text-left px-3 py-2.5 rounded-xl text-sm transition-all ${
+                      active ? '' : 'opacity-60 hover:opacity-100'
+                    }`}
+                    style={{
+                      background: active ? 'var(--accent)' : 'var(--card-bg)',
+                      color: active ? '#fff' : 'var(--text)',
+                      border: active ? 'none' : '1px solid var(--border)',
+                    }}>
+                    <div className="font-medium">{r.avatar || '🤖'} {r.name}</div>
+                    <div className="text-xs mt-0.5 opacity-70 truncate">{r.prompt}</div>
+                  </button>
+                )
+              })}
+            </div>
+            <div className="text-xs font-medium mt-2" style={{ color: 'var(--text-tertiary)' }}>自定义提示词</div>
+            <textarea value={config.roleId ? '' : config.systemPrompt}
+              onChange={e => { setConfig({ roleId: null, systemPrompt: e.target.value }) }}
+              placeholder="输入自定义系统提示词..."
+              rows={3}
+              className="w-full px-2.5 py-2 rounded-xl border text-xs resize-none"
+              style={{ background: 'var(--bg)', color: 'var(--text)', borderColor: 'var(--border)' }} />
+          </div>
+        )}
+
+        {/* Step 2: 记忆 */}
+        {step === 2 && (
+          <div className="space-y-3">
+            <div className="text-xs font-medium" style={{ color: 'var(--text-tertiary)' }}>记忆类型</div>
+            <div className="flex gap-2">
+              {(['off', 'basic', 'summary'] as const).map(mode => (
+                <button key={mode} onClick={() => setConfig({ memoryMode: mode })}
+                  className={`flex-1 py-2 rounded-xl text-xs font-medium transition-all ${
+                    config.memoryMode === mode ? 'text-white' : 'opacity-60'
+                  }`}
+                  style={{
+                    background: config.memoryMode === mode ? 'var(--accent)' : 'var(--card-bg)',
+                    color: config.memoryMode === mode ? '#fff' : 'var(--text)',
+                    border: config.memoryMode === mode ? 'none' : '1px solid var(--border)',
+                  }}>
+                  {{ off: '无', basic: '对话', summary: '总结' }[mode]}
+                </button>
+              ))}
+            </div>
+            {config.memoryMode !== 'off' && sessions.length > 0 && (
+              <div>
+                <div className="text-xs font-medium mb-1" style={{ color: 'var(--text-tertiary)' }}>历史会话</div>
+                <div className="space-y-1 max-h-32 overflow-y-auto">
+                  {sessions.map((s: any) => (
+                    <button key={s.id} onClick={() => setConfig({ sessionId: s.id })}
+                      className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs transition-all ${config.sessionId === s.id ? 'text-white' : 'opacity-70 hover:opacity-100'}`}
+                      style={{ background: config.sessionId === s.id ? 'var(--accent)' : 'var(--card-bg)', border: '1px solid var(--border)' }}>
+                      <div className="flex items-center justify-between">
+                        <span className="truncate">{s.id.slice(0, 12)}...</span>
+                        <span className="text-[10px] opacity-60">{s.size ? `${Math.round(s.size / 1024)}KB` : ''}</span>
+                      </div>
+                      <div className="text-[10px] opacity-60">{s.updated_at}</div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+            <div className="text-xs p-2 rounded-lg" style={{ background: 'var(--bg-secondary)', color: 'var(--text-tertiary)' }}>
+              {config.memoryMode === 'off' && '每次对话独立，不保留上下文。'}
+              {config.memoryMode === 'basic' && '文件容量 1MB，超出后自动丢弃最早的消息。'}
+              {config.memoryMode === 'summary' && '文件容量 1MB，超出后自动总结压缩。'}
+            </div>
+          </div>
+        )}
+
+        {/* Step 3: 技能 */}
+        {step === 3 && (
+          <div className="space-y-3">
+            <div className="text-xs font-medium" style={{ color: 'var(--text-tertiary)' }}>可用能力</div>
+            {skills.length === 0 ? (
+              <div className="text-xs" style={{ color: 'var(--text-tertiary)' }}>暂无能力</div>
+            ) : skills.map((s: any) => {
+              const active = config.activeSkills.includes(s.name)
+              return (
+                <button key={s.name} onClick={() => {
+                  const updated = active
+                    ? config.activeSkills.filter((n: string) => n !== s.name)
+                    : [...config.activeSkills, s.name]
+                  setConfig({ activeSkills: updated })
+                }}
+                  className={`w-full text-left px-3 py-2.5 rounded-xl text-sm mb-1 transition-all ${active ? '' : 'opacity-60 hover:opacity-100'}`}
+                  style={{
+                    background: active ? 'var(--accent)' : 'var(--card-bg)',
+                    color: active ? '#fff' : 'var(--text)',
+                    border: active ? 'none' : '1px solid var(--border)',
+                  }}>
+                  <div className="flex items-center gap-2">
+                    <span>{active ? '●' : '○'}</span>
+                    <span className="font-medium">{s.name}</span>
+                  </div>
+                  <div className="text-xs mt-0.5 ml-5 opacity-80">{s.description}</div>
+                  {s.tools?.length > 0 && (
+                    <div className="flex gap-1 mt-1 ml-5 flex-wrap">
+                      {s.tools.map((t: string) => (
+                        <span key={t} className="text-[10px] px-1 rounded" style={{background: 'var(--bg-secondary)'}}>🔧 {t}</span>
+                      ))}
+                    </div>
+                  )}
+                  {s.triggers?.length > 0 && (
+                    <div className="flex gap-1 mt-0.5 ml-5 flex-wrap">
+                      {s.triggers.map((t: string) => (
+                        <span key={t} className="text-[10px] px-1 rounded" style={{background: 'var(--bg-secondary)'}}>⚡ {t}</span>
+                      ))}
+                    </div>
+                  )}
+                </button>
+              )
+            })}
+          </div>
+        )}
+        </div>
+
+        {/* 导航按钮 */}
+        <div className="flex items-center justify-between mt-4 pt-3 border-t" style={{ borderColor: 'var(--border)' }}>
+          {step > 0 ? (
+            <button onClick={() => setStep(s => s - 1)}
+              className="w-[88px] h-[32px] rounded-lg text-xs transition-all duration-200 hover:shadow-lg hover:-translate-y-0.5 hover:scale-105"
+              style={{ background: 'var(--bg-secondary)', color: 'var(--text-secondary)' }}>
+              ← 上一步
+            </button>
+          ) : (
+            <div className="w-[88px]" />
+          )}
+          {step < 3 ? (
+            <button onClick={() => setStep(s => s + 1)}
+              className="w-[88px] h-[32px] rounded-lg text-xs text-white transition-all duration-200 hover:shadow-lg hover:-translate-y-0.5 hover:scale-105"
+              style={{ background: 'var(--accent)' }}>
+              下一步 →
+            </button>
+          ) : (
+            <button onClick={onDone}
+              className="w-[88px] h-[32px] rounded-lg text-xs text-white transition-all duration-200 hover:shadow-lg hover:-translate-y-0.5 hover:scale-105"
+              style={{ background: 'var(--accent)' }}>
+              开始使用
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  )
+}
