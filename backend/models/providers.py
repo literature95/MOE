@@ -30,7 +30,7 @@ PROVIDERS = {
     "kimi": {
         "name": "Kimi", "category": "cn_official",
         "base_url": "https://api.moonshot.cn/v1",
-        "default_model": "kimi-k2.5", "api_format": "openai_chat",
+        "default_model": "kimi-k2-0905-preview", "api_format": "openai_chat",
         "capabilities": ["tool_calling"],
         "icon": "kimi", "icon_color": "#6366F1",
     },
@@ -92,8 +92,8 @@ PROVIDERS = {
     },
     "xiaomi": {
         "name": "小米 MiMo", "category": "cn_official",
-        "base_url": "https://api.minimax.chat/v1",
-        "default_model": "MiMo-1.5", "api_format": "openai_chat",
+        "base_url": "https://api.xiaomimimo.com/v1",
+        "default_model": "mimo-v2.5-pro", "api_format": "openai_chat",
         "capabilities": ["tool_calling"],
         "icon": "xiaomi", "icon_color": "#FF6900",
     },

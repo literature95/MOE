@@ -1,0 +1,8 @@
+# Prettier 忽略
+dist
+node_modules
+backend
+skills
+package-lock.json
+*.log
+electron/webview-inject.js

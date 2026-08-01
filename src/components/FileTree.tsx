@@ -2,12 +2,29 @@ import { useState, useCallback } from 'react'
 import { fetchSubTree } from '../api'
 
 const FILE_ICONS: Record<string, string> = {
-  '.ts': '📘', '.tsx': '📘', '.js': '📙', '.jsx': '📙',
-  '.py': '🐍', '.md': '📝', '.json': '📋', '.css': '🎨',
-  '.html': '🌐', '.yaml': '⚙️', '.yml': '⚙️', '.toml': '⚙️',
-  '.txt': '📄', '.csv': '📊', '.xml': '📄', '.sql': '🗃️',
-  '.png': '🖼️', '.jpg': '🖼️', '.gif': '🖼️', '.svg': '🖼️',
-  '.zip': '📦', '.tar': '📦', '.gz': '📦',
+  '.ts': '📘',
+  '.tsx': '📘',
+  '.js': '📙',
+  '.jsx': '📙',
+  '.py': '🐍',
+  '.md': '📝',
+  '.json': '📋',
+  '.css': '🎨',
+  '.html': '🌐',
+  '.yaml': '⚙️',
+  '.yml': '⚙️',
+  '.toml': '⚙️',
+  '.txt': '📄',
+  '.csv': '📊',
+  '.xml': '📄',
+  '.sql': '🗃️',
+  '.png': '🖼️',
+  '.jpg': '🖼️',
+  '.gif': '🖼️',
+  '.svg': '🖼️',
+  '.zip': '📦',
+  '.tar': '📦',
+  '.gz': '📦',
 }
 
 function getFileIcon(name: string): string {
@@ -87,7 +104,7 @@ function TreeNodeRow({
       setLoading(false)
     }
     setOpen(!open)
-  }, [open, loading, children.length, node.hasChildren, wsPath, path])
+  }, [open, loading, children.length, node.hasChildren, node.type, wsPath, path])
 
   if (node.type === 'dir') {
     return (
@@ -130,7 +147,10 @@ function TreeNodeRow({
     >
       <span
         className="shrink-0 w-3 text-center cursor-pointer"
-        onClick={(e) => { e.stopPropagation(); onToggleSelect(path) }}
+        onClick={(e) => {
+          e.stopPropagation()
+          onToggleSelect(path)
+        }}
         style={{ color: isSelected ? '#fff' : 'var(--text-tertiary)' }}
       >
         {isSelected ? '◉' : '○'}

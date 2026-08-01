@@ -82,7 +82,11 @@ MOE/
 │   ├── App.tsx         # 根组件与首次设置引导
 │   ├── api.ts          # 后端 API 客户端
 │   ├── store.ts        # 状态管理
-│   └── pages/          # 聊天页与界面模块
+│   ├── pages/          # 页面容器（ChatPage：会话编排 + 流式收发）
+│   └── components/     # UI 组件（按职责分目录）
+│       ├── chat/       # 输入区、消息气泡、记忆环、网页预览
+│       ├── workspace/  # 环境面板（文件树 + 网页工作区）
+│       └── settings/   # 设置面板（模型/角色/记忆/技能 Tab）
 ├── backend/            # FastAPI 后端
 │   ├── server.py       # HTTP / SSE 入口
 │   ├── models/         # 模型工厂与提供商配置
@@ -92,6 +96,34 @@ MOE/
 ├── skills/             # 用户技能目录
 └── README.md
 ```
+
+## 代码规范
+
+项目已接入 ESLint 9（flat config）与 Prettier 3，建立统一的代码基线。
+
+### 命令
+
+- `npm run lint`：检查代码质量（不修改文件）
+- `npm run lint:fix`：自动修复可修复的问题
+- `npm run format`：按 Prettier 规则格式化所有文件
+- `npm run format:check`：检查是否符合 Prettier 格式（CI 用）
+
+### 规则策略
+
+- **格式**统一交给 Prettier（单引号、无分号、2 空格缩进、行宽 100）
+- **ESLint** 专注抓真实 bug：`react-hooks/rules-of-hooks` 为 error；未使用变量、hooks 依赖数组为 warn
+- Electron 主进程/preload 合法使用 `require()`，已在该目录关闭 `no-require-imports`
+- `@typescript-eslint/no-explicit-any` 已开启为 `error`：内部 `any` 已全部收紧为精确类型
+- 配置文件：[eslint.config.mjs](eslint.config.mjs)、[.prettierrc.json](.prettierrc.json)
+
+### 类型安全
+
+内部 `any` 已系统性地替换为精确接口，`tsc --noEmit` / `eslint .` / `prettier --check` 三项全绿：
+
+- **API 层**（[src/api.ts](src/api.ts)）：为所有 fetch 函数补充返回类型，集中定义 `Skill`、`TreeNode`、`FileSearchResult`、`SessionInfo`、`ProviderInfo`、`UsageInfo` 等响应接口；流式聊天用判别式联合 `ChatStreamEvent` 描述 SSE 事件，消费端按 `event.type` 自动收窄
+- **Electron 桥接**（[src/electron.d.ts](src/electron.d.ts)）：声明 `window.electronAPI` 全局类型，消除前端所有 `window as any` 断言
+- **组件 props / 状态**：`ToolStep.args` 由 `any` 改为 `Record<string, unknown>`；各组件补充 `Props` 接口与状态泛型
+- **错误处理**：`catch` 块使用 `unknown` 类型守卫，避免 `any` 隐式传播
 
 ## 使用方式
 

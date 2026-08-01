@@ -10,7 +10,7 @@ const bridge = {
 
 try {
   contextBridge.exposeInMainWorld('__moeBridge', bridge)
-} catch (e) {
+} catch {
   // contextIsolation 关闭时的兜底
   window.__moeBridge = bridge
 }

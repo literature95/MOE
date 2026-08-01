@@ -1,4 +1,4 @@
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer } = require('electron')
 
 contextBridge.exposeInMainWorld('electronAPI', {
   openDir: () => ipcRenderer.invoke('dialog:openDir'),
@@ -13,24 +13,24 @@ contextBridge.exposeInMainWorld('electronAPI', {
     setPicker: (enabled) => ipcRenderer.invoke('webview:setPicker', enabled),
     getState: () => ipcRenderer.invoke('webview:getState'),
     onParentResize: (callback) => {
-      const handler = () => callback();
-      ipcRenderer.on('webview:parentResized', handler);
-      return () => ipcRenderer.removeListener('webview:parentResized', handler);
+      const handler = () => callback()
+      ipcRenderer.on('webview:parentResized', handler)
+      return () => ipcRenderer.removeListener('webview:parentResized', handler)
     },
     onSelection: (callback) => {
-      const handler = (_event, data) => callback(data);
-      ipcRenderer.on('webview:selection', handler);
-      return () => ipcRenderer.removeListener('webview:selection', handler);
+      const handler = (_event, data) => callback(data)
+      ipcRenderer.on('webview:selection', handler)
+      return () => ipcRenderer.removeListener('webview:selection', handler)
     },
     onElement: (callback) => {
-      const handler = (_event, data) => callback(data);
-      ipcRenderer.on('webview:element', handler);
-      return () => ipcRenderer.removeListener('webview:element', handler);
+      const handler = (_event, data) => callback(data)
+      ipcRenderer.on('webview:element', handler)
+      return () => ipcRenderer.removeListener('webview:element', handler)
     },
     onNavigated: (callback) => {
-      const handler = (_event, data) => callback(data);
-      ipcRenderer.on('webview:navigated', handler);
-      return () => ipcRenderer.removeListener('webview:navigated', handler);
+      const handler = (_event, data) => callback(data)
+      ipcRenderer.on('webview:navigated', handler)
+      return () => ipcRenderer.removeListener('webview:navigated', handler)
     },
   },
-});
+})

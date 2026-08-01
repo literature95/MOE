@@ -1,12 +1,16 @@
 import { create } from 'zustand'
 
 export interface Choice {
-  id: string; icon: string; title: string; desc: string; time: string
+  id: string
+  icon: string
+  title: string
+  desc: string
+  time: string
 }
 
 export interface ToolStep {
   name: string
-  args?: any
+  args?: Record<string, unknown>
   result?: string
   ok?: boolean
   status: 'running' | 'done'
@@ -87,9 +91,30 @@ function defaultConfig(): AppConfig {
     systemPrompt: '',
     roleId: null,
     models: [
-      { id: 'openai-gpt4o', provider: 'openai', label: 'OpenAI', baseUrl: 'https://api.openai.com/v1', apiKey: '', model: 'gpt-4o' },
-      { id: 'openai-gpt4o-mini', provider: 'openai', label: 'OpenAI', baseUrl: 'https://api.openai.com/v1', apiKey: '', model: 'gpt-4o-mini' },
-      { id: 'deepseek-chat', provider: 'deepseek', label: 'DeepSeek', baseUrl: 'https://api.deepseek.com', apiKey: '', model: 'deepseek-chat' },
+      {
+        id: 'openai-gpt4o',
+        provider: 'openai',
+        label: 'OpenAI',
+        baseUrl: 'https://api.openai.com/v1',
+        apiKey: '',
+        model: 'gpt-4o',
+      },
+      {
+        id: 'openai-gpt4o-mini',
+        provider: 'openai',
+        label: 'OpenAI',
+        baseUrl: 'https://api.openai.com/v1',
+        apiKey: '',
+        model: 'gpt-4o-mini',
+      },
+      {
+        id: 'deepseek-chat',
+        provider: 'deepseek',
+        label: 'DeepSeek',
+        baseUrl: 'https://api.deepseek.com',
+        apiKey: '',
+        model: 'deepseek-chat',
+      },
     ],
     memoryMode: 'basic',
     memoryTurns: 20,
@@ -126,53 +151,62 @@ export const useStore = create<AppState>((set) => ({
   streaming: false,
   backendReady: false,
 
-  setConfig: (c) => set((s) => {
-    const next = { ...s.config, ...c }
-    saveConfig(next)
-    return { config: next }
-  }),
+  setConfig: (c) =>
+    set((s) => {
+      const next = { ...s.config, ...c }
+      saveConfig(next)
+      return { config: next }
+    }),
   addMessage: (m) => set((s) => ({ messages: [...s.messages, m] })),
   setMessages: (msgs) => set({ messages: msgs }),
-  appendToken: (token) => set((s) => {
-    const msgs = s.messages
-    if (msgs.length === 0) return s
-    const last = msgs[msgs.length - 1]
-    return { messages: [...msgs.slice(0, -1), { ...last, content: last.content + token }] }
-  }),
-  updateLastMessage: (content, choices) => set((s) => {
-    const msgs = [...s.messages]
-    if (msgs.length > 0) msgs[msgs.length - 1] = { ...msgs[msgs.length - 1], content, choices }
-    return { messages: msgs }
-  }),
-  appendToolStep: (step) => set((s) => {
-    const msgs = s.messages
-    if (msgs.length === 0) return s
-    const last = msgs[msgs.length - 1]
-    return { messages: [...msgs.slice(0, -1), { ...last, tools: [...(last.tools || []), step] }] }
-  }),
-  updateLastToolStep: (patch) => set((s) => {
-    const msgs = s.messages
-    if (msgs.length === 0) return s
-    const last = msgs[msgs.length - 1]
-    const tools = last.tools ? [...last.tools] : []
-    if (tools.length > 0) tools[tools.length - 1] = { ...tools[tools.length - 1], ...patch }
-    return { messages: [...msgs.slice(0, -1), { ...last, tools }] }
-  }),
-  finalizeRunningTools: () => set((s) => {
-    const msgs = s.messages
-    if (msgs.length === 0) return s
-    const last = msgs[msgs.length - 1]
-    if (!last.tools) return s
-    const tools = last.tools.map(t => t.status === 'running'
-      ? { ...t, status: 'done' as const, ok: t.ok ?? false, result: (t.result || '(已中断)') }
-      : t)
-    return { messages: [...msgs.slice(0, -1), { ...last, tools }] }
-  }),
-  toggleDark: () => set((s) => {
-    const next = !s.dark
-    document.documentElement.classList.toggle('dark', next)
-    return { dark: next }
-  }),
+  appendToken: (token) =>
+    set((s) => {
+      const msgs = s.messages
+      if (msgs.length === 0) return s
+      const last = msgs[msgs.length - 1]
+      return { messages: [...msgs.slice(0, -1), { ...last, content: last.content + token }] }
+    }),
+  updateLastMessage: (content, choices) =>
+    set((s) => {
+      const msgs = [...s.messages]
+      if (msgs.length > 0) msgs[msgs.length - 1] = { ...msgs[msgs.length - 1], content, choices }
+      return { messages: msgs }
+    }),
+  appendToolStep: (step) =>
+    set((s) => {
+      const msgs = s.messages
+      if (msgs.length === 0) return s
+      const last = msgs[msgs.length - 1]
+      return { messages: [...msgs.slice(0, -1), { ...last, tools: [...(last.tools || []), step] }] }
+    }),
+  updateLastToolStep: (patch) =>
+    set((s) => {
+      const msgs = s.messages
+      if (msgs.length === 0) return s
+      const last = msgs[msgs.length - 1]
+      const tools = last.tools ? [...last.tools] : []
+      if (tools.length > 0) tools[tools.length - 1] = { ...tools[tools.length - 1], ...patch }
+      return { messages: [...msgs.slice(0, -1), { ...last, tools }] }
+    }),
+  finalizeRunningTools: () =>
+    set((s) => {
+      const msgs = s.messages
+      if (msgs.length === 0) return s
+      const last = msgs[msgs.length - 1]
+      if (!last.tools) return s
+      const tools = last.tools.map((t) =>
+        t.status === 'running'
+          ? { ...t, status: 'done' as const, ok: t.ok ?? false, result: t.result || '(已中断)' }
+          : t
+      )
+      return { messages: [...msgs.slice(0, -1), { ...last, tools }] }
+    }),
+  toggleDark: () =>
+    set((s) => {
+      const next = !s.dark
+      document.documentElement.classList.toggle('dark', next)
+      return { dark: next }
+    }),
   setStreaming: (s) => set({ streaming: s }),
   setBackendReady: (r) => set({ backendReady: r }),
   resetMessages: () => set({ messages: [] }),
