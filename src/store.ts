@@ -38,6 +38,8 @@ export interface AppConfig {
   temperature: number
   workspace: string
   workspaceFiles: string[]
+  folderWorkspace: string
+  webWorkspace: string
   activeSkills: string[]
   systemPrompt: string
   roleId: string | null
@@ -70,13 +72,7 @@ interface AppState {
   resetMessages: () => void
 }
 
-function loadConfig(): AppConfig {
-  try {
-    const saved = localStorage.getItem('moe-config')
-    if (saved) return JSON.parse(saved)
-  } catch (e) {
-    console.warn('[store] failed to load config:', e)
-  }
+function defaultConfig(): AppConfig {
   return {
     provider: 'openai',
     baseUrl: 'https://api.openai.com/v1',
@@ -85,6 +81,8 @@ function loadConfig(): AppConfig {
     temperature: 0.7,
     workspace: '',
     workspaceFiles: [],
+    folderWorkspace: '',
+    webWorkspace: '',
     activeSkills: [],
     systemPrompt: '',
     roleId: null,
@@ -100,6 +98,17 @@ function loadConfig(): AppConfig {
     webSearchApiKey: '',
     sessionId: crypto.randomUUID(),
   }
+}
+
+function loadConfig(): AppConfig {
+  const base = defaultConfig()
+  try {
+    const saved = localStorage.getItem('moe-config')
+    if (saved) return { ...base, ...JSON.parse(saved) }
+  } catch (e) {
+    console.warn('[store] failed to load config:', e)
+  }
+  return base
 }
 
 function saveConfig(config: AppConfig) {

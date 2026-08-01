@@ -62,8 +62,11 @@ function createWindow() {
 
   const isDev = !app.isPackaged;
   if (isDev) {
-    win.loadURL('http://localhost:5173').catch(() => {
-      win.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
+    // 开发模式：加载正在运行的 Vite（当前为 4000 端口），失败则回退到 5173，再回退到打包产物
+    win.loadURL('http://localhost:4000').catch(() => {
+      win.loadURL('http://localhost:5173').catch(() => {
+        win.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
+      });
     });
     win.webContents.openDevTools();
   } else {
@@ -176,9 +179,15 @@ ipcMain.handle('webview:reload', () => {
 
 app.whenReady().then(async () => {
   try {
-    console.log('Starting Python backend...');
-    await startBackend();
-    console.log('Backend ready');
+    // 若已有后端在 8720 上健康运行（如开发时手动启动的），复用它，不再重复启动
+    const alreadyRunning = await checkHealth();
+    if (alreadyRunning) {
+      console.log('Backend already running on', PORT, '- reusing it');
+    } else {
+      console.log('Starting Python backend...');
+      await startBackend();
+      console.log('Backend ready');
+    }
     createWindow();
   } catch (e) {
     dialog.showErrorBox('启动失败',
