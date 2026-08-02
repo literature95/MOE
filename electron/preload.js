@@ -2,6 +2,7 @@ const { contextBridge, ipcRenderer } = require('electron')
 
 contextBridge.exposeInMainWorld('electronAPI', {
   openDir: () => ipcRenderer.invoke('dialog:openDir'),
+  openExternal: (url) => ipcRenderer.invoke('shell:openExternal', url),
   webview: {
     open: (url, bounds) => ipcRenderer.invoke('webview:open', { url, bounds }),
     close: () => ipcRenderer.invoke('webview:close'),

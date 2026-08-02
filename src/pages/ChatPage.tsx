@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useCallback } from 'react'
-import { useStore, type Choice } from '../store'
+import { useStore, type Choice, getActiveModel } from '../store'
 import { chatStream, fetchSkills, fetchFileContent, fetchMessages, type Skill } from '../api'
 
 import { Zap, Settings } from 'lucide-react'
@@ -36,6 +36,10 @@ export default function ChatPage() {
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const abortRef = useRef<AbortController | null>(null)
   const stoppedByUserRef = useRef(false)
+  // 懒生成 sessionId 时置 true，让下方 fetchMessages effect 跳过本次，避免返回 [] 清空刚发的消息
+  const justGeneratedRef = useRef(false)
+  // 记录已加载过历史的 sessionId，做幂等守卫，挡 StrictMode 双触发与无关重渲染
+  const lastLoadedSidRef = useRef<string | null>(null)
 
   const [openFile, setOpenFile] = useState<{ path: string; content: string } | null>(null)
   const [editorCollapsed, setEditorCollapsed] = useState(false)
@@ -53,13 +57,24 @@ export default function ChatPage() {
     fetchSkills().then(setSkills)
   }, [])
 
-  // 加载历史消息
+  // 加载历史消息：懒生成 sessionId 时跳过（避免 fetchMessages 返回 [] 清空刚发的消息）；
+  // 同 sessionId 幂等，挡 StrictMode 双触发与无关重渲染
   useEffect(() => {
-    if (config.memoryMode !== 'off' && config.sessionId) {
-      fetchMessages(config.sessionId).then((msgs) => {
-        setMessages(msgs)
-      })
+    if (justGeneratedRef.current) {
+      justGeneratedRef.current = false
+      lastLoadedSidRef.current = config.sessionId
+      return
     }
+    if (config.memoryMode === 'off') {
+      lastLoadedSidRef.current = null
+      return
+    }
+    if (!config.sessionId) return
+    if (lastLoadedSidRef.current === config.sessionId) return
+    lastLoadedSidRef.current = config.sessionId
+    fetchMessages(config.sessionId).then((msgs) => {
+      setMessages(msgs)
+    })
   }, [config.sessionId, config.memoryMode, setMessages])
 
   const pickWorkspace = useCallback(async () => {
@@ -94,25 +109,38 @@ export default function ChatPage() {
 
   const sendMessage = async (text: string) => {
     if (!text.trim() || streaming) return
+    const activeModel = getActiveModel(config)
+    // 懒生成 sessionId：首次发消息时绑定，避免空串发到后端落盘成 sessions/.json 孤儿会话
+    let sid = config.sessionId
+    if (!sid) {
+      sid = crypto.randomUUID()
+      justGeneratedRef.current = true
+      setConfig({ sessionId: sid })
+    }
     addMessage({ role: 'user', content: text })
     addMessage({ role: 'assistant', content: '' })
     setStreaming(true)
     stoppedByUserRef.current = false
     const controller = new AbortController()
     abortRef.current = controller
-    const timeout = setTimeout(() => {
-      controller.abort()
-    }, 60000)
+    // 空闲超时：每收到一个流式事件就重置，长生成不会被误杀；
+    // 只有超过 IDLE_TIMEOUT_MS 完全没收到任何数据时才判定超时
+    const IDLE_TIMEOUT_MS = 120_000
+    let timeout = setTimeout(() => controller.abort(), IDLE_TIMEOUT_MS)
+    const resetIdleTimeout = () => {
+      clearTimeout(timeout)
+      timeout = setTimeout(() => controller.abort(), IDLE_TIMEOUT_MS)
+    }
     try {
       const stream = chatStream(
         {
           message: text,
-          session_id: config.sessionId,
+          session_id: sid,
           config: {
-            provider: config.provider,
-            base_url: config.baseUrl,
-            api_key: config.apiKey,
-            model: config.model,
+            provider: activeModel?.provider ?? '',
+            base_url: activeModel?.baseUrl ?? '',
+            api_key: activeModel?.apiKey ?? '',
+            model: activeModel?.model ?? '',
             temperature: config.temperature,
             workspace: config.workspace,
             active_skills: config.activeSkills,
@@ -127,6 +155,7 @@ export default function ChatPage() {
       let fullContent = ''
       let choices: Choice[] | undefined
       for await (const event of stream) {
+        resetIdleTimeout()
         if (event.type === 'token') {
           fullContent += event.content
           appendToken(event.content)
@@ -135,7 +164,13 @@ export default function ChatPage() {
           appendToolStep({ name: event.name, args: event.args, status: 'running' })
         else if (event.type === 'tool_end')
           updateLastToolStep({ result: event.result, ok: event.ok, status: 'done' })
-        else if (event.type === 'error') throw new Error(event.message)
+        else if (event.type === 'session') {
+          // 后端回传实际使用的 sessionId（防御纵深：前端懒生成失败/绕过时由后端兜底）
+          if (!sid) {
+            sid = event.session_id
+            setConfig({ sessionId: sid })
+          }
+        } else if (event.type === 'error') throw new Error(event.message)
       }
       const stripped = fullContent.replace(/```choices\n[\s\S]*?\n```\n?/g, '').trim()
       updateLastMessage(stripped, choices)
@@ -147,7 +182,7 @@ export default function ChatPage() {
           const partial = useStore.getState().messages.at(-1)?.content || ''
           updateLastMessage(partial + (partial ? '\n\n' : '') + '_(已停止)_')
         } else {
-          updateLastMessage('错误: 请求超时，请检查模型配置是否正确')
+          updateLastMessage('错误: 响应超时（长时间未收到数据），请检查模型配置或网络')
         }
       } else {
         updateLastMessage(`错误: ${e instanceof Error ? e.message : String(e)}`)
@@ -188,8 +223,15 @@ export default function ChatPage() {
 
   const handleFileSelect = async (path: string) => {
     if (!config.workspace) return
-    const content = await fetchFileContent(config.workspace, path)
-    setOpenFile({ path, content })
+    try {
+      const content = await fetchFileContent(config.workspace, path)
+      setOpenFile({ path, content })
+    } catch (e: unknown) {
+      setOpenFile({
+        path,
+        content: `(无法读取文件: ${e instanceof Error ? e.message : String(e)})`,
+      })
+    }
   }
 
   const newSession = () => {

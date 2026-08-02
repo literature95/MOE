@@ -23,8 +23,8 @@ export function MemoryTab({ config, setConfig }: MemoryTabProps) {
   }, [config.memoryMode, config.sessionId])
 
   const loadSession = async (id: string) => {
+    // 仅切换 sessionId，ChatPage 的 useEffect 会自动重载历史消息，无需整页刷新
     setConfig({ sessionId: id })
-    location.reload()
   }
 
   const capKB = Math.round(1048576 / 1024)

@@ -1,5 +1,7 @@
-import json, time, math
+import json, time
 from pathlib import Path
+
+from store._io import read_json, write_json
 
 _MAX_BYTES = 1_048_576
 
@@ -21,14 +23,12 @@ def save_messages(session_id, messages):
     while len(raw.encode("utf-8")) > _MAX_BYTES and len(messages) > 1:
         messages.pop(0)
         raw = json.dumps(messages, ensure_ascii=False)
-    path.write_text(raw, encoding="utf-8")
+    # 原子写：临时文件 + os.replace，避免写一半崩溃导致会话文件损坏（记忆「消失」）
+    write_json(path, messages)
 
 
 def load_messages(session_id):
-    path = _session_path(session_id)
-    if not path.exists():
-        return []
-    return json.loads(path.read_text(encoding="utf-8"))
+    return read_json(_session_path(session_id), [])
 
 
 def list_sessions():

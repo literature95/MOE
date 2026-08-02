@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { fetchConfig, saveConfig as saveConfigRemote, patchConfig } from './api'
 
 export interface Choice {
   id: string
@@ -35,10 +36,8 @@ export interface ModelEntry {
 }
 
 export interface AppConfig {
-  provider: string
-  baseUrl: string
-  apiKey: string
-  model: string
+  // 当前选中模型的 id，指向 models 里某个 entry；发 chat / 测试连接时按 id 派生
+  activeModelId: string
   temperature: number
   workspace: string
   workspaceFiles: string[]
@@ -54,6 +53,7 @@ export interface AppConfig {
   webSearchEngine: string
   webSearchApiKey: string
   sessionId: string
+  setupCompleted: boolean
 }
 
 interface AppState {
@@ -62,7 +62,9 @@ interface AppState {
   dark: boolean
   streaming: boolean
   backendReady: boolean
+  bootstrapped: boolean
   setConfig: (c: Partial<AppConfig>) => void
+  bootstrapConfig: () => Promise<void>
   addMessage: (m: Message) => void
   setMessages: (msgs: Message[]) => void
   appendToken: (token: string) => void
@@ -78,10 +80,7 @@ interface AppState {
 
 function defaultConfig(): AppConfig {
   return {
-    provider: 'openai',
-    baseUrl: 'https://api.openai.com/v1',
-    apiKey: '',
-    model: 'gpt-4o',
+    activeModelId: 'openai-gpt4o',
     temperature: 0.7,
     workspace: '',
     workspaceFiles: [],
@@ -121,42 +120,175 @@ function defaultConfig(): AppConfig {
     webSearchEnabled: false,
     webSearchEngine: 'google',
     webSearchApiKey: '',
-    sessionId: crypto.randomUUID(),
+    // 空串表示「尚未绑定会话」：首次发消息时懒生成，避免每次启动凭空生成新 UUID
+    // 导致 bootstrap 拉不回旧 sessionId 时历史对话「找不到」
+    sessionId: '',
+    setupCompleted: false,
   }
+}
+
+// 派生当前生效模型：发 chat / 测试连接 / 用量显示都走这里，单一数据源
+export function getActiveModel(config: AppConfig): ModelEntry | undefined {
+  return config.models.find((m) => m.id === config.activeModelId)
+}
+
+// 老配置迁移：顶层 provider/baseUrl/apiKey/model 已废弃，改用 activeModelId 索引 models
+// 删除老字段并根据老顶层值反查 activeModelId，保证升级后「当前模型」不丢
+function migrateLegacyConfig(saved: Record<string, unknown>): Partial<AppConfig> {
+  const cfg: Record<string, unknown> = { ...saved }
+  const legacyProvider = cfg.provider
+  const legacyModel = cfg.model
+  // 清理老顶层字段（无论是否迁移成功都丢弃，避免残留）
+  delete cfg.provider
+  delete cfg.baseUrl
+  delete cfg.apiKey
+  delete cfg.model
+  if (!cfg.activeModelId) {
+    const models = (cfg.models || []) as ModelEntry[]
+    if (legacyProvider && legacyModel) {
+      const match = models.find((m) => m.provider === legacyProvider && m.model === legacyModel)
+      cfg.activeModelId = match?.id ?? models[0]?.id ?? ''
+    } else {
+      cfg.activeModelId = models[0]?.id ?? ''
+    }
+  }
+  return cfg as Partial<AppConfig>
+}
+
+// 规范化：丢弃任何残留的老顶层字段，并确保 activeModelId 指向真实存在的模型
+function normalizeConfig(cfg: AppConfig): AppConfig {
+  const dirty = cfg as unknown as Record<string, unknown>
+  delete dirty.provider
+  delete dirty.baseUrl
+  delete dirty.apiKey
+  delete dirty.model
+  if (!cfg.models.find((m) => m.id === cfg.activeModelId)) {
+    cfg.activeModelId = cfg.models[0]?.id ?? ''
+  }
+  return cfg
 }
 
 function loadConfig(): AppConfig {
   const base = defaultConfig()
   try {
     const saved = localStorage.getItem('moe-config')
-    if (saved) return { ...base, ...JSON.parse(saved) }
+    if (saved) return normalizeConfig({ ...base, ...migrateLegacyConfig(JSON.parse(saved)) })
   } catch (e) {
     console.warn('[store] failed to load config:', e)
   }
   return base
 }
 
-function saveConfig(config: AppConfig) {
+// 本地缓存：立即写入，保证离线/启动时可快速渲染
+function saveLocal(config: AppConfig) {
   try {
     localStorage.setItem('moe-config', JSON.stringify(config))
   } catch (e) {
-    console.warn('[store] failed to save config:', e)
+    console.warn('[store] failed to save local config:', e)
   }
 }
 
-export const useStore = create<AppState>((set) => ({
+// 后端磁盘持久化：防抖写入，避免高频 setConfig 打满请求；
+// origin 无关，dev/prod 共享同一份配置
+let remoteSaveTimer: ReturnType<typeof setTimeout> | null = null
+// 累积 setConfig 的脏字段，定时批量 PATCH 到后端，避免高频写且支持字段级合并
+let pendingPatch: Record<string, unknown> = {}
+
+function scheduleRemoteSave() {
+  if (remoteSaveTimer) clearTimeout(remoteSaveTimer)
+  remoteSaveTimer = setTimeout(() => {
+    remoteSaveTimer = null
+    const patch = pendingPatch
+    if (Object.keys(patch).length === 0) return
+    pendingPatch = {}
+    patchConfig(patch).catch((e) => {
+      // 失败时把 patch 合并回 pendingPatch，下次重试
+      pendingPatch = { ...patch, ...pendingPatch }
+      console.warn('[store] remote config patch failed:', e)
+    })
+  }, 600)
+}
+
+// 页面隐藏/关闭时强制 flush：把防抖队列里的待写立即落盘，避免「setConfig 后 600ms 内关页面」丢写
+export function flushRemoteSave() {
+  if (remoteSaveTimer) {
+    clearTimeout(remoteSaveTimer)
+    remoteSaveTimer = null
+  }
+  const patch = pendingPatch
+  if (Object.keys(patch).length === 0) return
+  pendingPatch = {}
+  patchConfig(patch).catch((e) => {
+    pendingPatch = { ...patch, ...pendingPatch }
+    console.warn('[store] remote config flush failed:', e)
+  })
+}
+
+// 剔除 undefined 字段，用于 bootstrap 合并时「remote 已定义字段优先，否则 local，否则 default」
+// 用 `extends object` 而非 `Record<string, unknown>`，避免具名 interface（无 index signature）无法传入
+function stripUndefined<T extends object>(obj: T): Partial<T> {
+  const out: Record<string, unknown> = {}
+  const src = obj as Record<string, unknown>
+  for (const k of Object.keys(src)) {
+    if (src[k] !== undefined) out[k] = src[k]
+  }
+  return out as Partial<T>
+}
+
+export const useStore = create<AppState>((set, get) => ({
   messages: [],
   config: loadConfig(),
   dark: window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false,
   streaming: false,
   backendReady: false,
+  bootstrapped: false,
 
   setConfig: (c) =>
     set((s) => {
       const next = { ...s.config, ...c }
-      saveConfig(next)
+      saveLocal(next)
+      if (s.bootstrapped) {
+        // 累积脏字段，定时 PATCH 到后端（字段级合并，避免并发覆盖）
+        pendingPatch = { ...pendingPatch, ...c }
+        scheduleRemoteSave()
+      }
       return { config: next }
     }),
+
+  // 后端就绪后拉取磁盘配置：remote 已定义字段优先，否则 local，否则 default；
+  // 合并后回写后端补全缺失字段（bootstrap 期间 bootstrapped=false，scheduleRemoteSave 被门禁挡住，无并发，PUT 安全）
+  bootstrapConfig: async () => {
+    if (get().bootstrapped) return
+    try {
+      const remote = (await fetchConfig()) as Partial<AppConfig>
+      const base = defaultConfig()
+      const local = get().config
+      if (remote && Object.keys(remote).length > 0) {
+        const merged = normalizeConfig({
+          ...base,
+          ...stripUndefined(local),
+          ...stripUndefined(remote),
+        } as AppConfig)
+        saveLocal(merged)
+        // 回写后端：把 remote 缺失但 local/default 有的字段补回去
+        saveConfigRemote({ ...merged }).catch((e) =>
+          console.warn('[store] bootstrap config writeback failed:', e)
+        )
+        set({ config: merged, bootstrapped: true })
+      } else {
+        // 首次：把本地缓存写入后端磁盘
+        saveLocal(local)
+        saveConfigRemote({ ...local }).catch((e) =>
+          console.warn('[store] initial config migrate failed:', e)
+        )
+        set({ bootstrapped: true })
+      }
+    } catch (e) {
+      console.warn('[store] bootstrap failed, keep local config:', e)
+      set({ bootstrapped: true })
+    }
+  },
+
   addMessage: (m) => set((s) => ({ messages: [...s.messages, m] })),
   setMessages: (msgs) => set({ messages: msgs }),
   appendToken: (token) =>

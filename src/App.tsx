@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { useStore, type AppConfig, type ModelEntry } from './store'
+import { useStore, flushRemoteSave, type AppConfig, type ModelEntry } from './store'
 import {
   checkHealth,
   fetchSkills,
@@ -10,12 +10,13 @@ import {
   type SessionInfo,
 } from './api'
 
-import { loadRoles, type Role } from './roles'
+import { loadRoles, bootstrapRoles, type Role } from './roles'
 import ChatPage from './pages/ChatPage'
 
 export default function App() {
-  const { dark, backendReady, setBackendReady, config, setConfig } = useStore()
-  const [showSetup, setShowSetup] = useState(true)
+  const { dark, backendReady, setBackendReady, config, setConfig, bootstrapped, bootstrapConfig } =
+    useStore()
+  const [showSetup, setShowSetup] = useState(false)
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', dark)
@@ -39,11 +40,47 @@ export default function App() {
     }
   }, [setBackendReady])
 
+  // 后端就绪后从磁盘拉取持久化配置（origin 无关）
+  useEffect(() => {
+    if (backendReady && !bootstrapped) {
+      bootstrapConfig()
+      // 启动时同步后端角色到 localStorage，避免「只选内置角色从不打开设置」时自定义角色不迁移后端
+      bootstrapRoles().catch(() => {})
+    }
+  }, [backendReady, bootstrapped, bootstrapConfig])
+
+  // 页面隐藏/关闭时强制 flush 防抖队列里的待写，避免 setConfig 后 600ms 内关页面丢写
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') flushRemoteSave()
+    }
+    const onPageHide = () => flushRemoteSave()
+    document.addEventListener('visibilitychange', onVisibility)
+    window.addEventListener('pagehide', onPageHide)
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility)
+      window.removeEventListener('pagehide', onPageHide)
+    }
+  }, [])
+
+  // 仅在「未完成设置」且「没有可用模型」时才弹向导，避免每次启动都弹
+  const needsSetup = bootstrapped && !config.setupCompleted && !config.models.some((m) => m.apiKey)
+  useEffect(() => {
+    setShowSetup(needsSetup)
+  }, [needsSetup])
+
   return (
     <div className="h-full w-full flex flex-col" style={{ background: 'var(--bg)' }}>
       <ChatPage />
       {showSetup && (
-        <FirstTimeSetup config={config} setConfig={setConfig} onDone={() => setShowSetup(false)} />
+        <FirstTimeSetup
+          config={config}
+          setConfig={setConfig}
+          onDone={() => {
+            setConfig({ setupCompleted: true })
+            setShowSetup(false)
+          }}
+        />
       )}
       {!showSetup && !backendReady && (
         <div
@@ -123,10 +160,7 @@ function FirstTimeSetup({ config, setConfig, onDone }: FirstTimeSetupProps) {
       ? config.models.map((m) => (m.id === entry.id ? entry : m))
       : [...config.models, entry]
     setConfig({
-      provider: newProvider,
-      baseUrl: newBaseUrl,
-      apiKey: newApiKey,
-      model: newModel,
+      activeModelId: entry.id,
       models: updated,
     })
     setStep(1)

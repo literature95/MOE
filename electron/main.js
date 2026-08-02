@@ -1,4 +1,4 @@
-const { app, BrowserWindow, WebContentsView, ipcMain, dialog } = require('electron')
+const { app, BrowserWindow, WebContentsView, ipcMain, dialog, shell } = require('electron')
 const { spawn } = require('child_process')
 const path = require('path')
 const http = require('http')
@@ -230,4 +230,11 @@ app.on('will-quit', () => {
 ipcMain.handle('dialog:openDir', async () => {
   const result = await dialog.showOpenDialog({ properties: ['openDirectory'] })
   return result.canceled ? null : result.filePaths[0]
+})
+
+// 仅允许 http/https 外链，防止 file:// 等协议被滥用
+ipcMain.handle('shell:openExternal', (_event, url) => {
+  if (typeof url === 'string' && /^https?:\/\//i.test(url)) {
+    return shell.openExternal(url)
+  }
 })

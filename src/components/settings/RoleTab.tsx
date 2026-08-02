@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { chatStream } from '../../api'
-import { loadRoles, addRole, updateRole, deleteRole, type Role } from '../../roles'
-import { type AppConfig } from '../../store'
+import { loadRoles, addRole, updateRole, deleteRole, bootstrapRoles, type Role } from '../../roles'
+import { type AppConfig, getActiveModel } from '../../store'
 
 export interface RoleTabProps {
   config: AppConfig
@@ -20,7 +20,11 @@ export function RoleTab({ config, setConfig }: RoleTabProps) {
   const refresh = () => setRoles(loadRoles())
 
   useEffect(() => {
+    // 先用本地缓存快速渲染，再从后端磁盘拉取覆盖
     refresh()
+    bootstrapRoles()
+      .then(setRoles)
+      .catch(() => {})
   }, [])
 
   const switchRole = (r: Role) => {
@@ -82,7 +86,8 @@ export function RoleTab({ config, setConfig }: RoleTabProps) {
   const [optimizingId, setOptimizingId] = useState<string | null>(null)
 
   const optimizeRole = async (r: Role) => {
-    if (!config.provider || !config.apiKey) {
+    const activeModel = getActiveModel(config)
+    if (!activeModel?.apiKey) {
       alert('请先在"模型"页配置好 API Key')
       return
     }
@@ -95,10 +100,10 @@ export function RoleTab({ config, setConfig }: RoleTabProps) {
         message: prompt,
         session_id: sessionId,
         config: {
-          provider: config.provider,
-          base_url: config.baseUrl,
-          api_key: config.apiKey,
-          model: config.model,
+          provider: activeModel.provider,
+          base_url: activeModel.baseUrl,
+          api_key: activeModel.apiKey,
+          model: activeModel.model,
         },
       })) {
         if (chunk.type === 'token' && chunk.content) optimized += chunk.content

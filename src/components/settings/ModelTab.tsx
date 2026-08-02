@@ -6,7 +6,7 @@ import {
   type ProviderInfo,
   type UsageInfo,
 } from '../../api'
-import { type AppConfig } from '../../store'
+import { type AppConfig, getActiveModel } from '../../store'
 
 export interface ModelTabProps {
   config: AppConfig
@@ -85,10 +85,7 @@ export function ModelTab({ config, setConfig }: ModelTabProps) {
         ? config.models.map((m) => (m.id === id ? entry : m))
         : [...config.models, entry]
       setConfig({
-        provider: selectedProvider,
-        baseUrl: editBaseUrl,
-        apiKey: editApiKey,
-        model: editModel,
+        activeModelId: id,
         models: updated,
       })
       setFormTesting(false)
@@ -106,36 +103,30 @@ export function ModelTab({ config, setConfig }: ModelTabProps) {
   const removeModel = (id: string) => {
     const remaining = config.models.filter((m) => m.id !== id)
     const patch: Partial<AppConfig> = { models: remaining }
-    if (
-      config.models.find(
-        (m) => m.id === id && m.model === config.model && m.provider === config.provider
-      )
-    ) {
-      const next = remaining[0]
-      if (next) {
-        patch.provider = next.provider
-        patch.baseUrl = next.baseUrl
-        patch.apiKey = next.apiKey
-        patch.model = next.model
-      }
+    // 删的是当前选中模型：回退到剩余第一个
+    if (config.activeModelId === id) {
+      patch.activeModelId = remaining[0]?.id ?? ''
     }
     setConfig(patch)
   }
 
+  const activeModel = getActiveModel(config)
+
   const testModel = async () => {
+    if (!activeModel) return
     setTesting(true)
     setTestResult('')
     const res = await testConnection({
-      provider: config.provider,
-      base_url: config.baseUrl,
-      api_key: config.apiKey,
-      model: config.model,
+      provider: activeModel.provider,
+      base_url: activeModel.baseUrl,
+      api_key: activeModel.apiKey,
+      model: activeModel.model,
     })
     setTestResult(res.error ? `❌ ${res.error}` : `✅ ok (${res.latency_ms}ms)`)
     setTesting(false)
   }
 
-  const modelUsage = usage.by_model?.[config.model] || 0
+  const modelUsage = usage.by_model?.[activeModel?.model ?? ''] || 0
   const totalTokens = usage.total_tokens || 0
   const totalRequests = usage.total_requests || 0
 
@@ -268,7 +259,7 @@ export function ModelTab({ config, setConfig }: ModelTabProps) {
       ) : (
         <div className="space-y-1">
           {config.models.map((m) => {
-            const active = config.model === m.model && config.provider === m.provider
+            const active = config.activeModelId === m.id
             const hasKey = !!m.apiKey
             return (
               <div
@@ -290,12 +281,7 @@ export function ModelTab({ config, setConfig }: ModelTabProps) {
                       setEditApiKey('')
                       setFormTestResult('')
                     } else {
-                      setConfig({
-                        provider: m.provider,
-                        baseUrl: m.baseUrl,
-                        apiKey: m.apiKey,
-                        model: m.model,
-                      })
+                      setConfig({ activeModelId: m.id })
                     }
                   }}
                 >
@@ -326,7 +312,7 @@ export function ModelTab({ config, setConfig }: ModelTabProps) {
       <div className="flex items-center gap-2">
         <button
           onClick={testModel}
-          disabled={testing || !config.apiKey}
+          disabled={testing || !activeModel?.apiKey}
           className="px-3 py-1.5 rounded-lg text-xs text-white disabled:opacity-40"
           style={{ background: 'var(--accent)' }}
         >
@@ -342,7 +328,7 @@ export function ModelTab({ config, setConfig }: ModelTabProps) {
       >
         <div>会话总量: {totalRequests} 次</div>
         <div>总 Token: {totalTokens.toLocaleString()}</div>
-        {config.model && <div>当前模型用量: {modelUsage.toLocaleString()} tokens</div>}
+        {activeModel?.model && <div>当前模型用量: {modelUsage.toLocaleString()} tokens</div>}
       </div>
     </div>
   )

@@ -1,3 +1,5 @@
+import { fetchRoles, saveRoles as saveRolesRemote, type RoleData } from './api'
+
 export interface Role {
   id: string
   name: string
@@ -67,6 +69,38 @@ export function saveRoles(roles: Role[]) {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(custom))
   } catch (e) {
     console.warn('[roles] save failed:', e)
+  }
+  // 镜像到后端磁盘（origin 无关），失败不阻塞 UI
+  saveRolesRemote(custom as RoleData[]).catch((e) => console.warn('[roles] remote save failed:', e))
+}
+
+// 后端就绪后从磁盘拉取，覆盖本地缓存；首次无远程数据时把本地迁移上去
+// 成功后置 rolesBootstrapped，避免 App 启动与 RoleTab 打开双调用导致 remote 空时重复迁移
+let rolesBootstrapped = false
+export async function bootstrapRoles(): Promise<Role[]> {
+  if (rolesBootstrapped) return loadRoles()
+  try {
+    const remote = await fetchRoles()
+    if (remote.length > 0) {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(remote))
+      } catch {
+        // ignore
+      }
+      rolesBootstrapped = true
+      return loadRoles()
+    }
+    // 远端为空：把本地缓存迁移上去
+    const local = JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]') as Role[]
+    if (local.length > 0) {
+      saveRolesRemote(local as RoleData[]).catch(() => {})
+    }
+    rolesBootstrapped = true
+    return loadRoles()
+  } catch (e) {
+    // 失败不置 rolesBootstrapped，允许下次重试
+    console.warn('[roles] bootstrap failed:', e)
+    return loadRoles()
   }
 }
 

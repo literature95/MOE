@@ -1,7 +1,7 @@
 import { useEffect, useRef, type Dispatch, type SetStateAction, type RefObject } from 'react'
 import { Folder, Send, Globe, Square } from 'lucide-react'
 import { MemoryRing } from './MemoryRing'
-import { type AppConfig } from '../../store'
+import { type AppConfig, getActiveModel } from '../../store'
 
 export interface InputAreaProps {
   inputText: string
@@ -153,7 +153,9 @@ export function InputArea({
             className="px-2.5 py-1.5 rounded-xl text-xs font-medium transition-all flex items-center gap-1"
             style={{ background: 'var(--bg-secondary)', color: 'var(--text)' }}
           >
-            <span className="max-w-[80px] truncate">{config.model}</span>
+            <span className="max-w-[80px] truncate">
+              {getActiveModel(config)?.model ?? '未选择'}
+            </span>
             <span style={{ color: 'var(--text-tertiary)', fontSize: '8px' }}>▼</span>
           </button>
           {showModelPicker && (
@@ -168,7 +170,7 @@ export function InputArea({
                 </span>
               </div>
               {config.models.map((m) => {
-                const isActive = config.model === m.model && config.provider === m.provider
+                const isActive = config.activeModelId === m.id
                 const categoryLabel =
                   (
                     {
@@ -183,12 +185,7 @@ export function InputArea({
                   <button
                     key={m.id}
                     onClick={() => {
-                      setConfig({
-                        provider: m.provider,
-                        baseUrl: m.baseUrl,
-                        apiKey: m.apiKey,
-                        model: m.model,
-                      })
+                      setConfig({ activeModelId: m.id })
                       setShowModelPicker(false)
                     }}
                     className={`w-full text-left px-3 py-2.5 text-xs flex items-center gap-2 transition-colors ${

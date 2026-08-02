@@ -148,20 +148,41 @@ MOE/
 
 ## 记忆与会话
 
-- 会话记录默认保存在 `~/.moe-agent/sessions`
+- 会话记录默认保存在 `~/.moe-agent/sessions/<session_id>.json`
+- `sessionId` 首次发消息时懒生成（UUID）；后端在前端发空时用 UUID 兜底，并通过 SSE `session` 事件回传，避免落盘成 `sessions/<时间戳>.json` 孤儿会话
 - 支持 `off`、`basic`、`summary` 三种记忆模式
 - 提供记忆用量查看与摘要压缩接口
+- 会话文件采用原子写入（临时文件 + `os.replace`），避免写一半崩溃导致记忆损坏「消失」
 
 ## 配置说明
 
-前端配置保存在浏览器本地存储中，键名为 `moe-config`，常见字段包括：
+配置采用「前端 localStorage + 后端磁盘」双写，origin 无关（dev/prod 共享同一份）：
 
-- `provider` / `baseUrl` / `apiKey` / `model`
+- 本地缓存：浏览器 `localStorage['moe-config']`，立即写入保证快速渲染
+- 后端磁盘：`~/.moe-agent/config.json`，启动时后端就绪后拉取（remote 已定义字段优先），合并后回写补全缺失字段
+
+常见字段：
+
+- `activeModelId`：当前选中模型的 id（指向 `models` 里某个 entry）；发 chat / 测试连接时按 id 派生 `provider/baseUrl/apiKey/model`，单一数据源不再冗余同步
 - `workspace`：当前工作区路径
+- `models`：模型列表（按 `id` 唯一，PATCH 时按 id upsert，编辑单个模型不会冲掉其他模型）
 - `activeSkills`：已启用技能
-- `systemPrompt`：自定义系统提示词
+- `systemPrompt` / `roleId`：自定义提示词与角色绑定
 - `memoryMode` / `memoryTurns`：记忆策略
-- `sessionId`：当前会话 ID
+- `sessionId`：当前会话 ID（空串表示尚未绑定，首次发消息时懒生成）
+
+写入语义：
+
+- `setConfig` 累积脏字段，防抖 600ms 批量 `PATCH /api/config`，避免高频写打满请求
+- `PATCH` 字段级合并：标量覆盖、`models` 按 id upsert、其余数组整表替换，避免并发覆盖丢字段
+- 页面隐藏/关闭时强制 flush 防抖队列，`keepalive` 保证卸载时请求仍能发出
+- 后端 config / roles / sessions 文件均采用原子写入（临时文件 + `os.replace`），共享 [backend/store/_io.py](backend/store/_io.py)
+
+### 角色存储
+
+- 自定义角色保存在 `~/.moe-agent/roles.json`，内置角色定义在前端 [src/roles.ts](src/roles.ts)
+- 启动时 `bootstrapRoles` 从后端拉取覆盖本地，远端为空时把本地缓存迁移上去
+- `saveRoles` 双写 localStorage + 后端磁盘
 
 ## API 端点
 
@@ -174,6 +195,8 @@ MOE/
 - `GET /api/web/fetch`：抓取网页内容
 - `GET /api/messages` / `GET /api/sessions`：会话历史
 - `GET /api/memory/usage` / `POST /api/memory/compress`：记忆管理
+- `GET /api/config` / `PUT /api/config` / `PATCH /api/config`：配置读取 / 整体覆盖 / 字段级合并写入
+- `GET /api/roles` / `PUT /api/roles`：自定义角色读写
 
 ## 后续计划
 

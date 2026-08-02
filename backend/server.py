@@ -5,7 +5,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from sse_starlette.sse import EventSourceResponse
 from pydantic import BaseModel
-import json, re, time
+import json, re, time, uuid
 from pathlib import Path
 from langchain_core.messages import AIMessageChunk, AIMessage
 
@@ -14,6 +14,7 @@ from models.providers import list_providers
 from models.usage import record_usage, get_usage
 from skills.manager import load_skills_from_dir, build_system_prompt, match_triggers
 from store.memory import save_messages, load_messages, list_sessions, get_memory_usage, get_compress_candidates, apply_compression, delete_session, rename_session
+from store.config import load_config, save_config, merge_config, load_roles, save_roles
 from tools.workspace import set_workspace, WORKSPACE_TOOLS
 
 
@@ -145,6 +146,56 @@ async def compress_memory(body: CompressRequest):
     except Exception as e:
         return {"ok": False, "error": str(e)}
 
+
+@app.get("/api/config")
+async def get_config():
+    """读取持久化配置（模型/角色/技能/会话ID等），origin 无关。"""
+    return load_config()
+
+
+@app.put("/api/config")
+async def put_config(body: dict):
+    """整体覆盖写入持久化配置。"""
+    try:
+        save_config(body)
+        return {"ok": True}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
+@app.patch("/api/config")
+async def patch_config(body: dict):
+    """字段级合并写入配置：标量覆盖、models 按 id upsert、其余数组整表替换。
+
+    用于前端 setConfig 的增量持久化，避免整体 PUT 并发覆盖丢字段。
+    """
+    try:
+        stored = load_config()
+        merged = merge_config(stored, body)
+        save_config(merged)
+        return {"ok": True, "config": merged}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
+@app.get("/api/roles")
+async def get_roles():
+    """读取自定义角色列表（内置角色由前端合并）。"""
+    return {"roles": load_roles()}
+
+
+@app.put("/api/roles")
+async def put_roles(body: dict):
+    """整体覆盖写入自定义角色列表。"""
+    roles = body.get("roles", [])
+    if not isinstance(roles, list):
+        return {"ok": False, "error": "roles must be a list"}
+    try:
+        save_roles(roles)
+        return {"ok": True}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
 @app.post("/api/chat")
 async def chat(req: ChatRequest):
     config = req.config
@@ -189,7 +240,8 @@ async def chat(req: ChatRequest):
         )
 
     memory_mode = config.get("memory_mode", "off")
-    session_id = req.session_id or str(int(time.time()))
+    # 前端发空 sessionId 时用 UUID 兜底（而非数字时间戳），避免落盘成 sessions/<时间戳>.json 孤儿会话
+    session_id = req.session_id or str(uuid.uuid4())
 
     history = []
     if memory_mode != "off":
@@ -224,6 +276,8 @@ async def chat(req: ChatRequest):
     async def event_gen():
         assistant_reply = ""
         try:
+            # 回传实际使用的 sessionId（防御纵深：前端发空时后端兜底生成的 UUID）
+            yield {"event": "session", "data": json.dumps({"type": "session", "session_id": session_id})}
             resolved_message = await resolve_context_refs(req.message, workspace) if workspace else req.message
             messages = [{"role": "system", "content": system_prompt}] + history + [{"role": "user", "content": resolved_message}]
 
