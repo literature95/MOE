@@ -12,11 +12,13 @@ import {
 
 import { loadRoles, bootstrapRoles, type Role } from './roles'
 import ChatPage from './pages/ChatPage'
+import TitleBar from './components/TitleBar'
 
 export default function App() {
   const { dark, backendReady, setBackendReady, config, setConfig, bootstrapped, bootstrapConfig } =
     useStore()
-  const [showSetup, setShowSetup] = useState(false)
+  // 每次启动都弹首向导，用户点「完成」后关闭（恢复重构前行为）
+  const [showSetup, setShowSetup] = useState(true)
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', dark)
@@ -63,23 +65,17 @@ export default function App() {
     }
   }, [])
 
-  // 仅在「未完成设置」且「没有可用模型」时才弹向导，避免每次启动都弹
-  const needsSetup = bootstrapped && !config.setupCompleted && !config.models.some((m) => m.apiKey)
-  useEffect(() => {
-    setShowSetup(needsSetup)
-  }, [needsSetup])
-
   return (
     <div className="h-full w-full flex flex-col" style={{ background: 'var(--bg)' }}>
-      <ChatPage />
+      <TitleBar />
+      <div className="flex-1 min-h-0 overflow-hidden">
+        <ChatPage />
+      </div>
       {showSetup && (
         <FirstTimeSetup
           config={config}
           setConfig={setConfig}
-          onDone={() => {
-            setConfig({ setupCompleted: true })
-            setShowSetup(false)
-          }}
+          onDone={() => setShowSetup(false)}
         />
       )}
       {!showSetup && !backendReady && (

@@ -1,0 +1,102 @@
+// HTTP 传输层：http.Server + JSON（standalone 开发模式用）
+// 从 http-server.js 改造，非流式路由调 dispatch()，/api/chat 保留 SSE
+import http from 'http'
+import type { IncomingMessage, ServerResponse } from 'http'
+import { URL } from 'url'
+import { dispatch } from '../router'
+import { streamChat } from '../chat'
+
+const CORS_HEADERS: Record<string, string> = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
+  'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+}
+
+function json(res: ServerResponse, data: unknown, status = 200): void {
+  const body = JSON.stringify(data)
+  res.writeHead(status, {
+    'Content-Type': 'application/json',
+    ...CORS_HEADERS,
+  })
+  res.end(body)
+}
+
+function readBody(req: IncomingMessage): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    let s = ''
+    req.on('data', (c) => (s += c))
+    req.on('end', () => {
+      try {
+        resolve(s ? JSON.parse(s) : {})
+      } catch (e) {
+        reject(e)
+      }
+    })
+    req.on('error', reject)
+  })
+}
+
+function startHttpTransport(port = 8720): http.Server {
+  const server = http.createServer(
+    async (req: IncomingMessage, res: ServerResponse) => {
+      const parsed = new URL(req.url || '/', `http://${req.headers.host}`)
+      const p = parsed.pathname
+      const method = req.method || 'GET'
+      const q: Record<string, string> = {}
+      parsed.searchParams.forEach((v, k) => {
+        q[k] = v
+      })
+
+      // CORS 预检
+      if (method === 'OPTIONS') {
+        res.writeHead(204, CORS_HEADERS)
+        res.end()
+        return
+      }
+
+      try {
+        // chat SSE 流式（不进 dispatch）
+        if (p === '/api/chat' && method === 'POST') {
+          const body = (await readBody(req)) as {
+            message: string
+            session_id?: string
+            config?: Record<string, unknown>
+          }
+          res.writeHead(200, {
+            'Content-Type': 'text/event-stream',
+            'Cache-Control': 'no-cache',
+            Connection: 'keep-alive',
+            ...CORS_HEADERS,
+          })
+          try {
+            for await (const evt of streamChat(
+              body.message,
+              body.session_id || '',
+              body.config || {}
+            )) {
+              res.write(`data: ${JSON.stringify(evt)}\n\n`)
+            }
+          } catch (e) {
+            res.write(
+              `data: ${JSON.stringify({ type: 'error', message: String((e as Error).message || e) })}\n\n`
+            )
+          }
+          res.end()
+          return
+        }
+
+        // 所有其他路由走 dispatch
+        const body = ['POST', 'PUT', 'PATCH'].includes(method) ? await readBody(req) : null
+        const r = await dispatch({ method, path: p, query: q, body })
+        json(res, r.data, r.status)
+      } catch (e) {
+        json(res, { error: String((e as Error).message || e) }, 500)
+      }
+    }
+  )
+
+  server.listen(port, '127.0.0.1')
+  return server
+}
+
+export { startHttpTransport }

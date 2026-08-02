@@ -1,0 +1,85 @@
+import { contextBridge, ipcRenderer } from 'electron'
+
+// 流式事件订阅器：单通道汇聚，按 id 过滤交给回调
+type StreamPayload = { id: string; event?: unknown; error?: string | null }
+
+function makeStreamSubscriber(
+  channel: string
+): (cb: (payload: StreamPayload) => void) => () => void {
+  const subs = new Set<(payload: StreamPayload) => void>()
+  const handler = (_event: Electron.IpcRendererEvent, payload: StreamPayload) => {
+    for (const cb of subs) {
+      try {
+        cb(payload)
+      } catch (_e) {
+        /* 忽略回调错误 */
+      }
+    }
+  }
+  ipcRenderer.on(channel, handler)
+  return (cb: (payload: StreamPayload) => void) => {
+    subs.add(cb)
+    return () => subs.delete(cb)
+  }
+}
+
+const onStreamEvent = makeStreamSubscriber('api:chatStream:event')
+const onStreamEnd = makeStreamSubscriber('api:chatStream:end')
+
+interface ChatStreamBody {
+  message: string
+  session_id: string
+  config: Record<string, unknown>
+}
+
+contextBridge.exposeInMainWorld('electronAPI', {
+  openDir: () => ipcRenderer.invoke('dialog:openDir'),
+  openExternal: (url: string) => ipcRenderer.invoke('shell:openExternal', url),
+  // ===== 自定义顶栏菜单弹出 =====
+  menu: {
+    popup: (label: string, delta: { dx: number; dy: number }) =>
+      ipcRenderer.send('menu:popup', { label, ...delta }),
+  },
+  // ===== 双通道 API 命名空间 =====
+  api: {
+    isReady: () => ipcRenderer.invoke('api:isReady'),
+    call: (method: string, path: string, query: Record<string, string>, body: unknown) =>
+      ipcRenderer.invoke('api:call', { method, path, query, body }),
+    chatStreamStart: (body: ChatStreamBody) => ipcRenderer.invoke('api:chatStream:start', body),
+    chatStreamCancel: (id: string) => ipcRenderer.invoke('api:chatStream:cancel', id),
+    onStreamEvent,
+    onStreamEnd,
+  },
+  webview: {
+    open: (url: string, bounds: Electron.Rectangle) =>
+      ipcRenderer.invoke('webview:open', { url, bounds }),
+    close: () => ipcRenderer.invoke('webview:close'),
+    navigate: (url: string) => ipcRenderer.invoke('webview:navigate', url),
+    resize: (bounds: Electron.Rectangle) => ipcRenderer.invoke('webview:resize', bounds),
+    goBack: () => ipcRenderer.invoke('webview:goBack'),
+    goForward: () => ipcRenderer.invoke('webview:goForward'),
+    reload: () => ipcRenderer.invoke('webview:reload'),
+    setPicker: (enabled: boolean) => ipcRenderer.invoke('webview:setPicker', enabled),
+    getState: () => ipcRenderer.invoke('webview:getState'),
+    onParentResize: (callback: () => void) => {
+      const handler = () => callback()
+      ipcRenderer.on('webview:parentResized', handler)
+      return () => ipcRenderer.removeListener('webview:parentResized', handler)
+    },
+    onSelection: (callback: (data: unknown) => void) => {
+      const handler = (_event: Electron.IpcRendererEvent, data: unknown) => callback(data)
+      ipcRenderer.on('webview:selection', handler)
+      return () => ipcRenderer.removeListener('webview:selection', handler)
+    },
+    onElement: (callback: (data: unknown) => void) => {
+      const handler = (_event: Electron.IpcRendererEvent, data: unknown) => callback(data)
+      ipcRenderer.on('webview:element', handler)
+      return () => ipcRenderer.removeListener('webview:element', handler)
+    },
+    onNavigated: (callback: (data: unknown) => void) => {
+      const handler = (_event: Electron.IpcRendererEvent, data: unknown) => callback(data)
+      ipcRenderer.on('webview:navigated', handler)
+      return () => ipcRenderer.removeListener('webview:navigated', handler)
+    },
+  },
+})

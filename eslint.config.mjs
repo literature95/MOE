@@ -8,14 +8,15 @@ import prettierConfig from 'eslint-config-prettier'
 // ESLint 9 flat config
 // 设计原则：抓真实 bug 的规则 → error；渐进改进 → warn；格式交给 Prettier
 export default tseslint.config(
-  // 全局忽略：构建产物、依赖、后端(Python)、注入脚本(独立运行环境)、技能资源
+  // 全局忽略：构建产物、依赖、后端(Node.js，含 vendor/cbor)、注入脚本、技能资源
   {
     ignores: [
       'dist/**',
       'node_modules/**',
       'backend/**',
       'skills/**',
-      'electron/webview-inject.js',
+      'electron/webview-inject.ts',
+      'electron/**/*.js',
     ],
   },
 
@@ -44,9 +45,9 @@ export default tseslint.config(
     },
   },
 
-  // Electron 主进程 / preload（Node CommonJS + 受限 browser 全局）
+  // Electron 主进程 / preload（TypeScript 源码，编译为 CommonJS .js；Node + 受限 browser 全局）
   {
-    files: ['electron/**/*.js'],
+    files: ['electron/**/*.ts'],
     languageOptions: {
       ecmaVersion: 2022,
       sourceType: 'commonjs',
@@ -67,6 +68,19 @@ export default tseslint.config(
     },
   },
 
+  // 根目录 Node 脚本（独立启动后端等，CommonJS + Node 全局）
+  {
+    files: ['start-backend.js'],
+    languageOptions: {
+      ecmaVersion: 2022,
+      sourceType: 'commonjs',
+      globals: { ...globals.node },
+    },
+    rules: {
+      '@typescript-eslint/no-require-imports': 'off',
+    },
+  },
+
   // 全局规则调整：贴合现有代码基线，避免噪声
   {
     files: ['**/*.{ts,tsx,js,mjs}'],
@@ -77,7 +91,11 @@ export default tseslint.config(
       'no-unused-vars': 'off',
       '@typescript-eslint/no-unused-vars': [
         'warn',
-        { argsIgnorePattern: '^_', varsIgnorePattern: '^_' },
+        {
+          argsIgnorePattern: '^_',
+          varsIgnorePattern: '^_',
+          caughtErrorsIgnorePattern: '^_',
+        },
       ],
       // 现有代码有大量空 catch（预期静默），允许空 catch 块
       'no-empty': ['warn', { allowEmptyCatch: true }],

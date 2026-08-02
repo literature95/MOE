@@ -1,0 +1,415 @@
+// Electron 主进程：spawn daemon 子进程（named pipe）+ watchdog 重启 + IPC handlers
+// Electron 模式只走 named pipe + CBOR，不启动 HTTP server
+import { app, BrowserWindow, WebContentsView, ipcMain, dialog, shell, Menu, screen } from 'electron'
+import path from 'path'
+import { spawn, type ChildProcess } from 'child_process'
+import { randomUUID } from 'crypto'
+import { buildInjectScript } from './webview-inject'
+import ipcBridge from './ipc-bridge'
+
+let webView: WebContentsView | null = null
+let win: BrowserWindow | null = null
+let daemon: ChildProcess | null = null
+
+// WebContents 的 destroy() 运行时存在但 @types/electron 未声明，用断言补全
+type DestroyableWebContents = Electron.WebContents & { destroy(): void }
+let shuttingDown = false
+let watchdogTimer: ReturnType<typeof setTimeout> | null = null
+
+// named pipe 路径：Windows 用 \\.\pipe\moe-agent，unix 用 /tmp/moe-agent.sock
+const PIPE_PATH = process.platform === 'win32' ? '\\\\.\\pipe\\moe-agent' : '/tmp/moe-agent.sock'
+
+function getDaemonJsPath(): string {
+  return path.join(__dirname, '..', 'backend', 'daemon.js')
+}
+
+function startDaemon(): void {
+  if (daemon) return
+  const daemonPath = getDaemonJsPath()
+  // ELECTRON_RUN_AS_NODE：让 electron 进程以纯 node 方式运行脚本（dev/打包均可）
+  const d = spawn(process.execPath, [daemonPath, '--pipe', PIPE_PATH], {
+    env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  daemon = d
+
+  d.stdout.on('data', (c: Buffer) => process.stdout.write(`[daemon] ${c}`))
+  d.stderr.on('data', (c: Buffer) => process.stderr.write(`[daemon] ${c}`))
+
+  d.on('exit', (code, signal) => {
+    console.log(`[watchdog] daemon exited code=${code} signal=${signal}`)
+    daemon = null
+    if (shuttingDown) return
+    // watchdog：1s 后重启，避免崩溃风暴
+    if (watchdogTimer) clearTimeout(watchdogTimer)
+    watchdogTimer = setTimeout(() => {
+      watchdogTimer = null
+      if (!shuttingDown) startDaemon()
+    }, 1000)
+  })
+
+  d.on('error', (e: Error) => {
+    console.error('[watchdog] daemon spawn error:', e)
+    daemon = null
+  })
+}
+
+// 自定义应用菜单：MOE Agent / 编辑(E) / 窗口(W) / 帮助(H)
+function buildAppMenu(): Menu {
+  const template: Electron.MenuItemConstructorOptions[] = [
+    {
+      label: 'MOE Agent',
+      submenu: [
+        {
+          label: '关于 MOE Agent',
+          click: () => {
+            if (!win || win.isDestroyed()) return
+            dialog.showMessageBox(win, {
+              type: 'info',
+              title: '关于 MOE Agent',
+              message: 'MOE Agent',
+              detail: '零框架、本地优先的桌面 AI 助手\n双通道：named pipe + CBOR / HTTP + JSON',
+              buttons: ['确定'],
+            })
+          },
+        },
+        { type: 'separator' },
+        { role: 'quit', label: '退出', accelerator: 'CmdOrCtrl+Q' },
+      ],
+    },
+    {
+      label: '编辑(E)',
+      submenu: [
+        { role: 'undo', label: '撤销' },
+        { role: 'redo', label: '重做' },
+        { type: 'separator' },
+        { role: 'cut', label: '剪切' },
+        { role: 'copy', label: '复制' },
+        { role: 'paste', label: '粘贴' },
+        { role: 'selectAll', label: '全选', accelerator: 'CmdOrCtrl+A' },
+      ],
+    },
+    {
+      label: '窗口(W)',
+      submenu: [
+        { role: 'minimize', label: '最小化' },
+        { role: 'togglefullscreen', label: '全屏' },
+        { role: 'reload', label: '重新加载' },
+        { type: 'separator' },
+        { role: 'close', label: '关闭' },
+      ],
+    },
+    {
+      label: '帮助(H)',
+      submenu: [
+        {
+          label: '文档',
+          click: () => shell.openExternal('https://github.com/literature95/MOE'),
+        },
+        {
+          label: '报告问题',
+          click: () => shell.openExternal('https://github.com/literature95/MOE/issues'),
+        },
+        { type: 'separator' },
+        {
+          label: '关于',
+          click: () => {
+            if (!win || win.isDestroyed()) return
+            dialog.showMessageBox(win, {
+              type: 'info',
+              title: '关于 MOE Agent',
+              message: 'MOE Agent',
+              detail: '零框架、本地优先的桌面 AI 助手',
+              buttons: ['确定'],
+            })
+          },
+        },
+      ],
+    },
+  ]
+  return Menu.buildFromTemplate(template)
+}
+
+// 自定义顶栏菜单弹出：前端 TitleBar 按钮点击 → 主进程在按钮下方弹出原生子菜单
+// 复用 application menu 的子菜单（accelerators 仍由 application menu 提供，菜单栏因 titleBarStyle:hidden 不可见）
+// 坐标：用 screen.getCursorScreenPoint()（DIP 屏幕坐标）+ 前端算的视口偏移，避免 getContentBounds 在 titleBarOverlay + DPI 缩放下的偏移
+ipcMain.on(
+  'menu:popup',
+  (_e, payload: { label: string; dx: number; dy: number }) => {
+    if (!win || win.isDestroyed()) return
+    const appMenu = Menu.getApplicationMenu()
+    if (!appMenu) return
+    const item = appMenu.items.find((i) => i.label === payload.label)
+    if (!item || !item.submenu) return
+    const cursor = screen.getCursorScreenPoint()
+    item.submenu.popup({
+      window: win,
+      x: cursor.x + Math.round(payload.dx),
+      y: cursor.y + Math.round(payload.dy),
+    })
+  }
+)
+
+function createWindow(): void {
+  Menu.setApplicationMenu(buildAppMenu())
+  win = new BrowserWindow({
+    title: 'MOE Agent',
+    icon: path.join(__dirname, '..', '..', 'resources', 'icon.png'),
+    // 一体化自定义顶栏：隐藏系统标题栏，保留右上角系统窗口控制按钮（overlay）
+    titleBarStyle: 'hidden',
+    titleBarOverlay: {
+      color: '#fafafa',
+      symbolColor: '#666666',
+      height: 36,
+    },
+    autoHideMenuBar: true,
+    width: 1200,
+    height: 800,
+    minWidth: 800,
+    minHeight: 600,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+    show: false,
+    backgroundColor: '#fafafa',
+  })
+
+  win.once('ready-to-show', () => win!.show())
+
+  // 诊断：转发渲染进程 console / preload 错误 / 渲染进程崩溃到主进程 stdout
+  win.webContents.on('console-message', (_e, _level, message) =>
+    console.log(`[renderer] ${message}`)
+  )
+  win.webContents.on('preload-error', (_e, p, err) => console.error(`[preload-error] ${p}:`, err))
+  win.webContents.on('render-process-gone', (_e, details) =>
+    console.error('[render-gone]', JSON.stringify(details))
+  )
+
+  const isDev = !app.isPackaged
+  if (isDev) {
+    // 开发模式：加载正在运行的 Vite（当前为 4000 端口），失败则回退到 5173，再回退到打包产物
+    win.loadURL('http://localhost:4000').catch(() => {
+      win!.loadURL('http://localhost:5173').catch(() => {
+        win!.loadFile(path.join(__dirname, '..', 'index.html'))
+      })
+    })
+    win.webContents.openDevTools()
+  } else {
+    win.loadFile(path.join(__dirname, '..', 'index.html'))
+  }
+
+  // Forward resize events to renderer when webview is active
+  win.on('resize', () => {
+    if (win && webView) win.webContents.send('webview:parentResized')
+  })
+}
+
+function notifyNavState(): void {
+  if (!win || !webView) return
+  const wc = webView.webContents
+  win.webContents.send('webview:navigated', {
+    url: wc.getURL(),
+    title: wc.getTitle(),
+    canGoBack: wc.canGoBack(),
+    canGoForward: wc.canGoForward(),
+  })
+}
+
+function injectToolbar(): void {
+  if (!webView) return
+  webView.webContents.executeJavaScript(buildInjectScript()).catch(function () {})
+}
+
+// ===== API IPC handlers（前端通过 preload.api 调用）=====
+
+interface ApiCallPayload {
+  method?: string
+  path?: string
+  query?: Record<string, string>
+  body?: unknown
+}
+
+ipcMain.handle('api:call', async (_event, payload?: ApiCallPayload) => {
+  const { method, path: p, query, body } = payload || {}
+  try {
+    await ipcBridge.waitForReady()
+    return await ipcBridge.call(method ?? '', p ?? '', query || {}, body)
+  } catch (e) {
+    return { status: 0, data: null, error: String((e instanceof Error && e.message) || e) }
+  }
+})
+
+ipcMain.handle('api:isReady', () => ipcBridge.isReady())
+
+ipcMain.handle('api:chatStream:start', async (_event, body: unknown) => {
+  const id = randomUUID()
+  try {
+    await ipcBridge.waitForReady()
+  } catch (e) {
+    return { id, error: String((e instanceof Error && e.message) || e) }
+  }
+  ipcBridge.chatStreamStart(id, body as Parameters<typeof ipcBridge.chatStreamStart>[1], {
+    onEvent: (evt) => {
+      if (win && !win.isDestroyed())
+        win.webContents.send('api:chatStream:event', { id, event: evt })
+    },
+    onEnd: (err) => {
+      if (win && !win.isDestroyed()) win.webContents.send('api:chatStream:end', { id, error: err })
+    },
+    onError: (e) => {
+      if (win && !win.isDestroyed())
+        win.webContents.send('api:chatStream:end', {
+          id,
+          error: String((e instanceof Error && e.message) || e),
+        })
+    },
+  })
+  return { id, error: null }
+})
+
+ipcMain.handle('api:chatStream:cancel', (_event, id: string) => {
+  ipcBridge.chatStreamCancel(id)
+})
+
+// ===== WebContentsView IPC handlers =====
+
+ipcMain.handle(
+  'webview:open',
+  (_event, { url, bounds }: { url: string; bounds: Electron.Rectangle }) => {
+    if (!win) return
+    if (webView) {
+      win.contentView.removeChildView(webView)
+      ;(webView.webContents as DestroyableWebContents).destroy()
+    }
+    webView = new WebContentsView({
+      webPreferences: {
+        preload: path.join(__dirname, 'webview-preload.js'),
+        sandbox: true,
+      },
+    })
+    win.contentView.addChildView(webView)
+    webView.setBounds(bounds)
+    webView.webContents.loadURL(url)
+
+    webView.webContents.on('did-finish-load', () => {
+      injectToolbar()
+      notifyNavState()
+    })
+    webView.webContents.on('did-navigate', notifyNavState)
+    webView.webContents.on('did-navigate-in-page', notifyNavState)
+    webView.webContents.on('page-title-updated', notifyNavState)
+
+    webView.webContents.on('ipc-message', (_e: unknown, channel: string, data: unknown) => {
+      if (!win) return
+      if (channel === 'webview:selection' || channel === 'selection') {
+        win.webContents.send('webview:selection', data)
+      } else if (channel === 'webview:element') {
+        win.webContents.send('webview:element', data)
+      }
+    })
+  }
+)
+
+ipcMain.handle('webview:navigate', (_event, url: string) => {
+  if (webView && url) webView.webContents.loadURL(url)
+})
+
+ipcMain.handle('webview:setPicker', (_event, enabled: boolean) => {
+  if (!webView) return
+  webView.webContents
+    .executeJavaScript(
+      'window.__moeSetPicker && window.__moeSetPicker(' + (enabled ? 'true' : 'false') + ')'
+    )
+    .catch(function () {})
+})
+
+ipcMain.handle('webview:getState', () => {
+  if (!webView) return { active: false, url: '', title: '', canGoBack: false, canGoForward: false }
+  const wc = webView.webContents
+  return {
+    active: true,
+    url: wc.getURL(),
+    title: wc.getTitle(),
+    canGoBack: wc.canGoBack(),
+    canGoForward: wc.canGoForward(),
+  }
+})
+
+ipcMain.handle('webview:close', () => {
+  if (webView && win) {
+    win.contentView.removeChildView(webView)
+    ;(webView.webContents as DestroyableWebContents).destroy()
+    webView = null
+  }
+})
+
+ipcMain.handle('webview:resize', (_event, bounds: Electron.Rectangle) => {
+  if (webView) webView.setBounds(bounds)
+})
+
+ipcMain.handle('webview:goBack', () => {
+  if (webView && webView.webContents.canGoBack()) webView.webContents.goBack()
+})
+
+ipcMain.handle('webview:goForward', () => {
+  if (webView && webView.webContents.canGoForward()) webView.webContents.goForward()
+})
+
+ipcMain.handle('webview:reload', () => {
+  if (webView) webView.webContents.reload()
+})
+
+// ===== 启动流程 =====
+
+app.whenReady().then(async () => {
+  try {
+    // 1. spawn daemon 子进程（监听 named pipe）
+    startDaemon()
+    // 2. 主进程连接 pipe（daemon 起来前会自动重连）
+    ipcBridge
+      .connect(PIPE_PATH)
+      .catch((e: unknown) => console.error('[ipc-bridge] connect error:', e))
+    // 3. 创建窗口
+    createWindow()
+  } catch (e) {
+    dialog.showErrorBox('启动失败', `后端启动失败：\n${e instanceof Error ? e.message : String(e)}`)
+    app.quit()
+  }
+})
+
+app.on('will-quit', () => {
+  shuttingDown = true
+  if (watchdogTimer) {
+    clearTimeout(watchdogTimer)
+    watchdogTimer = null
+  }
+  if (webView && win) {
+    win.contentView.removeChildView(webView)
+    ;(webView.webContents as DestroyableWebContents).destroy()
+    webView = null
+  }
+  ipcBridge.close()
+  if (daemon) {
+    try {
+      daemon.kill()
+    } catch (_e) {
+      /* 忽略 */
+    }
+    daemon = null
+  }
+})
+
+// IPC handlers
+ipcMain.handle('dialog:openDir', async () => {
+  const result = await dialog.showOpenDialog({ properties: ['openDirectory'] })
+  return result.canceled ? null : result.filePaths[0]
+})
+
+// 仅允许 http/https 外链，防止 file:// 等协议被滥用
+ipcMain.handle('shell:openExternal', (_event, url: string) => {
+  if (typeof url === 'string' && /^https?:\/\//i.test(url)) {
+    return shell.openExternal(url)
+  }
+})

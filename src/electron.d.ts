@@ -18,9 +18,56 @@ interface ElectronWebview {
   reload(): void
 }
 
+// ===== 双通道 API 命名空间（named pipe + CBOR，Electron 模式）=====
+
+interface IpcCallResult {
+  status: number
+  data: unknown
+  error: string | null
+}
+
+interface ChatStreamStartResult {
+  id: string
+  error: string | null
+}
+
+interface StreamEventPayload {
+  id: string
+  event: import('./api').ChatStreamEvent
+}
+
+interface StreamEndPayload {
+  id: string
+  error: string | null
+}
+
+interface ElectronApi {
+  isReady(): Promise<boolean>
+  call(
+    method: string,
+    path: string,
+    query: Record<string, string>,
+    body: unknown
+  ): Promise<IpcCallResult>
+  chatStreamStart(body: {
+    message: string
+    session_id: string
+    config: Record<string, unknown>
+  }): Promise<ChatStreamStartResult>
+  chatStreamCancel(id: string): Promise<void>
+  onStreamEvent(cb: (payload: StreamEventPayload) => void): () => void
+  onStreamEnd(cb: (payload: StreamEndPayload) => void): () => void
+}
+
+interface ElectronMenu {
+  popup(label: string, delta: { dx: number; dy: number }): void
+}
+
 interface ElectronAPI {
   openDir(): Promise<string>
   openExternal(url: string): void
+  menu?: ElectronMenu
+  api?: ElectronApi
   webview?: ElectronWebview
 }
 

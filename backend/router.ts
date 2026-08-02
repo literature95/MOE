@@ -1,0 +1,445 @@
+// 共享 dispatcher：21 个非流式路由（从 http-server.js 抽取）
+// pipe 和 http 传输层共用，保证路由逻辑单一数据源
+import fs from 'fs'
+import path from 'path'
+import { loadConfig, saveConfig, mergeConfig, loadRoles, saveRoles } from './store/config'
+import {
+  loadMessages,
+  listSessions,
+  getMemoryUsage,
+  getCompressCandidates,
+  applyCompression,
+} from './store/memory'
+import { listProviders } from './models/providers'
+import { getUsage } from './models/usage'
+import { getLLM } from './models/llm'
+import { loadSkillsFromDir } from './skills/manager'
+
+// ===== workspace 目录树辅助 =====
+
+const IGNORE_DIRS = new Set([
+  'node_modules', '.git', '__pycache__', '.venv', 'venv', 'env',
+  'dist', 'build', '.next', '.nuxt', 'target', '.cache', '.idea',
+])
+const MAX_READ_BYTES = 1024 * 1024 // 1MB
+
+function _entryIgnored(name: string, showAll: boolean): boolean {
+  if (name.startsWith('.')) return !showAll
+  return !showAll && IGNORE_DIRS.has(name)
+}
+
+function _dirHasChildren(dirPath: string, showAll: boolean): boolean {
+  try {
+    for (const child of fs.readdirSync(dirPath, { withFileTypes: true })) {
+      if (!_entryIgnored(child.name, showAll)) return true
+    }
+  } catch (_e) {
+    return false
+  }
+  return false
+}
+
+function _buildShallow(dirPath: string, showAll = false): Array<Record<string, unknown>> {
+  const items: Array<Record<string, unknown>> = []
+  let entries: fs.Dirent[]
+  try {
+    entries = fs.readdirSync(dirPath, { withFileTypes: true })
+  } catch (_e) {
+    return items
+  }
+  entries.sort((a, b) => {
+    const aDir = a.isDirectory() ? 0 : 1
+    const bDir = b.isDirectory() ? 0 : 1
+    if (aDir !== bDir) return aDir - bDir
+    return a.name.toLowerCase().localeCompare(b.name.toLowerCase())
+  })
+  for (const entry of entries) {
+    if (_entryIgnored(entry.name, showAll)) continue
+    try {
+      if (entry.isDirectory()) {
+        items.push({
+          name: entry.name,
+          type: 'dir',
+          hasChildren: _dirHasChildren(path.join(dirPath, entry.name), showAll),
+        })
+      } else if (entry.isFile()) {
+        let size = 0
+        try {
+          size = fs.statSync(path.join(dirPath, entry.name)).size
+        } catch (_e) {
+          /* 忽略 */
+        }
+        items.push({ name: entry.name, type: 'file', size })
+      }
+    } catch (_e) {
+      continue
+    }
+  }
+  return items
+}
+
+function _walkDir(
+  root: string,
+  current: string,
+  showAll: boolean,
+  cb: (rel: string, name: string, isDir: boolean) => boolean
+): void {
+  let entries: fs.Dirent[]
+  try {
+    entries = fs.readdirSync(current, { withFileTypes: true })
+  } catch (_e) {
+    return
+  }
+  for (const entry of entries) {
+    if (_entryIgnored(entry.name, showAll)) continue
+    const full = path.join(current, entry.name)
+    const rel = path.relative(root, full)
+    if (entry.isDirectory()) {
+      if (!cb(rel, entry.name, true)) return
+      _walkDir(root, full, showAll, cb)
+    } else if (entry.isFile()) {
+      if (!cb(rel, entry.name, false)) return
+    }
+  }
+}
+
+function _walkFiles(
+  root: string,
+  current: string,
+  showAll: boolean,
+  cb: (fullPath: string, rel: string) => boolean
+): void {
+  let entries: fs.Dirent[]
+  try {
+    entries = fs.readdirSync(current, { withFileTypes: true })
+  } catch (_e) {
+    return
+  }
+  for (const entry of entries) {
+    if (_entryIgnored(entry.name, showAll)) continue
+    const full = path.join(current, entry.name)
+    const rel = path.relative(root, full)
+    if (entry.isDirectory()) {
+      _walkFiles(root, full, showAll, cb)
+    } else if (entry.isFile()) {
+      if (!cb(full, rel)) return
+    }
+  }
+}
+
+// ===== web fetch 辅助 =====
+
+function _cleanHtmlText(fragment: string): string {
+  let txt = fragment.replace(/<[^>]+>/g, ' ')
+  txt = txt.replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+  txt = txt.replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&nbsp;/g, ' ')
+  return txt.replace(/\s+/g, ' ').trim()
+}
+
+function _extractBlocks(
+  raw: string,
+  maxBlocks = 80
+): Array<{ tag: string; text: string }> {
+  const blocks: Array<{ tag: string; text: string }> = []
+  const seen = new Set<string>()
+  const pattern = /<(h[1-6]|p|li|blockquote|pre)\b[^>]*>([\s\S]*?)<\/\1>/gi
+  let m: RegExpExecArray | null
+  while ((m = pattern.exec(raw)) !== null) {
+    const tag = m[1].toLowerCase()
+    let text = _cleanHtmlText(m[2])
+    if (text.length < 8) continue
+    if (text.length > 500) text = text.slice(0, 500) + '...'
+    const key = text.slice(0, 80)
+    if (seen.has(key)) continue
+    seen.add(key)
+    blocks.push({ tag, text })
+    if (blocks.length >= maxBlocks) break
+  }
+  return blocks
+}
+
+// ===== dispatcher =====
+
+interface DispatchRequest {
+  method: string
+  path: string
+  query: Record<string, string>
+  body: unknown
+}
+
+interface DispatchResult {
+  status: number
+  data: unknown
+}
+
+async function dispatch(req: DispatchRequest): Promise<DispatchResult> {
+  const { method, path: p, query: q, body } = req
+
+  // ===== 基础 =====
+  if (p === '/api/health') return { status: 200, data: { status: 'ok' } }
+
+  if (p === '/api/models/providers' && method === 'GET') {
+    return { status: 200, data: { providers: listProviders() } }
+  }
+
+  if (p === '/api/skills' && method === 'GET') {
+    const rootSkills = path.join(__dirname, '..', 'skills')
+    const allSkills = fs.existsSync(rootSkills) ? loadSkillsFromDir(rootSkills) : []
+    return {
+      status: 200,
+      data: {
+        skills: allSkills.map((s) => ({
+          name: s.name,
+          description: s.description,
+          instructions: s.instructions,
+          tools: s.tools,
+          triggers: s.triggers,
+          model: s.model,
+        })),
+      },
+    }
+  }
+
+  if (p === '/api/models/usage' && method === 'GET') {
+    return { status: 200, data: getUsage() }
+  }
+
+  // ===== 配置 =====
+  if (p === '/api/config' && method === 'GET') {
+    return { status: 200, data: loadConfig() }
+  }
+  if (p === '/api/config' && method === 'PUT') {
+    saveConfig(body as Record<string, unknown>)
+    return { status: 200, data: { ok: true } }
+  }
+  if (p === '/api/config' && method === 'PATCH') {
+    const stored = loadConfig()
+    const merged = mergeConfig(stored, body as Record<string, unknown>)
+    saveConfig(merged)
+    return { status: 200, data: { ok: true, config: merged } }
+  }
+
+  if (p === '/api/roles' && method === 'GET') {
+    return { status: 200, data: { roles: loadRoles() } }
+  }
+  if (p === '/api/roles' && method === 'PUT') {
+    const b = body as { roles?: unknown[] }
+    const roles = b.roles || []
+    if (!Array.isArray(roles)) return { status: 200, data: { ok: false, error: 'roles must be a list' } }
+    saveRoles(roles)
+    return { status: 200, data: { ok: true } }
+  }
+
+  // ===== 会话与记忆 =====
+  if (p === '/api/messages' && method === 'GET') {
+    const sid = q.session_id || ''
+    if (!sid) return { status: 200, data: { messages: [] } }
+    return { status: 200, data: { messages: loadMessages(sid) } }
+  }
+
+  if (p === '/api/sessions' && method === 'GET') {
+    return { status: 200, data: { sessions: listSessions() } }
+  }
+
+  if (p === '/api/memory/usage' && method === 'GET') {
+    const sid = q.session_id || ''
+    if (!sid) return { status: 200, data: { used_bytes: 0, capacity_bytes: 1048576, percent: 0 } }
+    return { status: 200, data: getMemoryUsage(sid) }
+  }
+
+  if (p === '/api/memory/compress' && method === 'POST') {
+    const b = body as {
+      session_id: string
+      provider?: string
+      base_url?: string
+      api_key?: string
+      model?: string
+    }
+    const [oldMsgs, count] = getCompressCandidates(b.session_id)
+    if (count === 0) return { status: 200, data: { ok: false, error: 'no messages to compress' } }
+    const llm = getLLM({
+      provider: b.provider || 'openai',
+      base_url: b.base_url || '',
+      api_key: b.api_key || '',
+      model: b.model || 'gpt-4o',
+    })
+    let prompt = '将以下对话压缩为一段摘要（中文），保留关键信息和决策：\n\n'
+    for (const m of oldMsgs) {
+      prompt += `${(m && m.role) || 'unknown'}: ${(m && m.content) || ''}\n`
+    }
+    let summary = ''
+    for await (const event of llm.astream([{ role: 'user', content: prompt }])) {
+      if (event.type === 'complete') {
+        summary = event.content
+        break
+      }
+    }
+    applyCompression(b.session_id, count, summary)
+    return { status: 200, data: { ok: true, summary } }
+  }
+
+  // ===== 测试连通性 =====
+  if (p === '/api/test' && method === 'POST') {
+    try {
+      const llm = getLLM(body as Record<string, unknown>)
+      const t0 = Date.now()
+      for await (const event of llm.astream([{ role: 'user', content: 'Respond with OK' }])) {
+        if (event.type === 'complete') break
+      }
+      const latency = Date.now() - t0
+      return {
+        status: 200,
+        data: { ok: true, latency_ms: latency, model: (body as { model?: string }).model },
+      }
+    } catch (e) {
+      return { status: 200, data: { ok: false, error: String((e as Error).message || e) } }
+    }
+  }
+
+  // ===== workspace 文件操作 =====
+  if (p === '/api/workspace/tree' && method === 'GET') {
+    const wsPath = q.ws_path || ''
+    if (!wsPath) return { status: 200, data: { tree: [] } }
+    if (!fs.existsSync(wsPath) || !fs.statSync(wsPath).isDirectory()) return { status: 200, data: { tree: [] } }
+    return { status: 200, data: { tree: _buildShallow(wsPath, q.show_all === '1') } }
+  }
+
+  if (p === '/api/workspace/subtree' && method === 'GET') {
+    const wsPath = q.ws_path || ''
+    const dirPath = q.dir_path || ''
+    if (!wsPath) return { status: 200, data: { tree: [] } }
+    const base = path.resolve(wsPath)
+    const target = path.resolve(base, dirPath)
+    if (!target.startsWith(base + path.sep) && target !== base) return { status: 200, data: { tree: [] } }
+    if (!fs.existsSync(target) || !fs.statSync(target).isDirectory()) return { status: 200, data: { tree: [] } }
+    return { status: 200, data: { tree: _buildShallow(target, q.show_all === '1') } }
+  }
+
+  if (p === '/api/workspace/search' && method === 'GET') {
+    const wsPath = q.ws_path || ''
+    const queryStr = (q.q || '').trim().toLowerCase()
+    if (!wsPath || !queryStr) return { status: 200, data: { results: [] } }
+    const base = path.resolve(wsPath)
+    if (!fs.existsSync(base) || !fs.statSync(base).isDirectory()) return { status: 200, data: { results: [] } }
+    const limit = Math.max(1, Math.min(parseInt(q.limit || '100', 10), 500))
+    const showAll = q.show_all === '1'
+    const results: Array<Record<string, unknown>> = []
+    _walkDir(base, base, showAll, (rel, name, isDir) => {
+      if (queryStr && (rel.toLowerCase().includes(queryStr) || name.toLowerCase().includes(queryStr))) {
+        results.push({ path: rel.replace(/\\/g, '/'), type: isDir ? 'dir' : 'file', name })
+        if (results.length >= limit) return false
+      }
+      return true
+    })
+    return { status: 200, data: { results } }
+  }
+
+  if (p === '/api/workspace/search-content' && method === 'GET') {
+    const wsPath = q.ws_path || ''
+    const queryStr = (q.q || '').trim().toLowerCase()
+    if (!wsPath || !queryStr) return { status: 200, data: { results: [] } }
+    const base = path.resolve(wsPath)
+    if (!fs.existsSync(base) || !fs.statSync(base).isDirectory()) return { status: 200, data: { results: [] } }
+    const limit = Math.max(1, Math.min(parseInt(q.limit || '50', 10), 100))
+    const showAll = q.show_all === '1'
+    const results: Array<Record<string, unknown>> = []
+    _walkFiles(base, base, showAll, (fullPath, rel) => {
+      let stat: fs.Stats
+      try {
+        stat = fs.statSync(fullPath)
+      } catch (_e) {
+        return true
+      }
+      if (stat.size > MAX_READ_BYTES) return true
+      let raw: Buffer
+      try {
+        raw = fs.readFileSync(fullPath)
+      } catch (_e) {
+        return true
+      }
+      if (raw.subarray(0, 8192).includes(0)) return true // 二进制文件
+      const text = raw.toString('utf-8')
+      if (!text.toLowerCase().includes(queryStr)) return true
+      const lines = text.split(/\r?\n/)
+      for (let i = 0; i < lines.length; i++) {
+        if (lines[i].toLowerCase().includes(queryStr)) {
+          let preview = lines[i].trim()
+          if (preview.length > 180) preview = preview.slice(0, 177) + '...'
+          results.push({ path: rel.replace(/\\/g, '/'), type: 'file', name: path.basename(fullPath), line: i + 1, content: preview })
+          break
+        }
+      }
+      return results.length < limit
+    })
+    return { status: 200, data: { results } }
+  }
+
+  if (p === '/api/workspace/read' && method === 'GET') {
+    const wsPath = q.ws_path || ''
+    const filePath = q.file_path || ''
+    if (!wsPath || !filePath) return { status: 200, data: { content: '', error: 'missing params' } }
+    const base = path.resolve(wsPath)
+    const full = path.resolve(base, filePath)
+    if (!full.startsWith(base + path.sep) && full !== base) return { status: 200, data: { content: '', error: 'access denied' } }
+    if (!fs.existsSync(full) || !fs.statSync(full).isFile()) return { status: 200, data: { content: '', error: 'file not found' } }
+    try {
+      const stat = fs.statSync(full)
+      if (stat.size > MAX_READ_BYTES) return { status: 200, data: { content: '', error: `文件过大 (${Math.floor(stat.size / 1024)}KB)，超过 1MB 限制` } }
+      const raw = fs.readFileSync(full)
+      if (raw.subarray(0, 8192).includes(0)) return { status: 200, data: { content: '', error: '二进制文件，无法以文本展示' } }
+      return { status: 200, data: { content: raw.toString('utf-8'), error: '' } }
+    } catch (e) {
+      return { status: 200, data: { content: '', error: String((e as Error).message || e) } }
+    }
+  }
+
+  if (p === '/api/workspace/write' && method === 'POST') {
+    const b = body as { ws_path?: string; file_path?: string; content?: string }
+    const wsPath = b.ws_path || ''
+    const filePath = b.file_path || ''
+    if (!wsPath || !filePath) return { status: 200, data: { ok: false, error: 'missing params' } }
+    const base = path.resolve(wsPath)
+    const full = path.resolve(base, filePath)
+    if (!full.startsWith(base + path.sep) && full !== base) return { status: 200, data: { ok: false, error: 'access denied' } }
+    try {
+      fs.mkdirSync(path.dirname(full), { recursive: true })
+      fs.writeFileSync(full, b.content || '', 'utf-8')
+      return { status: 200, data: { ok: true, error: '' } }
+    } catch (e) {
+      return { status: 200, data: { ok: false, error: String((e as Error).message || e) } }
+    }
+  }
+
+  // ===== web fetch =====
+  if (p === '/api/web/fetch' && method === 'GET') {
+    let url = q.url || ''
+    if (!url) return { status: 200, data: { title: '', content: '', blocks: [], error: 'missing url' } }
+    if (!/^https?:\/\//i.test(url)) url = 'https://' + url
+    try {
+      const resp = await fetch(url, {
+        headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' },
+        redirect: 'follow',
+        signal: AbortSignal.timeout(20000),
+      })
+      let raw = await resp.text()
+      if (raw.length > 2_000_000) raw = raw.slice(0, 2_000_000)
+
+      let title = ''
+      const titleMatch = raw.match(/<title[^>]*>([\s\S]*?)<\/title>/i)
+      if (titleMatch) title = _cleanHtmlText(titleMatch[1])
+
+      const cleaned = raw.replace(/<(script|style|noscript|svg|iframe|template)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ')
+      const blocks = _extractBlocks(cleaned)
+      const content = _cleanHtmlText(cleaned).slice(0, 20000)
+      return { status: 200, data: { title, content, blocks, error: '' } }
+    } catch (e) {
+      return { status: 200, data: { title: '', content: '', blocks: [], error: String((e as Error).message || e) } }
+    }
+  }
+
+  // 404
+  return { status: 404, data: { error: 'not found', path: p } }
+}
+
+export { dispatch }
+export type { DispatchRequest, DispatchResult }

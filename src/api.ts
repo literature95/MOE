@@ -2,6 +2,14 @@ import { type Choice, type Message } from './store'
 
 const BASE = 'http://127.0.0.1:8720'
 
+// ============ 通道选择 ============
+// 部署形态决定通道：Electron 模式（preload 注入了 electronAPI.api）走 named pipe + CBOR，
+// 浏览器/standalone 模式走 HTTP。运行中不做通道降级。
+
+function isIPCMode(): boolean {
+  return typeof window !== 'undefined' && !!window.electronAPI?.api
+}
+
 // ============ 共享数据类型 ============
 
 export interface Skill {
@@ -79,7 +87,7 @@ export type ChatStreamEvent =
   | { type: 'session'; session_id: string }
   | { type: 'error'; message: string }
 
-// ============ 通用请求 ============
+// ============ HTTP 通道：fetch 重试 ============
 
 async function fetchWithRetry(input: string, init?: RequestInit, retries = 2) {
   for (let i = 0; i <= retries; i++) {
@@ -103,10 +111,54 @@ async function fetchWithRetry(input: string, init?: RequestInit, retries = 2) {
   throw new Error('unreachable')
 }
 
+// ============ 统一请求助手 ============
+// IPC 模式：走 named pipe + CBOR（api.call）；HTTP 模式：走 fetch + JSON
+// 两路返回的 data 形状完全一致（后端 dispatch 单一数据源），消费端零差异
+
+type Query = Record<string, string>
+
+async function request<T>(
+  method: string,
+  urlPath: string,
+  opts: { query?: Query; body?: unknown; keepalive?: boolean } = {}
+): Promise<T> {
+  if (isIPCMode()) {
+    const r = await window.electronAPI!.api!.call(
+      method,
+      urlPath,
+      opts.query || {},
+      opts.body ?? null
+    )
+    if (r.error) throw new Error(r.error)
+    return r.data as T
+  }
+  // HTTP
+  const qs =
+    opts.query && Object.keys(opts.query).length
+      ? '?' +
+        Object.entries(opts.query)
+          .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`)
+          .join('&')
+      : ''
+  const url = `${BASE}${urlPath}${qs}`
+  const init: RequestInit = { method }
+  if (opts.body !== undefined) {
+    init.headers = { 'Content-Type': 'application/json' }
+    init.body = JSON.stringify(opts.body)
+    if (opts.keepalive) (init as RequestInit & { keepalive?: boolean }).keepalive = true
+  }
+  const res = await fetchWithRetry(url, init)
+  return res.json() as Promise<T>
+}
+
+// ============ 通用请求 ============
+
 export async function checkHealth(): Promise<boolean> {
   try {
-    const res = await fetchWithRetry(`${BASE}/api/health`)
-    const data = await res.json()
+    if (isIPCMode()) {
+      return await window.electronAPI!.api!.isReady()
+    }
+    const data = await request<{ status: string }>('GET', '/api/health')
     return data.status === 'ok'
   } catch {
     return false
@@ -119,35 +171,30 @@ export async function testConnection(config: {
   api_key: string
   model: string
 }): Promise<{ ok: boolean; model?: string; error?: string; latency_ms?: number }> {
-  const res = await fetchWithRetry(`${BASE}/api/test`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(config),
-  })
-  return res.json()
+  return request('POST', '/api/test', { body: config })
 }
 
 // ============ 技能 ============
 
 export async function fetchSkills(): Promise<Skill[]> {
-  const res = await fetchWithRetry(`${BASE}/api/skills`)
-  return res.json().then((data: { skills?: Skill[] }) => data.skills || [])
+  const data = await request<{ skills?: Skill[] }>('GET', '/api/skills')
+  return data.skills || []
 }
 
 // ============ 工作区文件 ============
 
 export async function fetchFileTree(wsPath: string): Promise<TreeNode[]> {
-  const res = await fetchWithRetry(
-    `${BASE}/api/workspace/tree?ws_path=${encodeURIComponent(wsPath)}`
-  )
-  return res.json().then((data: { tree?: TreeNode[] }) => data.tree || [])
+  const data = await request<{ tree?: TreeNode[] }>('GET', '/api/workspace/tree', {
+    query: { ws_path: wsPath },
+  })
+  return data.tree || []
 }
 
 export async function fetchSubTree(wsPath: string, dirPath: string): Promise<TreeNode[]> {
-  const res = await fetchWithRetry(
-    `${BASE}/api/workspace/subtree?ws_path=${encodeURIComponent(wsPath)}&dir_path=${encodeURIComponent(dirPath)}`
-  )
-  return res.json().then((data: { tree?: TreeNode[] }) => data.tree || [])
+  const data = await request<{ tree?: TreeNode[] }>('GET', '/api/workspace/subtree', {
+    query: { ws_path: wsPath, dir_path: dirPath },
+  })
+  return data.tree || []
 }
 
 export async function searchWorkspace(
@@ -155,10 +202,10 @@ export async function searchWorkspace(
   query: string,
   limit = 50
 ): Promise<FileSearchResult[]> {
-  const res = await fetchWithRetry(
-    `${BASE}/api/workspace/search?ws_path=${encodeURIComponent(wsPath)}&q=${encodeURIComponent(query)}&limit=${limit}`
-  )
-  return res.json().then((data: { results?: FileSearchResult[] }) => data.results || [])
+  const data = await request<{ results?: FileSearchResult[] }>('GET', '/api/workspace/search', {
+    query: { ws_path: wsPath, q: query, limit: String(limit) },
+  })
+  return data.results || []
 }
 
 export async function searchWorkspaceContent(
@@ -166,17 +213,18 @@ export async function searchWorkspaceContent(
   query: string,
   limit = 50
 ): Promise<FileSearchResult[]> {
-  const res = await fetchWithRetry(
-    `${BASE}/api/workspace/search-content?ws_path=${encodeURIComponent(wsPath)}&q=${encodeURIComponent(query)}&limit=${limit}`
+  const data = await request<{ results?: FileSearchResult[] }>(
+    'GET',
+    '/api/workspace/search-content',
+    { query: { ws_path: wsPath, q: query, limit: String(limit) } }
   )
-  return res.json().then((data: { results?: FileSearchResult[] }) => data.results || [])
+  return data.results || []
 }
 
 export async function fetchFileContent(wsPath: string, path: string): Promise<string> {
-  const res = await fetchWithRetry(
-    `${BASE}/api/workspace/read?ws_path=${encodeURIComponent(wsPath)}&file_path=${encodeURIComponent(path)}`
-  )
-  const data: { content?: string; error?: string } = await res.json()
+  const data = await request<{ content?: string; error?: string }>('GET', '/api/workspace/read', {
+    query: { ws_path: wsPath, file_path: path },
+  })
   if (data.error) throw new Error(data.error)
   return data.content || ''
 }
@@ -186,41 +234,38 @@ export async function saveFileContent(
   path: string,
   content: string
 ): Promise<void> {
-  const res = await fetchWithRetry(`${BASE}/api/workspace/write`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ ws_path: wsPath, file_path: path, content }),
+  const data = await request<{ ok?: boolean; error?: string }>('POST', '/api/workspace/write', {
+    body: { ws_path: wsPath, file_path: path, content },
   })
-  const data: { ok?: boolean; error?: string } = await res.json()
   if (!data.ok) throw new Error(data.error || '写入失败')
 }
 
 // ============ 模型 ============
 
 export async function fetchProviders(): Promise<Record<string, ProviderInfo>> {
-  const res = await fetchWithRetry(`${BASE}/api/models/providers`)
-  return res
-    .json()
-    .then((data: { providers?: Record<string, ProviderInfo> }) => data.providers || {})
+  const data = await request<{ providers?: Record<string, ProviderInfo> }>(
+    'GET',
+    '/api/models/providers'
+  )
+  return data.providers || {}
 }
 
 export async function fetchUsage(): Promise<UsageInfo> {
-  const res = await fetchWithRetry(`${BASE}/api/models/usage`)
-  return res.json()
+  return request('GET', '/api/models/usage')
 }
 
 // ============ 会话与记忆 ============
 
 export async function fetchMessages(sessionId: string): Promise<Message[]> {
-  const res = await fetchWithRetry(
-    `${BASE}/api/messages?session_id=${encodeURIComponent(sessionId)}`
-  )
-  return res.json().then((data: { messages?: Message[] }) => data.messages || [])
+  const data = await request<{ messages?: Message[] }>('GET', '/api/messages', {
+    query: { session_id: sessionId },
+  })
+  return data.messages || []
 }
 
 export async function fetchSessions(): Promise<SessionInfo[]> {
-  const res = await fetchWithRetry(`${BASE}/api/sessions`)
-  return res.json().then((data: { sessions?: SessionInfo[] }) => data.sessions || [])
+  const data = await request<{ sessions?: SessionInfo[] }>('GET', '/api/sessions')
+  return data.sessions || []
 }
 
 export async function fetchMemoryUsage(sessionId?: string): Promise<{
@@ -230,11 +275,8 @@ export async function fetchMemoryUsage(sessionId?: string): Promise<{
   turn_count?: number
 }> {
   // 后端 /api/memory/usage 接受可选 session_id 查询参数，按会话统计用量
-  const url = sessionId
-    ? `${BASE}/api/memory/usage?session_id=${encodeURIComponent(sessionId)}`
-    : `${BASE}/api/memory/usage`
-  const res = await fetchWithRetry(url)
-  return res.json()
+  const query: Query = sessionId ? { session_id: sessionId } : {}
+  return request('GET', '/api/memory/usage', { query })
 }
 
 // ============ 网页抓取 ============
@@ -245,36 +287,24 @@ export async function webFetchContent(url: string): Promise<{
   blocks?: WebBlock[]
   error?: string
 }> {
-  const res = await fetchWithRetry(`${BASE}/api/web/fetch?url=${encodeURIComponent(url)}`)
-  return res.json()
+  return request('GET', '/api/web/fetch', { query: { url } })
 }
 
 // ============ 持久化配置 / 角色（后端磁盘，origin 无关）============
 
 export async function fetchConfig(): Promise<Record<string, unknown>> {
-  const res = await fetchWithRetry(`${BASE}/api/config`)
-  return res.json()
+  return request('GET', '/api/config')
 }
 
 export async function saveConfig(config: Record<string, unknown>): Promise<void> {
-  await fetchWithRetry(`${BASE}/api/config`, {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(config),
-    // keepalive：页面卸载时（flushRemoteSave 触发）请求仍能发出，避免丢写
-    keepalive: true,
-  })
+  // keepalive：页面卸载时（flushRemoteSave 触发）请求仍能发出，避免丢写
+  await request('PUT', '/api/config', { body: config, keepalive: true })
 }
 
 // 字段级合并写入：body 为 partial config，后端按「标量覆盖 / models 按 id upsert / 数组整表替换」合并
 // 用于 setConfig 的增量持久化，避免整体 PUT 并发覆盖丢字段
 export async function patchConfig(patch: Record<string, unknown>): Promise<void> {
-  await fetchWithRetry(`${BASE}/api/config`, {
-    method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(patch),
-    keepalive: true,
-  })
+  await request('PATCH', '/api/config', { body: patch, keepalive: true })
 }
 
 export interface RoleData {
@@ -289,26 +319,88 @@ export interface RoleData {
 }
 
 export async function fetchRoles(): Promise<RoleData[]> {
-  const res = await fetchWithRetry(`${BASE}/api/roles`)
-  return res.json().then((data: { roles?: RoleData[] }) => data.roles || [])
+  const data = await request<{ roles?: RoleData[] }>('GET', '/api/roles')
+  return data.roles || []
 }
 
 export async function saveRoles(roles: RoleData[]): Promise<void> {
-  await fetchWithRetry(`${BASE}/api/roles`, {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ roles }),
-  })
+  await request('PUT', '/api/roles', { body: { roles } })
 }
 
 // ============ 流式聊天 ============
 
-export async function* chatStream(
-  body: {
-    message: string
-    session_id: string
-    config: Record<string, unknown>
-  },
+/**
+ * IPC 流式：通过 preload.api 订阅事件，汇聚成 async generator
+ * 取消：signal.abort → api.chatStreamCancel(id)（软取消，daemon 在 for await 中 break）
+ */
+async function* chatStreamIPC(
+  body: { message: string; session_id: string; config: Record<string, unknown> },
+  signal?: AbortSignal
+): AsyncGenerator<ChatStreamEvent> {
+  const api = window.electronAPI!.api!
+  const start = await api.chatStreamStart(body)
+  if (start.error) throw new Error(start.error)
+  const id = start.id
+
+  const queue: ChatStreamEvent[] = []
+  let done = false
+  let endError: string | null = null
+  let resolveNext: (() => void) | null = null
+
+  const onAbort = () => api.chatStreamCancel(id)
+  if (signal) {
+    if (signal.aborted) {
+      api.chatStreamCancel(id)
+      return
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+  }
+
+  const unsubEvent = api.onStreamEvent((payload: { id: string; event: ChatStreamEvent }) => {
+    if (payload.id !== id) return
+    queue.push(payload.event)
+    if (resolveNext) {
+      const r = resolveNext
+      resolveNext = null
+      r()
+    }
+  })
+  const unsubEnd = api.onStreamEnd((payload: { id: string; error: string | null }) => {
+    if (payload.id !== id) return
+    endError = payload.error
+    done = true
+    if (resolveNext) {
+      const r = resolveNext
+      resolveNext = null
+      r()
+    }
+  })
+
+  try {
+    while (true) {
+      if (queue.length) {
+        yield queue.shift() as ChatStreamEvent
+      } else if (done) {
+        if (endError) throw new Error(endError)
+        break
+      } else {
+        await new Promise<void>((r) => {
+          resolveNext = r
+        })
+      }
+    }
+  } finally {
+    if (signal) signal.removeEventListener('abort', onAbort)
+    unsubEvent()
+    unsubEnd()
+  }
+}
+
+/**
+ * HTTP 流式：SSE（text/event-stream），data: JSON\n\n
+ */
+async function* chatStreamHTTP(
+  body: { message: string; session_id: string; config: Record<string, unknown> },
   signal?: AbortSignal
 ): AsyncGenerator<ChatStreamEvent> {
   const res = await fetchWithRetry(
@@ -340,5 +432,20 @@ export async function* chatStream(
         // 忽略解析失败的行
       }
     }
+  }
+}
+
+export async function* chatStream(
+  body: {
+    message: string
+    session_id: string
+    config: Record<string, unknown>
+  },
+  signal?: AbortSignal
+): AsyncGenerator<ChatStreamEvent> {
+  if (isIPCMode()) {
+    yield* chatStreamIPC(body, signal)
+  } else {
+    yield* chatStreamHTTP(body, signal)
   }
 }
