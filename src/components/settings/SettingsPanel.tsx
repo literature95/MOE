@@ -17,17 +17,13 @@ export function SettingsPanel({ config, setConfig, skills, onClose }: SettingsPa
   const [activeTab, setActiveTab] = useState<'model' | 'role' | 'memory' | 'skill'>('model')
 
   return (
-    <div className="fixed inset-0 z-50" onClick={onClose}>
-      <div className="absolute inset-0 bg-black/20 backdrop-blur-sm" />
-      <div
-        className="absolute right-0 top-0 bottom-0 w-[300px] border-l shadow-xl transition-theme overflow-y-auto"
-        style={{
-          background: 'var(--bg)',
-          borderColor: 'var(--border)',
-          animation: 'slideInRight 0.2s ease-out',
-        }}
-        onClick={(e) => e.stopPropagation()}
-      >
+    <div
+      className="shrink-0 w-[300px] border-l overflow-y-auto transition-theme"
+      style={{
+        background: 'var(--bg)',
+        borderColor: 'var(--border)',
+      }}
+    >
         <div className="p-4 space-y-4">
           <div className="flex items-center justify-between">
             <h2 className="font-semibold text-sm">设置</h2>
@@ -64,6 +60,5 @@ export function SettingsPanel({ config, setConfig, skills, onClose }: SettingsPa
           )}
         </div>
       </div>
-    </div>
   )
 }

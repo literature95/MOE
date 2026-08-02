@@ -115,6 +115,7 @@ function FirstTimeSetup({ config, setConfig, onDone }: FirstTimeSetupProps) {
   const [newModel, setNewModel] = useState('gpt-4o')
   const [sessions, setSessions] = useState<SessionInfo[]>([])
   const [activeCategory, setActiveCategory] = useState<string>('official')
+  const [selectedModelId, setSelectedModelId] = useState<string | null>(null)
 
   useEffect(() => {
     setAllRoles(loadRoles())
@@ -227,25 +228,37 @@ function FirstTimeSetup({ config, setConfig, onDone }: FirstTimeSetupProps) {
                     已有模型
                   </div>
                   <div className="space-y-1.5">
-                    {config.models.map((m) => (
+                    {config.models.map((m) => {
+                      const isSelected = selectedModelId === m.id
+                      return (
                       <button
                         key={m.id}
-                        onClick={() => selectModel(m)}
+                        onClick={() => {
+                          selectModel(m)
+                          setSelectedModelId(m.id)
+                        }}
                         className={`w-full text-left px-3 py-2.5 rounded-xl border text-sm transition-all hover:-translate-y-0.5 hover:shadow-md ${
                           !m.apiKey ? 'opacity-50' : ''
                         }`}
-                        style={{ background: 'var(--card-bg)', borderColor: 'var(--border)' }}
+                        style={{
+                          background: isSelected ? 'var(--accent)' : 'var(--card-bg)',
+                          borderColor: isSelected ? 'var(--accent)' : 'var(--border)',
+                          color: isSelected ? '#fff' : undefined,
+                        }}
                       >
                         <div className="font-medium">{m.model}</div>
-                        <div className="text-xs opacity-60 mt-0.5">{m.label}</div>
+                        <div className={`text-xs mt-0.5 ${isSelected ? 'opacity-80' : 'opacity-60'}`}>
+                          {m.label}
+                        </div>
                         <div
                           className={`text-xs mt-1 ${m.apiKey ? 'text-green-500' : ''}`}
-                          style={{ color: m.apiKey ? '' : 'var(--text-tertiary)' }}
+                          style={{ color: m.apiKey ? (isSelected ? '#fff' : '') : 'var(--text-tertiary)' }}
                         >
                           {m.apiKey ? '✓ 已配置 Key' : '需补充 API Key'}
                         </div>
                       </button>
-                    ))}
+                      )
+                    })}
                   </div>
                 </div>
               )}
@@ -381,7 +394,6 @@ function FirstTimeSetup({ config, setConfig, onDone }: FirstTimeSetupProps) {
                           systemPrompt: r.prompt,
                           activeSkills: r.skills || [],
                         })
-                        setStep(2)
                       }}
                       className={`w-full text-left px-3 py-2.5 rounded-xl text-sm transition-all ${
                         active ? '' : 'opacity-60 hover:opacity-100'
@@ -424,7 +436,7 @@ function FirstTimeSetup({ config, setConfig, onDone }: FirstTimeSetupProps) {
           {step === 2 && (
             <div className="space-y-3">
               <div className="text-xs font-medium" style={{ color: 'var(--text-tertiary)' }}>
-                记忆类型
+                选择记忆
               </div>
               <div className="flex gap-2">
                 {(['off', 'basic', 'summary'] as const).map((mode) => (

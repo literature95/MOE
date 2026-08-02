@@ -33,6 +33,12 @@ function _sessionPath(sessionId: string): string {
   return path.join(_SESSIONS_DIR, `${sessionId}.json`)
 }
 
+// 会话文件是否存在（用于 router 区分「活跃会话」与「空/过期 sessionId」）
+function sessionExists(sessionId: string): boolean {
+  if (!sessionId) return false
+  return fs.existsSync(_sessionPath(sessionId))
+}
+
 function _turnCount(messages: unknown[]): number {
   if (!Array.isArray(messages)) return 0
   return messages.filter((m) => m && (m as ChatMessage).role === 'user').length
@@ -112,6 +118,45 @@ function getMemoryUsage(sessionId: string): MemoryUsage {
   }
 }
 
+// 全局记忆用量：汇总所有会话文件，用于 session_id 为空或会话不存在时的兜底
+// 保证 MemoryRing(SVG) 与 MemoryTab(div) 在无活跃会话时也显示一致、有意义的总量
+function getGlobalMemoryUsage(): MemoryUsage {
+  if (!fs.existsSync(_SESSIONS_DIR)) {
+    return { used_bytes: 0, capacity_bytes: _MAX_BYTES, percent: 0, turn_count: 0 }
+  }
+  let totalUsed = 0
+  let totalTurns = 0
+  let sessionCount = 0
+  try {
+    const files = fs.readdirSync(_SESSIONS_DIR).filter((n) => n.endsWith('.json'))
+    for (const name of files) {
+      const full = path.join(_SESSIONS_DIR, name)
+      try {
+        const stat = fs.statSync(full)
+        totalUsed += stat.size
+        sessionCount++
+        if (stat.size > 0) {
+          const raw = fs.readFileSync(full, 'utf-8')
+          const msgs = JSON.parse(raw)
+          totalTurns += _turnCount(Array.isArray(msgs) ? msgs : [])
+        }
+      } catch (_e) {
+        /* 跳过损坏的会话文件 */
+      }
+    }
+  } catch (_e) {
+    return { used_bytes: 0, capacity_bytes: _MAX_BYTES, percent: 0, turn_count: 0 }
+  }
+  // 容量随会话数线性增长，每个会话独享 1MB
+  const capacity = Math.max(1, sessionCount) * _MAX_BYTES
+  return {
+    used_bytes: totalUsed,
+    capacity_bytes: capacity,
+    percent: Math.round((totalUsed / capacity) * 100 * 10) / 10,
+    turn_count: totalTurns,
+  }
+}
+
 function getCompressCandidates(
   sessionId: string,
   ratio = 0.4
@@ -157,6 +202,8 @@ export {
   loadMessages,
   listSessions,
   getMemoryUsage,
+  getGlobalMemoryUsage,
+  sessionExists,
   getCompressCandidates,
   applyCompression,
   deleteSession,

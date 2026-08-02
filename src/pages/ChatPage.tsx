@@ -77,32 +77,6 @@ export default function ChatPage() {
     })
   }, [config.sessionId, config.memoryMode, setMessages])
 
-  const pickWorkspace = useCallback(async () => {
-    const ea = window.electronAPI
-    if (ea) {
-      const dir = await ea.openDir()
-      if (dir) setConfig({ workspace: dir })
-    } else {
-      const inp = document.createElement('input')
-      inp.type = 'file'
-      inp.webkitdirectory = true
-      inp.onchange = () => {
-        if (inp.files && inp.files.length > 0) {
-          const first = inp.files[0]
-          const fp = (first as File & { path?: string }).path || ''
-          const fullPath = fp
-            ? fp.substring(0, fp.length - first.name.length).replace(/[/\\]$/, '')
-            : first.webkitRelativePath.split('/')[0]
-          setConfig({
-            workspace: fullPath,
-            workspaceFiles: Array.from(inp.files).map((f) => f.webkitRelativePath || f.name),
-          })
-        }
-      }
-      inp.click()
-    }
-  }, [setConfig])
-
   const appendToInput = useCallback((text: string) => {
     setInputText((prev) => (prev ? prev + '\n\n' : '') + text)
   }, [])
@@ -254,33 +228,47 @@ export default function ChatPage() {
 
   return (
     <div className="h-full flex flex-col">
-      <div className="shrink-0 flex items-center justify-between px-4 py-2">
-        <div className="flex items-center gap-1">
+      <div className="flex-1 flex overflow-hidden">
+        {leftOpen && (
+          <EnvironmentPanel
+            config={config}
+            setConfig={setConfig}
+            selectedFiles={selectedFiles}
+            setSelectedFiles={setSelectedFiles}
+            onFileSelect={handleFileSelect}
+            onSelectedToContext={handleSelectedToContext}
+            webviewActive={webviewActive}
+            setWebviewActive={setWebviewActive}
+            onClose={() => setLeftOpen(false)}
+            appendToInput={appendToInput}
+          />
+        )}
+        <div className="flex-1 flex flex-col overflow-hidden relative">
+          {/* 左上角：环境 + 新对话 */}
+          <div className="absolute top-2 left-2 z-20 flex items-center gap-1">
+            <button
+              onClick={() => setLeftOpen(true)}
+              className="p-2 rounded-xl transition-all hover:opacity-70"
+              style={{ background: 'var(--bg-secondary)', color: 'var(--text-tertiary)' }}
+            >
+              <Zap size={18} />
+            </button>
+            <button
+              onClick={newSession}
+              className="px-3 py-1.5 rounded-xl text-xs transition-all hover:opacity-70"
+              style={{ background: 'var(--bg-secondary)', color: 'var(--text-tertiary)' }}
+            >
+              + 新对话
+            </button>
+          </div>
+          {/* 右上角：设置 */}
           <button
-            onClick={() => setLeftOpen(true)}
-            className="p-2 rounded-xl transition-all hover:opacity-70"
+            onClick={() => setRightOpen(true)}
+            className="absolute top-2 right-2 z-20 p-2 rounded-xl transition-all hover:opacity-70"
             style={{ background: 'var(--bg-secondary)', color: 'var(--text-tertiary)' }}
           >
-            <Zap size={18} />
+            <Settings size={18} />
           </button>
-          <button
-            onClick={newSession}
-            className="px-3 py-1.5 rounded-xl text-xs transition-all hover:opacity-70"
-            style={{ background: 'var(--bg-secondary)', color: 'var(--text-tertiary)' }}
-          >
-            + 新对话
-          </button>
-        </div>
-        <button
-          onClick={() => setRightOpen(true)}
-          className="p-2 rounded-xl transition-all hover:opacity-70"
-          style={{ background: 'var(--bg-secondary)', color: 'var(--text-tertiary)' }}
-        >
-          <Settings size={18} />
-        </button>
-      </div>
-
-      <div className="flex-1 flex flex-col overflow-hidden">
         {!hasMessages && !openFile ? (
           <div className="flex-1 flex items-center justify-center px-4">
             <div className="w-full max-w-2xl mx-auto text-center space-y-6">
@@ -298,7 +286,7 @@ export default function ChatPage() {
                 setConfig={setConfig}
                 showModelPicker={showModelPicker}
                 setShowModelPicker={setShowModelPicker}
-                pickWorkspace={pickWorkspace}
+                onOpenEnvironment={() => setLeftOpen(true)}
                 onOpenSettings={() => setRightOpen(true)}
                 onStop={handleStop}
               />
@@ -345,7 +333,7 @@ export default function ChatPage() {
                     setConfig={setConfig}
                     showModelPicker={showModelPicker}
                     setShowModelPicker={setShowModelPicker}
-                    pickWorkspace={pickWorkspace}
+                    onOpenEnvironment={() => setLeftOpen(true)}
                     onOpenSettings={() => setRightOpen(true)}
                     onStop={handleStop}
                   />
@@ -374,30 +362,16 @@ export default function ChatPage() {
             )}
           </div>
         )}
+        </div>
+        {rightOpen && (
+          <SettingsPanel
+            config={config}
+            setConfig={setConfig}
+            skills={skills}
+            onClose={() => setRightOpen(false)}
+          />
+        )}
       </div>
-
-      {leftOpen && (
-        <EnvironmentPanel
-          config={config}
-          setConfig={setConfig}
-          selectedFiles={selectedFiles}
-          setSelectedFiles={setSelectedFiles}
-          onFileSelect={handleFileSelect}
-          onSelectedToContext={handleSelectedToContext}
-          webviewActive={webviewActive}
-          setWebviewActive={setWebviewActive}
-          onClose={() => setLeftOpen(false)}
-          appendToInput={appendToInput}
-        />
-      )}
-      {rightOpen && (
-        <SettingsPanel
-          config={config}
-          setConfig={setConfig}
-          skills={skills}
-          onClose={() => setRightOpen(false)}
-        />
-      )}
     </div>
   )
 }

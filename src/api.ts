@@ -268,6 +268,25 @@ export async function fetchSessions(): Promise<SessionInfo[]> {
   return data.sessions || []
 }
 
+// 删除指定会话（抹除磁盘上的 sessions/<id>.json）
+export async function deleteSession(sessionId: string): Promise<void> {
+  const data = await request<{ ok?: boolean; error?: string }>('DELETE', '/api/sessions', {
+    query: { session_id: sessionId },
+  })
+  if (!data.ok) throw new Error(data.error || '删除失败')
+}
+
+// 导入记忆：传入消息数组，后端生成新 sessionId 落盘，返回新会话 id
+export async function importSession(messages: unknown[]): Promise<string> {
+  const data = await request<{ ok?: boolean; session_id?: string; error?: string }>(
+    'POST',
+    '/api/sessions/import',
+    { body: { messages } }
+  )
+  if (!data.ok || !data.session_id) throw new Error(data.error || '导入失败')
+  return data.session_id
+}
+
 export async function fetchMemoryUsage(sessionId?: string): Promise<{
   used_bytes: number
   capacity_bytes: number

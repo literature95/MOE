@@ -116,6 +116,10 @@ npm run dev:electron        # 自动 build:backend + build:electron → spawn da
 
 > **首向导行为**：`src/App.tsx` 中 `showSetup` 初值为 `true`，每次启动都弹出 4 步向导（模型 → 角色 → 记忆 → 技能），用户点「完成」后关闭进入主界面。向导用于快速引导新用户配置，已配置的用户可快速点完跳过。
 
+> **模型选中态**：Step 0「已有模型」列表点击某条卡片后，`selectedModelId` 标记当前选中项，卡片背景变蓝（`var(--accent)` #6366f1）、边框同色、文字反白，便于辨识当前正在编辑的模型；未选中项保持默认卡片色（`var(--card-bg)`）。
+
+> **角色/记忆/技能步骤不自动跳转**：向导各步（Step 1 角色、Step 2 记忆、Step 3 技能）点击卡片仅选中变蓝（`var(--accent)`），不自动 `setStep` 跳到下一步；用户需手动点底部「下一步 →」推进，便于在同一步内反复对比/切换选项。Step 0 的「添加并继续」按钮仍显式跳转（按钮文案即语义）。
+
 `dev:electron` 流程：`tsc -b backend/tsconfig.json` + `tsc -b electron/tsconfig.json`（Project References，backend 生成 `.d.ts` 供 electron 引用类型，避免把 backend 源码拉进 electron 编译）→ 产物统一输出到 `dist/backend/` + `dist/electron/`（源码目录只有 `.ts`）→ Electron 主进程（`dist/electron/main.js`）用 `ELECTRON_RUN_AS_NODE=1` spawn `dist/backend/daemon.js --pipe <path>` → `ipc-bridge.js` 连接 pipe → 创建窗口。watchdog 在 daemon 崩溃后 1s 自动重启。
 
 > **通道由部署形态决定**：Electron 模式下 preload 注入 `window.electronAPI.api`，`src/api.ts` 的 `isIPCMode()` 返回 `true` 走 pipe；浏览器下为 `false` 走 HTTP。
@@ -188,6 +192,8 @@ daemon 在两种传输层下暴露**同一套路由**（[backend/router.ts](back
 | POST  | `/api/chat`                     | body: `{ message, session_id, config }`                        | SSE 流（见 5.3）                                       |
 
 > IPC 模式下：非流式走 `call` → `response`；`/api/chat` 走 `stream:start` + `event`+ + `stream:end`。
+
+> `/api/memory/usage` 兜底逻辑：`session_id` 为空或会话文件不存在（新会话/过期 sessionId）时返回**全局用量**（汇总 `sessions/` 下所有文件，`capacity = 会话数 × 1MB`）。`MemoryRing`(SVG 环) 与 `MemoryTab`(div 进度条) 均调用 `fetchMemoryUsage(config.sessionId)` 同一数据源，且 `MemoryTab` 不再硬编码 1MB 容量而改用后端返回的 `capacity_bytes`，保证两端显示一致同步。
 
 ### 5.2 关键 TypeScript 签名
 
@@ -353,6 +359,8 @@ curl 'http://127.0.0.1:8720/api/workspace/read?ws_path=/proj&file_path=../../etc
 6. **Electron 模式不见 HTTP 请求是正常的**：Electron 模式走 named pipe，DevTools Network 面板**不应**出现 `127.0.0.1:8720`；若出现说明 `isIPCMode()` 失败（preload 未注入 `electronAPI.api`），检查 preload 路径与 contextIsolation。
 7. **Anthropic 格式 tool 转换**：`_streamAnthropic` 自动把 OpenAI 的 `tool`/`tool_calls` 互转，但 `max_tokens` 固定 8192；超长输出需改 [backend/models/llm.ts](backend/models/llm.ts)。
 8. **流式请求不重试**：`/api/chat` 网络抖动失败不会自动重试（避免重复消费/重复扣费），由前端 UI 提示用户重发。
+9. **skills 目录路径漂移（Scheme B 遗留）**：`/api/skills` 与 `streamChat` 读取技能目录时，**不能**用 `path.join(__dirname, '..', 'skills')`——Scheme B 后编译产物在 `dist/backend/`，该路径会解析到不存在的 `dist/skills`，导致前端显示「暂无能力」。必须用 [backend/paths.ts](backend/paths.ts) 的 `getSkillsDir()`：向上查找 `package.json` 定位项目根再拼 `skills/`，与编译输出深度解耦。`router.ts` 与 `chat.ts` 共用此函数。
+10. **API 响应禁用缓存**：`http.ts` 的 `json()` 统一设 `Cache-Control: no-store`。动态数据（config/skills/models/roles/messages）绝不缓存，否则修复后端后浏览器仍命中旧空响应（如 `/api/skills` 旧的 `{"skills":[]}`），前端恒显「暂无能力」。改后端需重启 daemon + 浏览器硬刷新（Ctrl+Shift+R）清旧缓存。
 
 ---
 
@@ -376,8 +384,8 @@ MOE/
 │   ├── pages/              # ChatPage：会话编排 + 流式收发
 │   └── components/
 │       ├── chat/           # InputArea / MessageBubble / MemoryRing / WebPreview
-│       ├── workspace/      # EnvironmentPanel（文件树 + 网页工作区）
-│       ├── settings/       # SettingsPanel（Model/Role/Memory/Skill Tab）
+│       ├── workspace/      # EnvironmentPanel（文件树 + 网页工作区，停靠式左栏 w-72）
+│       ├── settings/       # SettingsPanel（Model/Role/Memory/Skill Tab，停靠式右栏 w-[300px]）
 │       ├── FileTree.tsx
 │       └── FileEditor.tsx
 ├── backend/                # Node.js 后端（全部 TypeScript，tsc in-place 编译）
@@ -386,6 +394,7 @@ MOE/
 │   ├── protocol.ts         # 协议 v2 帧编解码 + CBOR + 消息工厂
 │   ├── router.ts           # 共享 dispatcher（21 个非流式路由，pipe/http 共用）
 │   ├── chat.ts             # streamChat 流式核心（上下文解析 + 工具调用 + 记忆）
+│   ├── paths.ts            # 项目路径解析（向上查 package.json 定位根，解析 skills/ 目录）
 │   ├── transports/
 │   │   ├── pipe.ts         # named pipe + CBOR（Electron 模式）
 │   │   └── http.ts         # http.Server + JSON + SSE（standalone 模式）

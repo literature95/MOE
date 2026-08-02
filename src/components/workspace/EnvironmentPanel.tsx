@@ -325,25 +325,13 @@ export function EnvironmentPanel({
 
   return (
     <div
-      className="fixed inset-0 z-50"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) {
-          closeWebview()
-          onClose()
-        }
+      className="shrink-0 w-72 border-r overflow-y-auto transition-theme"
+      style={{
+        background: 'var(--bg)',
+        borderColor: 'var(--border)',
       }}
+      ref={panelRef}
     >
-      <div className="absolute inset-0 bg-black/20 backdrop-blur-sm" />
-      <div
-        className="absolute left-0 top-0 bottom-0 w-72 border-r shadow-xl transition-theme overflow-y-auto"
-        style={{
-          background: 'var(--bg)',
-          borderColor: 'var(--border)',
-          animation: 'slideInLeft 0.2s ease-out',
-        }}
-        onClick={(e) => e.stopPropagation()}
-        ref={panelRef}
-      >
         <div className="p-4 space-y-4">
           <div className="flex items-center justify-between">
             <h2 className="font-semibold text-sm">环境</h2>
@@ -768,6 +756,5 @@ export function EnvironmentPanel({
             ))}
         </div>
       </div>
-    </div>
   )
 }

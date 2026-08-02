@@ -11,6 +11,7 @@ import type { Skill } from './skills/manager'
 import { saveMessages, loadMessages } from './store/memory'
 import type { ChatMessage } from './store/memory'
 import { setWorkspace, WORKSPACE_TOOLS, executeToolCall } from './tools/workspace'
+import { getSkillsDir } from './paths'
 
 interface ChatConfig {
   provider?: string
@@ -88,14 +89,6 @@ function extractChoices(text: string): unknown[] | null {
 }
 
 /**
- * 获取项目根目录下的 skills/ 路径
- */
-function _getRootSkillsDir(): string {
-  // chat.ts 在 backend/，项目根是其上级
-  return path.join(__dirname, '..', 'skills')
-}
-
-/**
  * 流式聊天核心。复刻 server.py:199-351 的 chat 路由 + event_gen。
  */
 async function* streamChat(
@@ -107,7 +100,7 @@ async function* streamChat(
   const activeSkillNames = config.active_skills || []
 
   // 加载技能 + 匹配 triggers
-  const rootSkills = _getRootSkillsDir()
+  const rootSkills = getSkillsDir()
   const allSkills: Skill[] = fs.existsSync(rootSkills) ? loadSkillsFromDir(rootSkills) : []
   const autoActivated = matchTriggers(message, allSkills)
   const mergedNames = [...new Set([...activeSkillNames, ...autoActivated])]

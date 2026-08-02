@@ -12,7 +12,7 @@ export function MemoryRing({ sessionId }: { sessionId: string }) {
   const [hover, setHover] = useState(false)
 
   useEffect(() => {
-    if (!sessionId) return
+    // sessionId 为空时获取全局用量，与 MemoryTab 保持同源同步
     fetchMemoryUsage(sessionId)
       .then(setUsage)
       .catch((e) => console.warn('[memory] fetch usage failed:', e))

@@ -1,5 +1,11 @@
-import { useEffect, useState } from 'react'
-import { fetchSessions, fetchMemoryUsage, type SessionInfo } from '../../api'
+import { useEffect, useRef, useState } from 'react'
+import {
+  fetchSessions,
+  fetchMemoryUsage,
+  deleteSession,
+  importSession,
+  type SessionInfo,
+} from '../../api'
 import { type AppConfig } from '../../store'
 
 export interface MemoryTabProps {
@@ -9,7 +15,10 @@ export interface MemoryTabProps {
 
 export function MemoryTab({ config, setConfig }: MemoryTabProps) {
   const [sessions, setSessions] = useState<SessionInfo[]>([])
-  const [usage, setUsage] = useState({ percent: 0, used_bytes: 0 })
+  // capacity_bytes 来自后端（单会话 1MB / 全局 N*1MB），不再硬编码，保证与 MemoryRing 同源同步
+  const [usage, setUsage] = useState({ percent: 0, used_bytes: 0, capacity_bytes: 1048576 })
+  // 隐藏的文件选择 input：导入记忆时触发 click()
+  const fileInputRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
     if (config.memoryMode !== 'off') {
@@ -27,13 +36,65 @@ export function MemoryTab({ config, setConfig }: MemoryTabProps) {
     setConfig({ sessionId: id })
   }
 
-  const capKB = Math.round(1048576 / 1024)
+  const refreshSessions = () => {
+    fetchSessions()
+      .then(setSessions)
+      .catch(() => {})
+    fetchMemoryUsage(config.sessionId)
+      .then(setUsage)
+      .catch(() => {})
+  }
+
+  // 导入记忆：点击 → 弹文件选择 → 读 JSON → POST 落盘为新会话 → 刷新列表并切到新会话
+  const handleImportClick = () => {
+    fileInputRef.current?.click()
+  }
+
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    if (!file) return
+    try {
+      const text = await file.text()
+      const parsed = JSON.parse(text)
+      if (!Array.isArray(parsed)) {
+        alert('文件格式错误：应为消息数组 JSON')
+        return
+      }
+      const newId = await importSession(parsed)
+      refreshSessions()
+      // 自动切到导入的会话，立即可见
+      loadSession(newId)
+    } catch (err) {
+      alert(`导入失败: ${err instanceof Error ? err.message : String(err)}`)
+    } finally {
+      // 重置 value，允许重复选择同一文件
+      e.target.value = ''
+    }
+  }
+
+  // 删除会话：阻止冒泡（不触发 loadSession），确认后调后端抹除，刷新列表
+  const handleDelete = async (e: React.MouseEvent, sessionId: string) => {
+    e.stopPropagation()
+    if (!confirm('确定删除该会话？此操作不可撤销。')) return
+    try {
+      await deleteSession(sessionId)
+      // 删除的是当前会话 → 清空 sessionId，避免指向已删除文件
+      if (config.sessionId === sessionId) {
+        setConfig({ sessionId: '' })
+      }
+      refreshSessions()
+    } catch (err) {
+      alert(`删除失败: ${err instanceof Error ? err.message : String(err)}`)
+    }
+  }
+
+  const capKB = Math.round(usage.capacity_bytes / 1024)
 
   return (
     <div className="space-y-3">
       <div>
         <div className="text-xs font-medium mb-1.5" style={{ color: 'var(--text-tertiary)' }}>
-          记忆类型
+          选择记忆
         </div>
         <div className="flex gap-2">
           {(['off', 'basic', 'summary'] as const).map((mode) => (
@@ -81,33 +142,60 @@ export function MemoryTab({ config, setConfig }: MemoryTabProps) {
           )}
           {sessions.length > 0 && (
             <div>
-              <div className="text-xs font-medium mb-1.5" style={{ color: 'var(--text-tertiary)' }}>
-                历史会话
+              <div className="flex items-center justify-between mb-1.5">
+                <div className="text-xs font-medium" style={{ color: 'var(--text-tertiary)' }}>
+                  历史会话
+                </div>
+                <button
+                  onClick={handleImportClick}
+                  className="text-xs opacity-60 hover:opacity-100 transition-all"
+                  style={{ color: 'var(--text-tertiary)' }}
+                  title="从 JSON 文件导入会话记忆"
+                >
+                  + 导入记忆
+                </button>
               </div>
               <div className="space-y-1 max-h-40 overflow-y-auto">
                 {sessions.map((s) => {
                   const active = config.sessionId === s.id
                   return (
-                    <button
-                      key={s.id}
-                      onClick={() => loadSession(s.id)}
-                      className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs transition-all ${active ? 'text-white' : 'opacity-70 hover:opacity-100'}`}
-                      style={{
-                        background: active ? 'var(--accent)' : 'var(--card-bg)',
-                        border: '1px solid var(--border)',
-                      }}
-                    >
-                      <div className="flex items-center justify-between">
-                        <span className="truncate">{s.id.slice(0, 12)}...</span>
-                        <span className="text-[10px] opacity-60">
-                          {s.size ? `${Math.round(s.size / 1024)}KB` : ''}
-                        </span>
-                      </div>
-                      <div className="text-[10px] opacity-60">{s.updated_at}</div>
-                    </button>
+                    <div key={s.id} className="relative group">
+                      <button
+                        onClick={() => loadSession(s.id)}
+                        className={`w-full text-left px-2.5 py-1.5 pr-7 rounded-lg text-xs transition-all ${active ? 'text-white' : 'opacity-70 hover:opacity-100'}`}
+                        style={{
+                          background: active ? 'var(--accent)' : 'var(--card-bg)',
+                          border: '1px solid var(--border)',
+                        }}
+                      >
+                        <div className="flex items-center justify-between">
+                          <span className="truncate">{s.id.slice(0, 12)}...</span>
+                          <span className="text-[10px] opacity-60">
+                            {s.size ? `${Math.round(s.size / 1024)}KB` : ''}
+                          </span>
+                        </div>
+                        <div className="text-[10px] opacity-60">{s.updated_at}</div>
+                      </button>
+                      {/* 删除按钮：✕ 图标，定位右上角，阻止冒泡避免误触加载会话 */}
+                      <button
+                        onClick={(e) => handleDelete(e, s.id)}
+                        className="absolute top-1.5 right-1.5 w-4 h-4 rounded text-xs opacity-0 group-hover:opacity-70 hover:!opacity-100 flex items-center justify-center transition-all"
+                        style={{ color: active ? '#fff' : 'var(--text-tertiary)' }}
+                        title="删除会话"
+                      >
+                        ✕
+                      </button>
+                    </div>
                   )
                 })}
               </div>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".json,application/json"
+                className="hidden"
+                onChange={handleFileChange}
+              />
             </div>
           )}
         </>
@@ -118,7 +206,7 @@ export function MemoryTab({ config, setConfig }: MemoryTabProps) {
       >
         {config.memoryMode === 'off' && '每次对话独立，不保留上下文。'}
         {config.memoryMode === 'basic' &&
-          `文件容量 1MB，超出后自动丢弃最早的消息。当前 ${Math.round(usage.used_bytes / 1024)}KB / 1024KB`}
+          `文件容量 1MB，超出后自动丢弃最早的消息。当前 ${Math.round(usage.used_bytes / 1024)}KB / ${capKB}KB`}
         {config.memoryMode === 'summary' && `文件容量 1MB，超出后自动总结压缩。`}
       </div>
     </div>

@@ -16,6 +16,9 @@ function json(res: ServerResponse, data: unknown, status = 200): void {
   const body = JSON.stringify(data)
   res.writeHead(status, {
     'Content-Type': 'application/json',
+    // API 返回均为动态数据，禁用缓存避免浏览器复用旧响应
+    // （曾因 /api/skills 修复后仍命中旧空数组缓存导致前端显示「暂无能力」）
+    'Cache-Control': 'no-store',
     ...CORS_HEADERS,
   })
   res.end(body)

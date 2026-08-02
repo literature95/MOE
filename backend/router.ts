@@ -2,11 +2,16 @@
 // pipe 和 http 传输层共用，保证路由逻辑单一数据源
 import fs from 'fs'
 import path from 'path'
+import { randomUUID } from 'crypto'
 import { loadConfig, saveConfig, mergeConfig, loadRoles, saveRoles } from './store/config'
 import {
   loadMessages,
+  saveMessages,
   listSessions,
   getMemoryUsage,
+  getGlobalMemoryUsage,
+  sessionExists,
+  deleteSession,
   getCompressCandidates,
   applyCompression,
 } from './store/memory'
@@ -14,6 +19,7 @@ import { listProviders } from './models/providers'
 import { getUsage } from './models/usage'
 import { getLLM } from './models/llm'
 import { loadSkillsFromDir } from './skills/manager'
+import { getSkillsDir } from './paths'
 
 // ===== workspace 目录树辅助 =====
 
@@ -183,7 +189,7 @@ async function dispatch(req: DispatchRequest): Promise<DispatchResult> {
   }
 
   if (p === '/api/skills' && method === 'GET') {
-    const rootSkills = path.join(__dirname, '..', 'skills')
+    const rootSkills = getSkillsDir()
     const allSkills = fs.existsSync(rootSkills) ? loadSkillsFromDir(rootSkills) : []
     return {
       status: 200,
@@ -241,9 +247,32 @@ async function dispatch(req: DispatchRequest): Promise<DispatchResult> {
     return { status: 200, data: { sessions: listSessions() } }
   }
 
+  // 删除指定会话：query 传 session_id，调用 deleteSession 抹除磁盘文件
+  if (p === '/api/sessions' && method === 'DELETE') {
+    const sid = q.session_id || ''
+    if (!sid) return { status: 200, data: { ok: false, error: 'missing session_id' } }
+    deleteSession(sid)
+    return { status: 200, data: { ok: true } }
+  }
+
+  // 导入记忆：body 为消息数组，生成新 sessionId 落盘，避免覆盖既有会话
+  if (p === '/api/sessions/import' && method === 'POST') {
+    const b = body as { messages?: unknown[] }
+    const msgs = Array.isArray(b.messages) ? b.messages : []
+    if (!msgs.length) return { status: 200, data: { ok: false, error: 'no messages to import' } }
+    const newId = randomUUID()
+    // saveMessages 内部会按 1MB 容量自动裁剪超出的最早消息
+    saveMessages(newId, msgs as Parameters<typeof saveMessages>[1])
+    return { status: 200, data: { ok: true, session_id: newId } }
+  }
+
   if (p === '/api/memory/usage' && method === 'GET') {
     const sid = q.session_id || ''
-    if (!sid) return { status: 200, data: { used_bytes: 0, capacity_bytes: 1048576, percent: 0 } }
+    // session_id 为空 或 会话文件不存在（新会话/过期 sessionId）→ 返回全局用量
+    // 确保 MemoryRing(SVG) 与 MemoryTab(div) 始终显示一致且有意义的总量
+    if (!sid || !sessionExists(sid)) {
+      return { status: 200, data: getGlobalMemoryUsage() }
+    }
     return { status: 200, data: getMemoryUsage(sid) }
   }
 

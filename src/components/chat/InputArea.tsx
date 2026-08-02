@@ -14,7 +14,7 @@ export interface InputAreaProps {
   setConfig: (c: Partial<AppConfig>) => void
   showModelPicker: boolean
   setShowModelPicker: Dispatch<SetStateAction<boolean>>
-  pickWorkspace: () => void
+  onOpenEnvironment: () => void
   onOpenSettings: () => void
   onStop: () => void
 }
@@ -30,7 +30,7 @@ export function InputArea({
   setConfig,
   showModelPicker,
   setShowModelPicker,
-  pickWorkspace,
+  onOpenEnvironment,
   onOpenSettings,
   onStop,
 }: InputAreaProps) {
@@ -129,7 +129,7 @@ export function InputArea({
       <div className="flex items-center justify-between px-3 py-2 mt-2">
         <div className="flex items-center gap-2">
           <button
-            onClick={pickWorkspace}
+            onClick={onOpenEnvironment}
             className="shrink-0 px-3 py-1.5 rounded-lg text-xs transition-all hover:opacity-70 flex items-center gap-1.5"
             style={{ background: 'var(--bg-secondary)', color: 'var(--text-tertiary)' }}
           >
