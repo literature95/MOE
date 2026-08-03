@@ -263,7 +263,14 @@ export const useStore = create<AppState>((set, get) => ({
       const remote = (await fetchConfig()) as Partial<AppConfig>
       const base = defaultConfig()
       const local = get().config
-      console.log('[store] bootstrap: remote keys=', Object.keys(remote || {}).length, 'setupCompleted=', remote?.setupCompleted, 'activeModelId=', remote?.activeModelId)
+      console.log(
+        '[store] bootstrap: remote keys=',
+        Object.keys(remote || {}).length,
+        'setupCompleted=',
+        remote?.setupCompleted,
+        'activeModelId=',
+        remote?.activeModelId
+      )
       if (remote && Object.keys(remote).length > 0) {
         const merged = normalizeConfig({
           ...base,
@@ -276,7 +283,11 @@ export const useStore = create<AppState>((set, get) => ({
           console.warn('[store] bootstrap config writeback failed:', e)
         )
         set({ config: merged, bootstrapped: true })
-        console.log('[store] bootstrap: merged setupCompleted=', merged.setupCompleted, 'bootstrapped=true')
+        console.log(
+          '[store] bootstrap: merged setupCompleted=',
+          merged.setupCompleted,
+          'bootstrapped=true'
+        )
       } else {
         // 首次：把本地缓存写入后端磁盘
         console.log('[store] bootstrap: remote EMPTY, keeping local (NOT overwriting backend)')

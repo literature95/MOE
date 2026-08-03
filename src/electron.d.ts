@@ -8,10 +8,29 @@ interface WebviewNavData {
   canGoForward: boolean
 }
 
+interface WebviewRect {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
 interface ElectronWebview {
+  open(url: string, bounds: WebviewRect): void
+  navigate(url: string): void
+  setPicker(enabled: boolean): void
+  getState(): Promise<{
+    active: boolean
+    url: string
+    title: string
+    canGoBack: boolean
+    canGoForward: boolean
+  }>
   onParentResize(cb: () => void): () => void
   onNavigated(cb: (data: WebviewNavData) => void): () => void
-  resize(rect: { x: number; y: number; width: number; height: number }): void
+  onSelection(cb: (data: unknown) => void): () => void
+  onElement(cb: (data: unknown) => void): () => void
+  resize(rect: WebviewRect): void
   close(): void
   goBack(): void
   goForward(): void

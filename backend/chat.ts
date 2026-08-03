@@ -10,7 +10,7 @@ import { loadSkillsFromDir, matchTriggers, buildSystemPrompt } from './skills/ma
 import type { Skill } from './skills/manager'
 import { saveMessages, loadMessages } from './store/memory'
 import type { ChatMessage } from './store/memory'
-import { setWorkspace, WORKSPACE_TOOLS, executeToolCall } from './tools/workspace'
+import { setWorkspace, ALL_TOOLS, executeToolCall, getToolDescriptions } from './tools/registry'
 import { getSkillsDir } from './paths'
 
 interface ChatConfig {
@@ -19,6 +19,7 @@ interface ChatConfig {
   api_key?: string
   model?: string
   temperature?: number
+  max_tokens?: number
   workspace?: string
   active_skills?: string[]
   system_prompt?: string
@@ -132,14 +133,12 @@ async function* streamChat(
   const systemPrompt = buildSystemPrompt(customPrompt, activeSkills)
 
   const workspace = config.workspace || ''
-  let workspaceTools: typeof WORKSPACE_TOOLS | null = null
+  let workspaceTools: typeof ALL_TOOLS | null = null
   let workspaceToolDesc = ''
   if (workspace) {
     setWorkspace(workspace)
-    workspaceTools = WORKSPACE_TOOLS
-    workspaceToolDesc = workspaceTools
-      .map((t) => `- \`${t.name}\`: ${t.description}`)
-      .join('\n')
+    workspaceTools = ALL_TOOLS
+    workspaceToolDesc = getToolDescriptions(workspaceTools)
   }
 
   const memoryMode = config.memory_mode || 'off'
@@ -158,6 +157,7 @@ async function* streamChat(
     api_key: config.api_key || '',
     model: modelOverride || config.model || '',
     temperature: config.temperature ?? 0.7,
+    max_tokens: config.max_tokens,
   }
   const llm = getLLM(llmConfig)
 
@@ -210,7 +210,7 @@ async function* streamChat(
 
       for (const tc of toolCalls) {
         yield { type: 'tool_start', name: tc.name, args: tc.args }
-        const [result, ok] = executeToolCall({ name: tc.name, args: tc.args })
+        const [result, ok] = await executeToolCall({ name: tc.name, args: tc.args })
         const preview = result.length <= 800 ? result : result.slice(0, 800) + '\n...(已截断)'
         yield { type: 'tool_end', name: tc.name, result: preview, ok }
         messages.push({

@@ -269,99 +269,99 @@ export default function ChatPage() {
           >
             <Settings size={18} />
           </button>
-        {!hasMessages && !openFile ? (
-          <div className="flex-1 flex items-center justify-center px-4">
-            <div className="w-full max-w-2xl mx-auto text-center space-y-6">
-              <p className="text-lg" style={{ color: 'var(--text-tertiary)' }}>
-                今天有什么想做的？
-              </p>
-              <InputArea
-                inputText={inputText}
-                setInputText={setInputText}
-                handleSend={handleSend}
-                handleKeyDown={handleKeyDown}
-                streaming={streaming}
-                inputRef={inputRef}
-                config={config}
-                setConfig={setConfig}
-                showModelPicker={showModelPicker}
-                setShowModelPicker={setShowModelPicker}
-                onOpenEnvironment={() => setLeftOpen(true)}
-                onOpenSettings={() => setRightOpen(true)}
-                onStop={handleStop}
-              />
-            </div>
-          </div>
-        ) : (
-          <div className="flex-1 flex overflow-hidden">
-            <div className="flex-1 flex flex-col overflow-hidden">
-              <div className="flex-1 overflow-y-auto px-4">
-                <div className="w-full max-w-2xl mx-auto py-4 space-y-4">
-                  {messages.map((msg, i) => (
-                    <MessageBubble key={i} msg={msg} onChoiceSelect={handleChoiceSelect} />
-                  ))}
-                  {streaming && (
-                    <div className="flex gap-1.5 ml-10">
-                      <div
-                        className="w-1.5 h-1.5 rounded-full bg-[var(--accent)] animate-bounce"
-                        style={{ animationDelay: '0ms' }}
-                      />
-                      <div
-                        className="w-1.5 h-1.5 rounded-full bg-[var(--accent)] animate-bounce"
-                        style={{ animationDelay: '150ms' }}
-                      />
-                      <div
-                        className="w-1.5 h-1.5 rounded-full bg-[var(--accent)] animate-bounce"
-                        style={{ animationDelay: '300ms' }}
-                      />
-                    </div>
-                  )}
-                  <div ref={msgEndRef} />
-                </div>
-              </div>
-
-              <div className="shrink-0 pb-4 pt-2 px-4">
-                <div className="max-w-2xl mx-auto">
-                  <InputArea
-                    inputText={inputText}
-                    setInputText={setInputText}
-                    handleSend={handleSend}
-                    handleKeyDown={handleKeyDown}
-                    streaming={streaming}
-                    inputRef={inputRef}
-                    config={config}
-                    setConfig={setConfig}
-                    showModelPicker={showModelPicker}
-                    setShowModelPicker={setShowModelPicker}
-                    onOpenEnvironment={() => setLeftOpen(true)}
-                    onOpenSettings={() => setRightOpen(true)}
-                    onStop={handleStop}
-                  />
-                </div>
-              </div>
-            </div>
-
-            {openFile && (
-              <div
-                className="shrink-0 border-l transition-all"
-                style={{ width: editorCollapsed ? '40px' : '400px' }}
-              >
-                <FileEditor
-                  wsPath={config.workspace || ''}
-                  filePath={openFile.path}
-                  content={openFile.content}
-                  collapsed={editorCollapsed}
-                  onToggleCollapse={() => setEditorCollapsed((v) => !v)}
-                  onClose={() => {
-                    setOpenFile(null)
-                    setEditorCollapsed(false)
-                  }}
-                  onSelect={handleEditorSelect}
+          {!hasMessages && !openFile ? (
+            <div className="flex-1 flex items-center justify-center px-4">
+              <div className="w-full max-w-2xl mx-auto text-center space-y-6">
+                <p className="text-lg" style={{ color: 'var(--text-tertiary)' }}>
+                  今天有什么想做的？
+                </p>
+                <InputArea
+                  inputText={inputText}
+                  setInputText={setInputText}
+                  handleSend={handleSend}
+                  handleKeyDown={handleKeyDown}
+                  streaming={streaming}
+                  inputRef={inputRef}
+                  config={config}
+                  setConfig={setConfig}
+                  showModelPicker={showModelPicker}
+                  setShowModelPicker={setShowModelPicker}
+                  onOpenEnvironment={() => setLeftOpen(true)}
+                  onOpenSettings={() => setRightOpen(true)}
+                  onStop={handleStop}
                 />
               </div>
-            )}
-          </div>
-        )}
+            </div>
+          ) : (
+            <div className="flex-1 flex overflow-hidden">
+              <div className="flex-1 flex flex-col overflow-hidden">
+                <div className="flex-1 overflow-y-auto px-4">
+                  <div className="w-full max-w-2xl mx-auto py-4 space-y-4">
+                    {messages.map((msg, i) => (
+                      <MessageBubble key={i} msg={msg} onChoiceSelect={handleChoiceSelect} />
+                    ))}
+                    {streaming && (
+                      <div className="flex gap-1.5 ml-10">
+                        <div
+                          className="w-1.5 h-1.5 rounded-full bg-[var(--accent)] animate-bounce"
+                          style={{ animationDelay: '0ms' }}
+                        />
+                        <div
+                          className="w-1.5 h-1.5 rounded-full bg-[var(--accent)] animate-bounce"
+                          style={{ animationDelay: '150ms' }}
+                        />
+                        <div
+                          className="w-1.5 h-1.5 rounded-full bg-[var(--accent)] animate-bounce"
+                          style={{ animationDelay: '300ms' }}
+                        />
+                      </div>
+                    )}
+                    <div ref={msgEndRef} />
+                  </div>
+                </div>
+
+                <div className="shrink-0 pb-4 pt-2 px-4">
+                  <div className="max-w-2xl mx-auto">
+                    <InputArea
+                      inputText={inputText}
+                      setInputText={setInputText}
+                      handleSend={handleSend}
+                      handleKeyDown={handleKeyDown}
+                      streaming={streaming}
+                      inputRef={inputRef}
+                      config={config}
+                      setConfig={setConfig}
+                      showModelPicker={showModelPicker}
+                      setShowModelPicker={setShowModelPicker}
+                      onOpenEnvironment={() => setLeftOpen(true)}
+                      onOpenSettings={() => setRightOpen(true)}
+                      onStop={handleStop}
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {openFile && (
+                <div
+                  className="shrink-0 border-l transition-all"
+                  style={{ width: editorCollapsed ? '40px' : '400px' }}
+                >
+                  <FileEditor
+                    wsPath={config.workspace || ''}
+                    filePath={openFile.path}
+                    content={openFile.content}
+                    collapsed={editorCollapsed}
+                    onToggleCollapse={() => setEditorCollapsed((v) => !v)}
+                    onClose={() => {
+                      setOpenFile(null)
+                      setEditorCollapsed(false)
+                    }}
+                    onSelect={handleEditorSelect}
+                  />
+                </div>
+              )}
+            </div>
+          )}
         </div>
         {rightOpen && (
           <SettingsPanel

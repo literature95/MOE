@@ -21,7 +21,10 @@ async function main(): Promise<void> {
   const args = parseArgs(process.argv)
 
   // 配置 undici 全局 Dispatcher（代理/超时）
-  configureDispatcher()
+  // 透传代理环境变量：undici 的 Agent.proxy 只接受单一 URL，
+  // https 请求优先 HTTPS_PROXY，缺省回退 HTTP_PROXY（小写变体兼容）
+  const proxyUrl = process.env.HTTPS_PROXY || process.env.https_proxy || process.env.HTTP_PROXY || process.env.http_proxy
+  configureDispatcher(proxyUrl ? { proxy: proxyUrl } : {})
 
   if (args.pipe) {
     // Electron 模式：named pipe + CBOR

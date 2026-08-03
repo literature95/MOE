@@ -16,13 +16,13 @@
 
 ### 2.1 技术栈
 
-| 层       | 技术                                                        | 说明                                                                             |
-| -------- | ----------------------------------------------------------- | -------------------------------------------------------------------------------- |
-| 前端     | React 18 + TypeScript + Vite 5 + Tailwind CSS 3 + Zustand 4 | `tsconfig.json`（`lib: ES2022`），Vite 负责构建                                  |
-| 后端     | Node.js 原生 `http` + `net` + `fetch`/undici                | **零框架**（无 Express/Fastify/LangChain），全部 TypeScript，`tsc -b` 编译到 `dist/` |
+| 层       | 技术                                                        | 说明                                                                                                                                          |
+| -------- | ----------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| 前端     | React 18 + TypeScript + Vite 5 + Tailwind CSS 3 + Zustand 4 | `tsconfig.json`（`lib: ES2022`），Vite 负责构建                                                                                               |
+| 后端     | Node.js 原生 `http` + `net` + `fetch`/undici                | **零框架**（无 Express/Fastify/LangChain），全部 TypeScript，`tsc -b` 编译到 `dist/`                                                          |
 | 桌面     | Electron 33                                                 | 主进程 spawn 后端 daemon 子进程 + named pipe IPC；一体化自定义顶栏（logo+标题+菜单同一行，`titleBarStyle:hidden` + overlay 保留系统窗口按钮） |
-| 序列化   | CBOR（vendor pi 项目严格 RFC 8949 子集，MIT，零依赖）       | 仅用于 IPC 二进制协议；HTTP 走 JSON                                              |
-| 依赖管理 | npm                                                         |                                                                                  |
+| 序列化   | CBOR（vendor pi 项目严格 RFC 8949 子集，MIT，零依赖）       | 仅用于 IPC 二进制协议；HTTP 走 JSON                                                                                                           |
+| 依赖管理 | npm                                                         |                                                                                                                                               |
 
 ### 2.2 依赖关系（架构）
 
@@ -351,13 +351,13 @@ curl 'http://127.0.0.1:8720/api/workspace/read?ws_path=/proj&file_path=../../etc
 
 ## 8. 已知问题与避坑指南
 
-1. **代理未通过环境变量生效**：`daemon.ts` 调用 `configureDispatcher()` 未传 `proxy`，undici `Agent` 不自动读取 `HTTP_PROXY`。需代理时，目前要改 [backend/daemon.ts](backend/daemon.ts) 传入 `{ proxy: process.env.HTTP_PROXY }`（计划项）。
+1. **代理已支持环境变量透传**：`daemon.ts` 启动时读取 `HTTPS_PROXY`（优先）/ `HTTP_PROXY`（含小写变体）传给 undici 全局 Dispatcher，无需改代码即可走代理。注意 undici `Agent.proxy` 仅接受单一 URL，同时设置时按上述优先级取一个；`NO_PROXY` 暂不支持（计划项）。
 2. **API key 明文存储**：`~/.moe-agent/config.json` 不加密，多用户/共享机器注意权限。
 3. **backend IDE 报模块解析错误**：后端 tsconfig 必须是 `backend/tsconfig.json`（默认名 + 最近位置），否则 IDE 用根 `tsconfig.json`（前端）归属 backend 文件会误报 `./store/memory` 找不到。改完后 `Ctrl+Shift+P → TypeScript: Restart TS Server`。
 4. **编译产物 gitignore**：`dist/` 为 `tsc -b`（Project References）+ `vite build` 统一输出目录，含 backend/electron 的 `.js` + `.d.ts` + `.tsbuildinfo` + 前端产物，已 gitignore；源码目录（`backend/`、`electron/`）只有 `.ts`。改 `.ts` 后需 `npm run build:backend` / `npm run build:electron`（`dev:electron` 与 `build` 已自动编译两者）。
 5. **daemon 端口冲突**：standalone 模式 8720 被占时，用 `MOE_PORT=8721 node start-backend.js`。
 6. **Electron 模式不见 HTTP 请求是正常的**：Electron 模式走 named pipe，DevTools Network 面板**不应**出现 `127.0.0.1:8720`；若出现说明 `isIPCMode()` 失败（preload 未注入 `electronAPI.api`），检查 preload 路径与 contextIsolation。
-7. **Anthropic 格式 tool 转换**：`_streamAnthropic` 自动把 OpenAI 的 `tool`/`tool_calls` 互转，但 `max_tokens` 固定 8192；超长输出需改 [backend/models/llm.ts](backend/models/llm.ts)。
+7. **Anthropic 格式 tool 转换**：`_streamAnthropic` 自动把 OpenAI 的 `tool`/`tool_calls` 互转；`max_tokens` 默认 8192，可在 `config.max_tokens` 覆盖（`/api/chat` 的 config 或 `~/.moe-agent/config.json` 均可），长输出场景按需调大。
 8. **流式请求不重试**：`/api/chat` 网络抖动失败不会自动重试（避免重复消费/重复扣费），由前端 UI 提示用户重发。
 9. **skills 目录路径漂移（Scheme B 遗留）**：`/api/skills` 与 `streamChat` 读取技能目录时，**不能**用 `path.join(__dirname, '..', 'skills')`——Scheme B 后编译产物在 `dist/backend/`，该路径会解析到不存在的 `dist/skills`，导致前端显示「暂无能力」。必须用 [backend/paths.ts](backend/paths.ts) 的 `getSkillsDir()`：向上查找 `package.json` 定位项目根再拼 `skills/`，与编译输出深度解耦。`router.ts` 与 `chat.ts` 共用此函数。
 10. **API 响应禁用缓存**：`http.ts` 的 `json()` 统一设 `Cache-Control: no-store`。动态数据（config/skills/models/roles/messages）绝不缓存，否则修复后端后浏览器仍命中旧空响应（如 `/api/skills` 旧的 `{"skills":[]}`），前端恒显「暂无能力」。改后端需重启 daemon + 浏览器硬刷新（Ctrl+Shift+R）清旧缓存。

@@ -122,7 +122,8 @@ interface ToolDef {
   name: string
   description: string
   parameters: Record<string, unknown>
-  invoke: (args: Record<string, unknown>) => string
+  // 支持 async 工具(rg/shell/fetch);同步工具返回 string 仍兼容(await 非 Promise 无副作用)
+  invoke: (args: Record<string, unknown>) => string | Promise<string>
 }
 
 const WORKSPACE_TOOLS: ToolDef[] = [
@@ -191,6 +192,9 @@ const WORKSPACE_TOOLS: ToolDef[] = [
   },
 ]
 
+// 同步版:仅迭代旧 5 个同步工具(read_file/write_file/edit_file/list_files/grep)。
+// 异步工具(grep-rg/web/bash)走 registry.ts 的 async executeToolCall。
+// 保留此函数供 test.ts 等同步测试使用,向后兼容。
 function executeToolCall(tc: { name: string; args?: Record<string, unknown> }): [string, boolean] {
   const name = tc.name || ''
   const args = tc.args || {}

@@ -72,11 +72,7 @@ export default function App() {
         <ChatPage />
       </div>
       {showSetup && (
-        <FirstTimeSetup
-          config={config}
-          setConfig={setConfig}
-          onDone={() => setShowSetup(false)}
-        />
+        <FirstTimeSetup config={config} setConfig={setConfig} onDone={() => setShowSetup(false)} />
       )}
       {!showSetup && !backendReady && (
         <div
@@ -231,32 +227,36 @@ function FirstTimeSetup({ config, setConfig, onDone }: FirstTimeSetupProps) {
                     {config.models.map((m) => {
                       const isSelected = selectedModelId === m.id
                       return (
-                      <button
-                        key={m.id}
-                        onClick={() => {
-                          selectModel(m)
-                          setSelectedModelId(m.id)
-                        }}
-                        className={`w-full text-left px-3 py-2.5 rounded-xl border text-sm transition-all hover:-translate-y-0.5 hover:shadow-md ${
-                          !m.apiKey ? 'opacity-50' : ''
-                        }`}
-                        style={{
-                          background: isSelected ? 'var(--accent)' : 'var(--card-bg)',
-                          borderColor: isSelected ? 'var(--accent)' : 'var(--border)',
-                          color: isSelected ? '#fff' : undefined,
-                        }}
-                      >
-                        <div className="font-medium">{m.model}</div>
-                        <div className={`text-xs mt-0.5 ${isSelected ? 'opacity-80' : 'opacity-60'}`}>
-                          {m.label}
-                        </div>
-                        <div
-                          className={`text-xs mt-1 ${m.apiKey ? 'text-green-500' : ''}`}
-                          style={{ color: m.apiKey ? (isSelected ? '#fff' : '') : 'var(--text-tertiary)' }}
+                        <button
+                          key={m.id}
+                          onClick={() => {
+                            selectModel(m)
+                            setSelectedModelId(m.id)
+                          }}
+                          className={`w-full text-left px-3 py-2.5 rounded-xl border text-sm transition-all hover:-translate-y-0.5 hover:shadow-md ${
+                            !m.apiKey ? 'opacity-50' : ''
+                          }`}
+                          style={{
+                            background: isSelected ? 'var(--accent)' : 'var(--card-bg)',
+                            borderColor: isSelected ? 'var(--accent)' : 'var(--border)',
+                            color: isSelected ? '#fff' : undefined,
+                          }}
                         >
-                          {m.apiKey ? '✓ 已配置 Key' : '需补充 API Key'}
-                        </div>
-                      </button>
+                          <div className="font-medium">{m.model}</div>
+                          <div
+                            className={`text-xs mt-0.5 ${isSelected ? 'opacity-80' : 'opacity-60'}`}
+                          >
+                            {m.label}
+                          </div>
+                          <div
+                            className={`text-xs mt-1 ${m.apiKey ? 'text-green-500' : ''}`}
+                            style={{
+                              color: m.apiKey ? (isSelected ? '#fff' : '') : 'var(--text-tertiary)',
+                            }}
+                          >
+                            {m.apiKey ? '✓ 已配置 Key' : '需补充 API Key'}
+                          </div>
+                        </button>
                       )
                     })}
                   </div>

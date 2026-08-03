@@ -48,6 +48,7 @@ interface LLMConfig {
   api_key?: string
   model?: string
   temperature?: number
+  max_tokens?: number
   [key: string]: unknown
 }
 
@@ -86,14 +87,15 @@ function getLLM(config: LLMConfig): LLM {
   const model = config.model || (info as { default_model?: string }).default_model || 'gpt-4o'
   const temperature = config.temperature ?? 0.7
   const apiFormat = (info as { api_format?: ApiFormat }).api_format || 'openai_chat'
+  const maxTokens = config.max_tokens
 
   return {
     apiFormat,
     astream: async function* (messages, tools) {
       if (apiFormat === 'anthropic') {
-        yield* _streamAnthropic({ baseUrl, apiKey, model, temperature, messages, tools })
+        yield* _streamAnthropic({ baseUrl, apiKey, model, temperature, maxTokens, messages, tools })
       } else {
-        yield* _streamOpenAI({ baseUrl, apiKey, model, temperature, messages, tools })
+        yield* _streamOpenAI({ baseUrl, apiKey, model, temperature, maxTokens, messages, tools })
       }
     },
   }
@@ -106,18 +108,20 @@ interface StreamConfig {
   apiKey: string
   model: string
   temperature: number
+  maxTokens?: number
   messages: LLMMessage[]
   tools?: ToolDef[]
 }
 
 async function* _streamOpenAI(cfg: StreamConfig): AsyncGenerator<LLMEvent> {
-  const { baseUrl, apiKey, model, temperature, messages, tools } = cfg
+  const { baseUrl, apiKey, model, temperature, maxTokens, messages, tools } = cfg
   const url = `${baseUrl.replace(/\/$/, '')}/chat/completions`
   const body: {
     model: string
     messages: LLMMessage[]
     temperature: number
     stream: boolean
+    max_tokens?: number
     tools?: Array<{ type: string; function: { name: string; description: string; parameters: Record<string, unknown> } }>
   } = {
     model,
@@ -125,6 +129,7 @@ async function* _streamOpenAI(cfg: StreamConfig): AsyncGenerator<LLMEvent> {
     temperature,
     stream: true,
   }
+  if (maxTokens) body.max_tokens = maxTokens
   if (tools && tools.length) {
     body.tools = tools.map((t) => ({
       type: 'function',
@@ -214,7 +219,7 @@ async function* _streamOpenAI(cfg: StreamConfig): AsyncGenerator<LLMEvent> {
 // ===== Anthropic 格式流式调用 =====
 
 async function* _streamAnthropic(cfg: StreamConfig): AsyncGenerator<LLMEvent> {
-  const { baseUrl, apiKey, model, temperature, messages, tools } = cfg
+  const { baseUrl, apiKey, model, temperature, maxTokens, messages, tools } = cfg
   const url = `${baseUrl.replace(/\/$/, '')}/v1/messages`
 
   // Anthropic 格式：system 单独字段，messages 只含 user/assistant
@@ -264,7 +269,8 @@ async function* _streamAnthropic(cfg: StreamConfig): AsyncGenerator<LLMEvent> {
   } = {
     model,
     messages: convertedMessages,
-    max_tokens: 8192,
+    // 默认 8192，可通过 config.max_tokens 覆盖（长输出场景）
+    max_tokens: maxTokens ?? 8192,
     temperature,
     stream: true,
   }

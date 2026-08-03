@@ -44,10 +44,7 @@ export default function TitleBar() {
           M
         </text>
       </svg>
-      <span
-        className="text-sm font-semibold mr-3 shrink-0"
-        style={{ color: 'var(--text)' }}
-      >
+      <span className="text-sm font-semibold mr-3 shrink-0" style={{ color: 'var(--text)' }}>
         MOE Agent
       </span>
 

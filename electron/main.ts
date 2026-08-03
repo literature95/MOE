@@ -133,22 +133,19 @@ function buildAppMenu(): Menu {
 // 自定义顶栏菜单弹出：前端 TitleBar 按钮点击 → 主进程在按钮下方弹出原生子菜单
 // 复用 application menu 的子菜单（accelerators 仍由 application menu 提供，菜单栏因 titleBarStyle:hidden 不可见）
 // 坐标：用 screen.getCursorScreenPoint()（DIP 屏幕坐标）+ 前端算的视口偏移，避免 getContentBounds 在 titleBarOverlay + DPI 缩放下的偏移
-ipcMain.on(
-  'menu:popup',
-  (_e, payload: { label: string; dx: number; dy: number }) => {
-    if (!win || win.isDestroyed()) return
-    const appMenu = Menu.getApplicationMenu()
-    if (!appMenu) return
-    const item = appMenu.items.find((i) => i.label === payload.label)
-    if (!item || !item.submenu) return
-    const cursor = screen.getCursorScreenPoint()
-    item.submenu.popup({
-      window: win,
-      x: cursor.x + Math.round(payload.dx),
-      y: cursor.y + Math.round(payload.dy),
-    })
-  }
-)
+ipcMain.on('menu:popup', (_e, payload: { label: string; dx: number; dy: number }) => {
+  if (!win || win.isDestroyed()) return
+  const appMenu = Menu.getApplicationMenu()
+  if (!appMenu) return
+  const item = appMenu.items.find((i) => i.label === payload.label)
+  if (!item || !item.submenu) return
+  const cursor = screen.getCursorScreenPoint()
+  item.submenu.popup({
+    window: win,
+    x: cursor.x + Math.round(payload.dx),
+    y: cursor.y + Math.round(payload.dy),
+  })
+})
 
 function createWindow(): void {
   Menu.setApplicationMenu(buildAppMenu())

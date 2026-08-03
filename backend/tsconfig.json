@@ -14,5 +14,27 @@
     "outDir": "../dist/backend",
     "composite": true
   },
-  "include": ["**/*.ts"]
+  "include": [
+    "chat.ts",
+    "daemon.ts",
+    "paths.ts",
+    "protocol.ts",
+    "router.ts",
+    "test.ts",
+    "verify-tools.ts",
+    "models/**/*.ts",
+    "skills/**/*.ts",
+    "store/**/*.ts",
+    "transports/**/*.ts",
+    "vendor/**/*.ts",
+    "tools/workspace.ts",
+    "tools/grep.ts",
+    "tools/glob.ts",
+    "tools/web-fetch.ts",
+    "tools/web-search.ts",
+    "tools/bash.ts",
+    "tools/powershell.ts",
+    "tools/registry.ts"
+  ],
+  "exclude": []
 }
