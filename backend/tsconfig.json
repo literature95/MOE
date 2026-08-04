@@ -39,7 +39,8 @@
     "tools/bash.ts",
     "tools/powershell.ts",
     "tools/registry.ts",
-    "tools/pipeline.ts"
+    "tools/pipeline.ts",
+    "tools/plan-mode.ts"
   ],
   "exclude": []
 }

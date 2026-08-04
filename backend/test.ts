@@ -38,6 +38,15 @@ import {
   hasPathEscape,
   patternForTool,
 } from './permissions'
+import {
+  createPlanModeTools,
+  createPlanModeState,
+  defaultPlanAdapter,
+  savePlanFile,
+  getSessionPlanState,
+  releasePlanState,
+} from './tools/plan-mode'
+import type { PlanModeState } from './tools/plan-mode'
 import type { TurnMessage, PermissionMode } from './types'
 import type { ToolDef } from './tools/workspace'
 import http from 'http'
@@ -638,6 +647,68 @@ async function main(): Promise<void> {
   assert(autoResult?.permission === 'allow', 'auto 模式 classifier 直接 allow')
   assert(!reqs2.some((r) => r.requestId === 'SHOULD-NOT-POPUP'), 'auto 模式不弹窗')
   await new Promise<void>((r) => classServer.close(() => r()))
+
+  // [18] plan mode（Layer 6，§11）
+  console.log('\n[18] plan mode（Layer 6）')
+  const planDir = fs.mkdtempSync(path.join(os.tmpdir(), 'moe-plan-'))
+  const planState: PlanModeState = createPlanModeState('default')
+  const planAdapter = defaultPlanAdapter('test-session', planState, planDir)
+  const { enterPlanModeTool, exitPlanModeTool } = createPlanModeTools(planAdapter, planState)
+  const pmG = new PermissionManager(permOpts())
+  assert(pmG.decide(enterPlanModeTool, {}, 'default').decision === 'allow', 'enter 自声明 allow（default 直接放行）')
+  assert(pmG.decide(enterPlanModeTool, {}, 'bypass').decision === 'allow', 'enter bypass 放行')
+  assert(pmG.decide(exitPlanModeTool, { plan: 'P' }, 'bypass').decision === 'ask', 'exit 硬规则 ask（bypass 也弹窗）')
+  assert(pmG.decide(exitPlanModeTool, { plan: 'P' }, 'plan').decision === 'ask', 'exit plan 模式 ask')
+  assert(pmG.decide(exitPlanModeTool, { plan: 'P' }, 'default').decision === 'ask', 'exit default 模式 ask')
+
+  const gReqs: Array<{ requestId: string; toolName: string }> = []
+  const planHook = createPermissionHook(pmG, {
+    mode: 'default',
+    modeRef: planState,
+    tools: [enterPlanModeTool, exitPlanModeTool],
+    onRequest: (r) => gReqs.push({ requestId: r.requestId, toolName: r.toolName }),
+  })
+  const e1 = await planHook({ toolCall: { id: 'e1', name: 'enter_plan_mode', args: {} }, messages: [] })
+  assert(e1?.permission === 'allow' && gReqs.length === 0, 'enter 经 hook 无弹窗放行')
+  const enterOut = String(enterPlanModeTool.invoke({}))
+  assert(planState.active && planState.current === 'plan' && enterOut.includes('DO NOT write'), 'enter 切 plan 模式并回只读指令')
+  const enterOut2 = String(enterPlanModeTool.invoke({}))
+  assert(enterOut2.includes('Already') && planState.active, '重复 enter 幂等')
+  assert(pmG.decide(bashTool, { command: 'touch x' }, planState.current, wsDir).decision === 'ask', 'modeRef 生效：plan 模式写命令 ask')
+  const x1 = planHook({ toolCall: { id: 'x1', name: 'exit_plan_mode', args: { plan: 'STEP 1\nSTEP 2' } }, messages: [] })
+  await new Promise((r) => setTimeout(r, 10))
+  assert(gReqs.length === 1 && gReqs[0].toolName === 'exit_plan_mode', 'exit 触发弹窗')
+  pmG.respond(gReqs[0].requestId, true, false)
+  const xr1 = await x1
+  assert(xr1?.permission === 'allow', 'exit 批准放行')
+  const noApprovalOut = String(exitPlanModeTool.invoke({ plan: 'STEP 1' }))
+  assert(noApprovalOut.includes('not approved') && planState.active, '无批准标记不写盘不退出（安全降级）')
+  assert(!fs.existsSync(path.join(planDir, 'test-session-1.md')), '未批准计划不落盘')
+  planState.exitApproved = true
+  const xr1b = String(exitPlanModeTool.invoke({ plan: 'STEP 1\nSTEP 2' }))
+  assert(xr1b.includes('Approved plan') && !planState.active && planState.current === 'default', 'exit 写盘+恢复默认模式+计划全文回注')
+  assert(fs.existsSync(path.join(planDir, 'test-session-1.md')), '计划已写盘')
+  assert(fs.readFileSync(path.join(planDir, 'test-session-1.md'), 'utf-8') === 'STEP 1\nSTEP 2', '写盘内容为计划全文')
+  enterPlanModeTool.invoke({})
+  const x2 = planHook({ toolCall: { id: 'x2', name: 'exit_plan_mode', args: { plan: 'P2' } }, messages: [] })
+  await new Promise((r) => setTimeout(r, 10))
+  pmG.respond(gReqs[1].requestId, false, false)
+  const xr2 = await x2
+  assert(xr2?.permission === 'deny', 'exit 拒绝 deny')
+  assert(planState.active && planState.current === 'plan', '拒绝后仍处 plan 模式')
+  assert(fs.readdirSync(planDir).length === 1, '拒绝的计划不写盘')
+
+  const s1 = getSessionPlanState('sid-x', 'default')
+  const s2 = getSessionPlanState('sid-x', 'default')
+  assert(s1 === s2, '同一会话共享 plan 状态')
+  releasePlanState('sid-x')
+  assert(getSessionPlanState('sid-x', 'default') !== s1, '释放后重新创建')
+
+  try {
+    fs.rmSync(planDir, { recursive: true })
+  } catch (_e) {
+    /* 忽略 */
+  }
 
   // 清理
   try {

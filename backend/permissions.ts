@@ -241,6 +241,7 @@ export class PermissionManager {
       const cp = toolDef.checkPermissions(args)
       if (cp === 'deny') return { decision: 'deny', reason: `tool declares unavailable: ${name}` }
       if (cp === 'ask') return { decision: 'ask', reason: `tool requests approval: ${name}` }
+      if (cp === 'allow') return { decision: 'allow', reason: `tool self-allows: ${name}` }
     }
     if (isDangerousCommand(command)) return { decision: 'ask', reason: 'dangerous operation detected' }
     if (hasPathEscape(args, workspace || '')) return { decision: 'ask', reason: 'path escapes workspace' }
@@ -357,6 +358,8 @@ export class PermissionManager {
 
 export interface PermissionHookOptions {
   mode: PermissionMode
+  /** 动态模式引用：提供后每次决策读取 modeRef.current（Layer 6 plan mode 切换权限模式用） */
+  modeRef?: { current: PermissionMode }
   tools: ToolDef[]
   workspace?: string
   onRequest: (req: PermissionRequest) => void
@@ -370,12 +373,13 @@ export function createPermissionHook(
     const toolDef = opts.tools.find((t) => t.name === ctx.toolCall.name)
     if (!toolDef) return undefined
     const args = (ctx.toolCall.args || {}) as Record<string, unknown>
-    const { decision, reason } = manager.decide(toolDef, args, opts.mode, opts.workspace)
+    const mode = opts.modeRef?.current ?? opts.mode
+    const { decision, reason } = manager.decide(toolDef, args, mode, opts.workspace)
     if (decision === 'allow') return { permission: 'allow' }
     if (decision === 'deny') return { permission: 'deny', reason }
 
     // ask：auto 模式走 classifier（不弹窗，§10.4）；default/plan 弹窗
-    if (opts.mode === 'auto') {
+    if (mode === 'auto') {
       const c = await manager.classify(toolDef.name, args)
       if (c === 'allow') {
         manager.rememberRule(toolDef.name, patternForTool(toolDef.name, args), 'allow')

@@ -3,6 +3,13 @@
 import { getLLM } from './models/llm'
 import type { LLMMessage, ToolDef as LLMToolDef } from './models/llm'
 import { prepareToolBatch, executePreparedToolBatch } from './tools/pipeline'
+import {
+  createPlanModeTools,
+  createPlanModeState,
+  savePlanFile,
+  EXIT_PLAN_MODE_TOOL_NAME,
+} from './tools/plan-mode'
+import type { PlanModeState } from './tools/plan-mode'
 import { estimateTokens } from './models/tokens'
 import { isContextLengthError } from './store/compaction'
 import { createPermissionHook } from './permissions'
@@ -387,6 +394,10 @@ export interface TurnAgentOptions {
   maybeCompact?: AgentLoopConfig['maybeCompact']
   permissionMode?: PermissionMode
   permissions?: PermissionManager
+  /** 注入 plan mode 两工具（enter/exit_plan_mode），会话内状态随本实例保存（§11.1） */
+  planMode?: boolean
+  sessionId?: string
+  savePlan?: (plan: string) => string
 }
 
 export class TurnAgent {
@@ -405,9 +416,28 @@ export class TurnAgent {
   private controller: AbortController | null = null
   private idle: Promise<TurnMessage[]> = Promise.resolve([])
   private opts: AgentLoopConfig
+  private planState: PlanModeState | null = null
 
   constructor(options: TurnAgentOptions) {
     this.steeringMode = options.steeringMode ?? 'all'
+    // §11 plan mode：注入两工具 + 会话内 plan 状态（权限模式随 state.currentMode 动态切换）
+    let tools = options.tools ?? []
+    if (options.planMode) {
+      this.planState = createPlanModeState(options.permissionMode || 'default')
+      const planTools = createPlanModeTools(
+        {
+          getPermissionMode: () => this.planState!.current,
+          setPermissionMode: (mode) => {
+            this.planState!.current = mode
+          },
+          savePlan:
+            options.savePlan ||
+            ((plan) => savePlanFile(plan, options.sessionId || 'agent', this.planState!)),
+        },
+        this.planState
+      )
+      tools = [...tools, planTools.enterPlanModeTool, planTools.exitPlanModeTool]
+    }
     this.opts = {
       systemPrompt: options.systemPrompt,
       provider: options.provider,
@@ -423,19 +453,38 @@ export class TurnAgent {
       maybeCompact: options.maybeCompact,
       permissionMode: options.permissionMode,
       beforeToolCall: options.permissions
-        ? createPermissionHook(options.permissions, {
-            mode: options.permissionMode || 'default',
-            tools: options.tools ?? [],
-            onRequest: (req) =>
-              this.emit({
-                type: 'permission_request',
-                requestId: req.requestId,
-                toolCallId: req.toolCallId,
-                toolName: req.toolName,
-                args: req.args,
-                reason: req.reason,
-              }),
-          })
+        ? (() => {
+            const baseHook = createPermissionHook(options.permissions!, {
+              mode: options.permissionMode || 'default',
+              modeRef: this.planState || undefined,
+              tools,
+              onRequest: (req) =>
+                this.emit({
+                  type: 'permission_request',
+                  requestId: req.requestId,
+                  toolCallId: req.toolCallId,
+                  toolName: req.toolName,
+                  args: req.args,
+                  reason: req.reason,
+                }),
+            })
+            // §11 exit_plan_mode 批准标记：仅权限链 allow 时才允许写盘退出
+            return async (
+              ctx: { toolCall: { id: string; name: string; args: unknown }; messages: unknown[] },
+              sig?: AbortSignal
+            ) => {
+              const d = await baseHook(ctx, sig)
+              if (
+                d &&
+                d.permission === 'allow' &&
+                ctx.toolCall.name === EXIT_PLAN_MODE_TOOL_NAME &&
+                this.planState
+              ) {
+                this.planState.exitApproved = true
+              }
+              return d
+            }
+          })()
         : undefined,
       messages: [],
       getSteeringMessages: async () => {
@@ -495,6 +544,17 @@ export class TurnAgent {
     this.followUpQueue = []
     this.state.messages = []
     this.state.turnCount = 0
+    if (this.planState) {
+      this.planState.active = false
+      this.planState.prePlanMode = null
+      this.planState.current = this.opts.permissionMode || 'default'
+      this.planState.exitApproved = false
+    }
+  }
+
+  /** §11 会话内 plan 状态访问器（UI 展示用） */
+  get planMode(): boolean {
+    return this.planState?.active ?? false
   }
 
   async waitForIdle(): Promise<void> {

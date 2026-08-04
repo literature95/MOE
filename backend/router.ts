@@ -21,6 +21,7 @@ import { getLLM } from './models/llm'
 import { loadSkillsFromDir } from './skills/manager'
 import { getSkillsDir } from './paths'
 import { respondPermission, getPermissionManager } from './permissions'
+import { releasePlanState } from './tools/plan-mode'
 
 // ===== workspace 目录树辅助 =====
 
@@ -253,6 +254,7 @@ async function dispatch(req: DispatchRequest): Promise<DispatchResult> {
     const sid = q.session_id || ''
     if (!sid) return { status: 200, data: { ok: false, error: 'missing session_id' } }
     deleteSession(sid)
+    releasePlanState(sid)
     return { status: 200, data: { ok: true } }
   }
 

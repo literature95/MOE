@@ -12,6 +12,7 @@ import { saveMessages, loadMessages } from './store/memory'
 import type { ChatMessage } from './store/memory'
 import { setWorkspace, ALL_TOOLS, getToolDescriptions } from './tools/registry'
 import { prepareToolBatch, executePreparedToolBatch } from './tools/pipeline'
+import { createPlanModeTools, defaultPlanAdapter, getSessionPlanState, EXIT_PLAN_MODE_TOOL_NAME } from './tools/plan-mode'
 import { getSkillsDir } from './paths'
 import { estimateTokens } from './models/tokens'
 import { CONTEXT_RESERVE_TOKENS, isContextLengthError } from './store/compaction'
@@ -190,6 +191,10 @@ async function* streamChat(
   // 前端发空 sessionId 时用 UUID 兜底（避免落盘成 sessions/.json 孤儿会话）
   const finalSessionId = sessionId || crypto.randomUUID()
 
+  // §11 Layer 6 plan mode：会话级状态 + 两工具注入（权限模式经 modeRef 动态切换）
+  const planState = getSessionPlanState(finalSessionId, (config.permission_mode as PermissionMode) || 'default')
+  const planTools = createPlanModeTools(defaultPlanAdapter(finalSessionId, planState), planState)
+
   let history: ChatMessage[] = []
   if (memoryMode !== 'off') {
     history = loadMessages(finalSessionId)
@@ -206,8 +211,12 @@ async function* streamChat(
   }
   let llm = getLLM(llmConfig)
 
-  const toolDefs = (workspaceTools ?? []) as unknown as LLMToolDef[]
-  const batchTools = (workspaceTools ?? []) as Array<import('./types').ToolDef>
+  const toolDefs = [
+    ...(workspaceTools ?? []),
+    planTools.enterPlanModeTool,
+    planTools.exitPlanModeTool,
+  ] as unknown as LLMToolDef[]
+  const batchTools = [...(workspaceTools ?? []), planTools.enterPlanModeTool, planTools.exitPlanModeTool]
   const abortSignal = signal || new AbortController().signal
   let upgradedMaxTokens = false
 
@@ -216,10 +225,11 @@ async function* streamChat(
   function* flushPermissions(): Generator<ChatEvent> {
     while (permissionQueue.length) yield permissionQueue.shift()!
   }
-  const permissionHook =
+  const basePermissionHook =
     config.permissions || config.permission_mode
       ? createPermissionHook(config.permissions || getPermissionManager(), {
           mode: (config.permission_mode as PermissionMode) || 'default',
+          modeRef: planState,
           tools: batchTools,
           workspace,
           onRequest: (req) =>
@@ -232,6 +242,16 @@ async function* streamChat(
             }),
         })
       : undefined
+  // §11 exit_plan_mode 批准标记：仅当权限链 allow 时才允许写盘退出（未启用权限系统时安全降级）
+  const permissionHook = basePermissionHook
+    ? async (ctx: { toolCall: { id: string; name: string; args: unknown }; messages: unknown[] }, sig?: AbortSignal) => {
+        const d = await basePermissionHook(ctx, sig)
+        if (d && d.permission === 'allow' && ctx.toolCall.name === EXIT_PLAN_MODE_TOOL_NAME) {
+          planState.exitApproved = true
+        }
+        return d
+      }
+    : undefined
 
   let assistantReply = ''
   let runError = ''
