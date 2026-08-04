@@ -10,6 +10,7 @@ import { loadSkillsFromDir, matchTriggers, buildSystemPrompt } from './skills/ma
 import type { Skill } from './skills/manager'
 import { saveMessages, loadMessages } from './store/memory'
 import type { ChatMessage } from './store/memory'
+import { saveActiveTurn, saveTurn, saveSummary, getResumeStatus, readSessionFile } from './store/session'
 import { setWorkspace, ALL_TOOLS, getToolDescriptions } from './tools/registry'
 import { prepareToolBatch, executePreparedToolBatch } from './tools/pipeline'
 import { createPlanModeTools, defaultPlanAdapter, getSessionPlanState, EXIT_PLAN_MODE_TOOL_NAME } from './tools/plan-mode'
@@ -39,6 +40,8 @@ interface ChatConfig {
   ) => Promise<CompactionResult | undefined>
   permission_mode?: string
   permissions?: import('./permissions').PermissionManager
+  /** §14.2 崩溃恢复：以 activeTurn 现场为上下文基座继续（不走 LLM 重放） */
+  resume?: boolean
   [key: string]: unknown
 }
 
@@ -367,22 +370,43 @@ async function* streamChat(
         `\n\n当前工作空间：${workspace}\n你可以使用以下文件工具操作工作空间内的文件：\n${workspaceToolDesc}\n文件路径使用相对于工作空间根的路径。`
       : systemPrompt
 
-    const messages: LLMMessage[] = [
-      { role: 'system', content: finalSystemPrompt },
-      ...history.map((m) => m as LLMMessage),
-      { role: 'user', content: resolvedMessage },
-    ]
+    // §14.2 恢复：config.resume 且存在崩溃遗留 activeTurn → 以其现场为上下文基座继续（不走 LLM 重放）
+    let resumeBase: TurnMessage[] | null = null
+    if (config.resume) {
+      const resumeInfo = getResumeStatus(finalSessionId)
+      if (resumeInfo.resumeAvailable) {
+        resumeBase = (readSessionFile(finalSessionId).activeTurn?.messages || null) as TurnMessage[] | null
+      }
+    }
+
+    const messages: LLMMessage[] = resumeBase
+      ? [...(resumeBase as LLMMessage[]), { role: 'user', content: resolvedMessage }]
+      : [
+          { role: 'system', content: finalSystemPrompt },
+          ...history.map((m) => m as LLMMessage),
+          { role: 'user', content: resolvedMessage },
+        ]
+
+    // §14.1 turn 级 save point（始终写入，独立于 memoryMode）
+    const persistActive = (): void => {
+      saveActiveTurn(finalSessionId, 1, messages as unknown as TurnMessage[])
+    }
+    const finishTurn = (): void => {
+      saveTurn(finalSessionId, 1, messages as unknown as TurnMessage[], [])
+    }
 
     let turnCount = 0
     let aborted = false
 
     yield { type: 'turn_start' }
+    persistActive()
 
     outer: while (true) {
       // 内层：本轮连续工具调用
       while (true) {
         if (abortSignal.aborted) {
           aborted = true
+          finishTurn()
           yield { type: 'turn_end' }
           break outer
         }
@@ -399,6 +423,7 @@ async function* streamChat(
             if (result) {
               // messages[0] 是 system 消息，压缩结果接在其后（§12.4 附件在尾部）
               messages.splice(1, messages.length - 1, ...(result.messages as unknown as LLMMessage[]))
+              saveSummary(finalSessionId, result.summary)
               yield { type: 'compact', summary: result.summary, replaced: result.replaced }
             }
           }
@@ -420,10 +445,12 @@ async function* streamChat(
         // ④ stopReason 分支
         if (reason === 'aborted') {
           aborted = true
+          finishTurn()
           yield { type: 'turn_end' }
           break outer
         }
         if (reason === 'error') {
+          finishTurn()
           yield { type: 'turn_end' }
           break outer
         }
@@ -436,10 +463,12 @@ async function* streamChat(
           const r = rec.value
           if (r.reason === 'aborted') {
             aborted = true
+            finishTurn()
             yield { type: 'turn_end' }
             break outer
           }
           if (r.reason === 'error') {
+            finishTurn()
             yield { type: 'turn_end' }
             break outer
           }
@@ -478,9 +507,11 @@ async function* streamChat(
           }
         }
         yield* flushPartials()
+        persistActive()
 
         if (abortSignal.aborted) {
           aborted = true
+          finishTurn()
           yield { type: 'turn_end' }
           break outer
         }
@@ -490,6 +521,7 @@ async function* streamChat(
 
       // 内层结束
       turnCount++
+      finishTurn()
       yield { type: 'turn_end' }
       if (turnCount >= DEFAULT_MAX_TURNS) {
         runError = 'maxTurns exceeded'

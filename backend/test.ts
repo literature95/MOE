@@ -48,6 +48,14 @@ import {
 } from './tools/plan-mode'
 import type { PlanModeState } from './tools/plan-mode'
 import { createAgentTool, SUBAGENT_TYPES } from './tools/agent-tool'
+import {
+  saveActiveTurn,
+  saveTurn,
+  saveSummary,
+  clearActiveTurn,
+  getResumeStatus,
+  readSessionFile,
+} from './store/session'
 import type { TurnMessage, PermissionMode } from './types'
 import type { ToolDef } from './tools/workspace'
 import http from 'http'
@@ -789,6 +797,53 @@ async function main(): Promise<void> {
   await new Promise<void>((r) => agent5Server.close(() => r()))
   try {
     fs.rmSync(subWsDir, { recursive: true })
+  } catch (_e) {
+    /* 忽略 */
+  }
+
+  // [20] Layer 9 turn 级持久化（§14）
+  console.log('\n[20] 持久化与恢复（Layer 9）')
+  const sessDir = fs.mkdtempSync(path.join(os.tmpdir(), 'moe-sess-'))
+  const sId = 'turn-test'
+  const slog = (content: string): import('./types').TurnMessage => ({ role: 'user', content })
+  // 14.1：turn 开始写 activeTurn；turn_end 完成 turn 落盘并清 activeTurn
+  saveActiveTurn(sId, 1, [slog('q1')], sessDir)
+  const f1 = readSessionFile(sId, sessDir)
+  assert(f1.activeTurn !== null && f1.activeTurn.n === 1 && f1.activeTurn.messages.length === 1, 'turn 开始写 activeTurn')
+  const res1 = getResumeStatus(sId, sessDir)
+  assert(res1.resumeAvailable && res1.lastMessage?.content === 'q1', '崩溃遗留 → resumeAvailable + 最后消息')
+  saveTurn(sId, 1, [slog('q1'), { role: 'assistant', content: 'a1' }], [], sessDir)
+  const f2 = readSessionFile(sId, sessDir)
+  assert(f2.activeTurn === null && f2.turns.length === 1 && f2.turns[0].n === 1, 'turn_end 完成 turn 落盘 + 清 activeTurn')
+  assert(getResumeStatus(sId, sessDir).resumeAvailable === false, '完成后无恢复点')
+  // summary 随会话持久化（§14.2 压缩摘要复用）
+  saveSummary(sId, '## Goal\nfinished', sessDir)
+  const f3 = readSessionFile(sId, sessDir)
+  assert(f3.summary !== null && f3.summary.text.includes('## Goal'), '压缩摘要随会话持久化')
+  // 旧版纯数组格式归一化兼容
+  const legacyPath = path.join(sessDir, 'legacy.json')
+  fs.writeFileSync(legacyPath, JSON.stringify([{ role: 'user', content: 'old' }, { role: 'assistant', content: 'old-a' }]), 'utf-8')
+  const f4 = readSessionFile('legacy', sessDir)
+  assert(f4.turns.length === 1 && f4.turns[0].messages.length === 2, '旧版纯数组归一化为单条 turn')
+  // memory.ts 格式感知（loadMessages 读结构化文件 → activeTurn 优先；saveMessages 保持结构）
+  saveActiveTurn('mem-s1', 2, [slog('q2')], sessDir)
+  const l1 = loadMessages('mem-s1', sessDir)
+  assert(l1.length === 1 && l1[0].content === 'q2', 'loadMessages 读 activeTurn 现场')
+  saveMessages('mem-s1', [{ role: 'user', content: 'n1' }], sessDir)
+  const l2 = loadMessages('mem-s1', sessDir)
+  assert(l2.length === 1 && l2[0].content === 'n1', 'saveMessages 后仍可读回')
+  const f5 = readSessionFile('mem-s1', sessDir)
+  assert(f5.summary !== null, 'saveMessages 保留结构化格式（summary 不丢）')
+  saveMessages('legacy-2', [{ role: 'user', content: 'x' }], sessDir)
+  const l3 = loadMessages('legacy-2', sessDir)
+  assert(l3.length === 1 && l3[0].content === 'x', '纯数组文件读写保持旧格式兼容')
+  // clearActiveTurn 显式清理
+  saveActiveTurn('mem-s2', 1, [slog('q3')], sessDir)
+  clearActiveTurn('mem-s2', sessDir)
+  assert(getResumeStatus('mem-s2', sessDir).resumeAvailable === false, 'clearActiveTurn 显式清理恢复点')
+
+  try {
+    fs.rmSync(sessDir, { recursive: true })
   } catch (_e) {
     /* 忽略 */
   }

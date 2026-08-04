@@ -28,9 +28,25 @@ interface MemoryUsage {
   turn_count: number
 }
 
-function _sessionPath(sessionId: string): string {
-  fs.mkdirSync(_SESSIONS_DIR, { recursive: true })
-  return path.join(_SESSIONS_DIR, `${sessionId}.json`)
+function _sessionPath(sessionId: string, dir?: string): string {
+  const d = dir || _SESSIONS_DIR
+  fs.mkdirSync(d, { recursive: true })
+  return path.join(d, `${sessionId}.json`)
+}
+
+// 格式感知归一化：Layer 9 结构化文件（{turns, activeTurn, summary}）→ 当前上下文消息
+// 优先级：activeTurn.messages（崩溃现场）→ 最后一条已完成 turn → 旧版纯数组
+function normalizeSessionMessages(raw: unknown): ChatMessage[] {
+  if (Array.isArray(raw)) return raw
+  if (raw && typeof raw === 'object') {
+    const s = raw as { activeTurn?: { messages?: ChatMessage[] }; turns?: Array<{ messages?: ChatMessage[] }> }
+    if (Array.isArray(s.activeTurn?.messages)) return s.activeTurn.messages
+    if (Array.isArray(s.turns) && s.turns.length) {
+      const last = s.turns[s.turns.length - 1]
+      if (Array.isArray(last.messages)) return last.messages
+    }
+  }
+  return []
 }
 
 // 会话文件是否存在（用于 router 区分「活跃会话」与「空/过期 sessionId」）
@@ -44,8 +60,8 @@ function _turnCount(messages: unknown[]): number {
   return messages.filter((m) => m && (m as ChatMessage).role === 'user').length
 }
 
-function saveMessages(sessionId: string, messages: ChatMessage[]): void {
-  const p = _sessionPath(sessionId)
+function saveMessages(sessionId: string, messages: ChatMessage[], dir?: string): void {
+  const p = _sessionPath(sessionId, dir)
   let msgs = [...messages]
   let raw = JSON.stringify(msgs)
   while (Buffer.byteLength(raw, 'utf-8') > _MAX_BYTES && msgs.length > 1) {
@@ -53,11 +69,23 @@ function saveMessages(sessionId: string, messages: ChatMessage[]): void {
     raw = JSON.stringify(msgs)
   }
   // 原子写：临时文件 + fs.renameSync，避免写一半崩溃导致会话文件损坏（记忆「消失」）
+  // Layer 9 兼容：已存在结构化文件时保持结构（保留 turns/summary），否则写旧版纯数组
+  const existing = readJson<unknown>(p, null)
+  if (existing && typeof existing === 'object' && !Array.isArray(existing)) {
+    const e = existing as { id?: string; summary?: { text?: string; at?: string } | null }
+    writeJson(p, {
+      id: e.id || sessionId,
+      turns: [{ n: 1, messages: msgs, completedAt: new Date().toISOString() }],
+      activeTurn: null,
+      summary: e.summary ?? null,
+    })
+    return
+  }
   writeJson(p, msgs)
 }
 
-function loadMessages(sessionId: string): ChatMessage[] {
-  return readJson<ChatMessage[]>(_sessionPath(sessionId), [])
+function loadMessages(sessionId: string, dir?: string): ChatMessage[] {
+  return normalizeSessionMessages(readJson<unknown>(_sessionPath(sessionId, dir), null))
 }
 
 function listSessions(): SessionInfo[] {
@@ -79,7 +107,7 @@ function listSessions(): SessionInfo[] {
     if (!entry.name.endsWith('.json')) continue
     try {
       const stat = fs.statSync(entry.full)
-      const msgs = stat.size > 0 ? JSON.parse(fs.readFileSync(entry.full, 'utf-8')) : []
+      const msgs = stat.size > 0 ? normalizeSessionMessages(JSON.parse(fs.readFileSync(entry.full, 'utf-8'))) : []
       sessions.push({
         id: entry.name.replace(/\.json$/, ''),
         updated_at: _formatTime(stat.mtimeMs),
@@ -137,8 +165,8 @@ function getGlobalMemoryUsage(): MemoryUsage {
         sessionCount++
         if (stat.size > 0) {
           const raw = fs.readFileSync(full, 'utf-8')
-          const msgs = JSON.parse(raw)
-          totalTurns += _turnCount(Array.isArray(msgs) ? msgs : [])
+          const msgs = normalizeSessionMessages(JSON.parse(raw))
+          totalTurns += _turnCount(msgs)
         }
       } catch (_e) {
         /* 跳过损坏的会话文件 */

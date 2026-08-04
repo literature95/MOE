@@ -22,6 +22,7 @@ import { loadSkillsFromDir } from './skills/manager'
 import { getSkillsDir } from './paths'
 import { respondPermission, getPermissionManager } from './permissions'
 import { releasePlanState } from './tools/plan-mode'
+import { getResumeStatus } from './store/session'
 
 // ===== workspace 目录树辅助 =====
 
@@ -256,6 +257,22 @@ async function dispatch(req: DispatchRequest): Promise<DispatchResult> {
     deleteSession(sid)
     releasePlanState(sid)
     return { status: 200, data: { ok: true } }
+  }
+
+  // §14.2 崩溃恢复状态：activeTurn 存在（进程崩溃遗留）→ resumeAvailable + 最后一条消息
+  if (p === '/api/sessions/resume' && method === 'GET') {
+    const sid = q.session_id || ''
+    if (!sid) return { status: 200, data: { ok: false, error: 'missing session_id' } }
+    const status = getResumeStatus(sid)
+    return {
+      status: 200,
+      data: {
+        ok: true,
+        resume_available: status.resumeAvailable,
+        turn_n: status.turnN,
+        last_message: status.lastMessage,
+      },
+    }
   }
 
   // 导入记忆：body 为消息数组，生成新 sessionId 落盘，避免覆盖既有会话

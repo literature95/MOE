@@ -13,6 +13,7 @@ import { createAgentTool } from './tools/agent-tool'
 import type { PlanModeState } from './tools/plan-mode'
 import { estimateTokens } from './models/tokens'
 import { isContextLengthError } from './store/compaction'
+import { saveActiveTurn, saveTurn } from './store/session'
 import { createPermissionHook } from './permissions'
 import type { PermissionManager } from './permissions'
 import type {
@@ -421,9 +422,11 @@ export class TurnAgent {
   private idle: Promise<TurnMessage[]> = Promise.resolve([])
   private opts: AgentLoopConfig
   private planState: PlanModeState | null = null
+  private sessionId: string | null
 
   constructor(options: TurnAgentOptions) {
     this.steeringMode = options.steeringMode ?? 'all'
+    this.sessionId = options.sessionId || null
     // §11 plan mode：注入两工具 + 会话内 plan 状态（权限模式随 state.currentMode 动态切换）
     let tools = options.tools ?? []
     if (options.planMode) {
@@ -585,6 +588,9 @@ export class TurnAgent {
     this.controller = new AbortController()
     const signal = this.controller.signal
     this.state.isStreaming = true
+    // §14.1 turn 级 save point（TurnAgent 提供 sessionId 时始终写入）
+    const turnN = this.state.turnCount + 1
+    if (this.sessionId) saveActiveTurn(this.sessionId, turnN, this.state.messages)
     const run = runTurn(this.opts, signal, (event) => this.emit(event))
     this.idle = run.then(
       (msgs) => {
@@ -592,6 +598,7 @@ export class TurnAgent {
         this.state.turnCount++
         this.state.isStreaming = false
         this.controller = null
+        if (this.sessionId) saveTurn(this.sessionId, turnN, msgs, [])
         return msgs
       },
       (e) => {
@@ -603,6 +610,7 @@ export class TurnAgent {
         this.emit({ type: 'turn_end', message: synth, toolResults: [] as ToolResultEntry[] })
         this.state.isStreaming = false
         this.controller = null
+        if (this.sessionId) saveTurn(this.sessionId, turnN, this.state.messages, [])
         return this.state.messages
       }
     )
