@@ -15,6 +15,7 @@ import type { ProtocolMessage } from '../protocol'
 
 interface StreamContext {
   cancelled: boolean
+  controller: AbortController
 }
 
 function startPipeTransport(pipePath: string): net.Server {
@@ -75,7 +76,8 @@ async function handleMessage(
       )
     }
   } else if (msg.type === 'stream:start') {
-    const ctx: StreamContext = { cancelled: false }
+    // §8.3 IPC 链路：stream:cancel → abort（含进行中的 LLM 请求）
+    const ctx: StreamContext = { cancelled: false, controller: new AbortController() }
     streams.set(msg.id, ctx)
     // 异步推送流式事件，不阻塞 handleMessage
     ;(async () => {
@@ -83,7 +85,8 @@ async function handleMessage(
         for await (const evt of streamChat(
           msg.body.message,
           msg.body.session_id || '',
-          msg.body.config || {}
+          msg.body.config || {},
+          ctx.controller.signal
         )) {
           if (ctx.cancelled) break
           if (socket.destroyed) break
@@ -109,7 +112,10 @@ async function handleMessage(
     })()
   } else if (msg.type === 'stream:cancel') {
     const ctx = streams.get(msg.id)
-    if (ctx) ctx.cancelled = true
+    if (ctx) {
+      ctx.cancelled = true
+      ctx.controller.abort()
+    }
   }
 }
 

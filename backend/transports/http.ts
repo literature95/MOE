@@ -71,12 +71,19 @@ function startHttpTransport(port = 8720): http.Server {
             Connection: 'keep-alive',
             ...CORS_HEADERS,
           })
+          // §8.3 HTTP 链路：客户端断开 → abort 循环（含进行中的 LLM 请求）
+          const controller = new AbortController()
+          res.on('close', () => {
+            if (!res.writableEnded) controller.abort()
+          })
           try {
             for await (const evt of streamChat(
               body.message,
               body.session_id || '',
-              body.config || {}
+              body.config || {},
+              controller.signal
             )) {
+              if (controller.signal.aborted) break
               res.write(`data: ${JSON.stringify(evt)}\n\n`)
             }
           } catch (e) {

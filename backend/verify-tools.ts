@@ -2,6 +2,7 @@
 // 直接运行编译产物 dist/backend/verify-tools.js
 import path from 'path'
 import { setWorkspace, ALL_TOOLS, executeToolCall, getToolDescriptions } from './tools/registry'
+import { executeToolBatch } from './tools/pipeline'
 
 // dist/backend/verify-tools.js 的 __dirname 是 dist/backend,需向上 2 级到项目根
 const PROJECT_ROOT = path.resolve(__dirname, '..', '..')
@@ -134,6 +135,45 @@ async function main(): Promise<void> {
   })
   assert(!unknownOk, '未知工具返回 ok=false')
   assert(unknownResult.includes('Unknown tool'), `返回 Unknown tool 提示`)
+
+  // 12. §7.3 并发/截断标志
+  console.log('\n[12] 工具并发/截断标志(§7.3)')
+  const flagMap: Record<string, { concurrent?: boolean; truncate?: string }> = {
+    read_file: { concurrent: true, truncate: 'head' },
+    grep: { concurrent: true, truncate: 'head' },
+    glob: { concurrent: true, truncate: 'head' },
+    web_fetch: { concurrent: true, truncate: 'head' },
+    web_search: { concurrent: true, truncate: 'head' },
+    write_file: { truncate: 'none' },
+    edit_file: { truncate: 'none' },
+    bash: { truncate: 'tail' },
+    powershell: { truncate: 'tail' },
+  }
+  for (const [name, expected] of Object.entries(flagMap)) {
+    const t = ALL_TOOLS.find((x) => x.name === name)
+    assert(
+      t !== undefined && t.concurrent === expected.concurrent && t.truncate === expected.truncate,
+      `${name} → concurrent=${String(expected.concurrent)} truncate=${expected.truncate}`
+    )
+  }
+
+  // 13. 管道集成冒烟（Layer 2 executeToolBatch 走真实工具）
+  console.log('\n[13] pipeline 集成冒烟')
+  const batchRes = await executeToolBatch(
+    [
+      { id: 'v1', name: 'read_file', args: { path: 'package.json' } },
+      { id: 'v2', name: 'glob', args: { pattern: 'registry.ts', path: 'backend/tools' } },
+    ],
+    { messages: [] },
+    { tools: ALL_TOOLS },
+    new AbortController().signal
+  )
+  assert(batchRes.results.length === 2, '批结果按原顺序 2 条')
+  assert(batchRes.results[0].toolCallId === 'v1' && !batchRes.results[0].isError, 'read_file 并行成功')
+  assert(
+    batchRes.results[1].toolCallId === 'v2' && batchRes.results[1].result.includes('registry.ts'),
+    'glob 并行成功且结果完整'
+  )
 
   // 清理测试文件
   await executeToolCall({ name: 'write_file', args: { path: '_verify_test.txt', content: '' } })

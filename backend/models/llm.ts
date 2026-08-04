@@ -40,7 +40,8 @@ interface LLM {
   apiFormat: string
   astream: (
     messages: LLMMessage[],
-    tools?: ToolDef[]
+    tools?: ToolDef[],
+    signal?: AbortSignal
   ) => AsyncGenerator<LLMEvent>
 }
 
@@ -93,11 +94,11 @@ function getLLM(config: LLMConfig): LLM {
 
   return {
     apiFormat,
-    astream: async function* (messages, tools) {
+    astream: async function* (messages, tools, signal) {
       if (apiFormat === 'anthropic') {
-        yield* _streamAnthropic({ baseUrl, apiKey, model, temperature, maxTokens, messages, tools })
+        yield* _streamAnthropic({ baseUrl, apiKey, model, temperature, maxTokens, messages, tools, signal })
       } else {
-        yield* _streamOpenAI({ baseUrl, apiKey, model, temperature, maxTokens, messages, tools })
+        yield* _streamOpenAI({ baseUrl, apiKey, model, temperature, maxTokens, messages, tools, signal })
       }
     },
   }
@@ -113,10 +114,11 @@ interface StreamConfig {
   maxTokens?: number
   messages: LLMMessage[]
   tools?: ToolDef[]
+  signal?: AbortSignal
 }
 
 async function* _streamOpenAI(cfg: StreamConfig): AsyncGenerator<LLMEvent> {
-  const { baseUrl, apiKey, model, temperature, maxTokens, messages, tools } = cfg
+  const { baseUrl, apiKey, model, temperature, maxTokens, messages, tools, signal } = cfg
   const url = `${baseUrl.replace(/\/$/, '')}/chat/completions`
   const body: {
     model: string
@@ -146,6 +148,7 @@ async function* _streamOpenAI(cfg: StreamConfig): AsyncGenerator<LLMEvent> {
       Authorization: `Bearer ${apiKey}`,
     },
     body: JSON.stringify(body),
+    signal,
   })
 
   if (!resp.ok) {
@@ -162,6 +165,10 @@ async function* _streamOpenAI(cfg: StreamConfig): AsyncGenerator<LLMEvent> {
   const tcAccum: Record<number, { id: string; name: string; argsStr: string }> = {}
 
   while (true) {
+    if (signal?.aborted) {
+      await reader.cancel().catch(() => {})
+      break
+    }
     const { done, value } = await reader.read()
     if (done) break
     buffer += decoder.decode(value, { stream: true })
@@ -221,8 +228,15 @@ async function* _streamOpenAI(cfg: StreamConfig): AsyncGenerator<LLMEvent> {
       return { id: tc.id, name: tc.name, args }
     })
 
+  if (signal?.aborted) finishReason = 'aborted'
   const stopReason: StopReason =
-    finishReason === 'length' ? 'length' : finishReason === 'tool_calls' ? 'tool_calls' : 'stop'
+    finishReason === 'length'
+      ? 'length'
+      : finishReason === 'tool_calls'
+        ? 'tool_calls'
+        : finishReason === 'aborted'
+          ? 'aborted'
+          : 'stop'
 
   yield { type: 'complete', content: fullContent, tool_calls: toolCalls, stopReason }
 }
@@ -230,7 +244,7 @@ async function* _streamOpenAI(cfg: StreamConfig): AsyncGenerator<LLMEvent> {
 // ===== Anthropic 格式流式调用 =====
 
 async function* _streamAnthropic(cfg: StreamConfig): AsyncGenerator<LLMEvent> {
-  const { baseUrl, apiKey, model, temperature, maxTokens, messages, tools } = cfg
+  const { baseUrl, apiKey, model, temperature, maxTokens, messages, tools, signal } = cfg
   const url = `${baseUrl.replace(/\/$/, '')}/v1/messages`
 
   // Anthropic 格式：system 单独字段，messages 只含 user/assistant
@@ -302,6 +316,7 @@ async function* _streamAnthropic(cfg: StreamConfig): AsyncGenerator<LLMEvent> {
       'anthropic-version': '2023-06-01',
     },
     body: JSON.stringify(body),
+    signal,
   })
 
   if (!resp.ok) {
@@ -319,6 +334,11 @@ async function* _streamAnthropic(cfg: StreamConfig): AsyncGenerator<LLMEvent> {
   let currentIndex = 0
 
   while (true) {
+    if (signal?.aborted) {
+      await reader.cancel().catch(() => {})
+      stopReason = 'aborted'
+      break
+    }
     const { done, value } = await reader.read()
     if (done) break
     buffer += decoder.decode(value, { stream: true })

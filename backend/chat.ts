@@ -1,17 +1,19 @@
-// streamChat 核心：复刻 backend/server.py:276-349 的 event_gen 逻辑
+// streamChat 核心：turn-based 双层循环（见 TURN-BASED-LOOP.md §8）
 // 零框架：调用 llm.js 的 astream，yield ChatEvent 给 HTTP/IPC 层
 import fs from 'fs'
 import path from 'path'
 import crypto from 'crypto'
 import { getLLM } from './models/llm'
-import type { LLMMessage, ToolDef } from './models/llm'
+import type { LLMMessage, ToolDef as LLMToolDef } from './models/llm'
 import { recordUsage } from './models/usage'
 import { loadSkillsFromDir, matchTriggers, buildSystemPrompt } from './skills/manager'
 import type { Skill } from './skills/manager'
 import { saveMessages, loadMessages } from './store/memory'
 import type { ChatMessage } from './store/memory'
-import { setWorkspace, ALL_TOOLS, executeToolCall, getToolDescriptions } from './tools/registry'
+import { setWorkspace, ALL_TOOLS, getToolDescriptions } from './tools/registry'
+import { executeToolBatch } from './tools/pipeline'
 import { getSkillsDir } from './paths'
+import type { ChatEvent, ToolCallArg } from './types'
 
 interface ChatConfig {
   provider?: string
@@ -28,19 +30,44 @@ interface ChatConfig {
   [key: string]: unknown
 }
 
-type ChatEvent =
-  | { type: 'session'; session_id: string }
-  | { type: 'token'; content: string }
-  | { type: 'tool_start'; name: string; args: Record<string, unknown> }
-  | { type: 'tool_end'; name: string; result: string; ok: boolean }
-  | { type: 'choices'; choices: unknown[] }
-  | { type: 'done' }
-  | { type: 'error'; message: string }
+type StopReason = 'stop' | 'length' | 'tool_calls' | 'error' | 'aborted'
 
-interface ToolCall {
+// §8.2 固定文案
+const RESUME_META_PROMPT =
+  'Output token limit hit. Resume directly with the final response, or continue with your tool calls.'
+const TRUNCATED_TOOL_FAILURE = '响应达到输出上限，参数可能不完整，请以完整参数重发'
+const MAX_OUTPUT_TOKENS = 65536
+const DEFAULT_MAX_TURNS = 100
+
+interface WireToolCall {
   id: string
-  name: string
-  args: Record<string, unknown>
+  type: string
+  function: { name: string; arguments: string }
+}
+
+// llm.ts 的 ToolCall 是内部形状 {id,name,args}；messages 需 OpenAI 线格式
+function toWireCalls(calls: Array<{ id: string; name: string; args: Record<string, unknown> }>): WireToolCall[] {
+  return calls.map((tc) => ({
+    id: tc.id,
+    type: 'function',
+    function: { name: tc.name, arguments: JSON.stringify(tc.args) },
+  }))
+}
+
+function toBatchCalls(wire: WireToolCall[]): ToolCallArg[] {
+  return wire.map((tc) => {
+    let args: Record<string, unknown> = {}
+    try {
+      args = tc.function.arguments ? JSON.parse(tc.function.arguments) : {}
+    } catch (_e) {
+      args = {}
+    }
+    return { id: tc.id, name: tc.function.name, args }
+  })
+}
+
+function preview(text: string): string {
+  return text.length <= 800 ? text : text.slice(0, 800) + '\n...(已截断)'
 }
 
 /**
@@ -89,13 +116,21 @@ function extractChoices(text: string): unknown[] | null {
   return null
 }
 
+interface StreamOutcome {
+  fullContent: string
+  wireCalls: WireToolCall[]
+  reason: StopReason
+}
+
 /**
- * 流式聊天核心。复刻 server.py:199-351 的 chat 路由 + event_gen。
+ * 流式聊天核心：turn-based 双层循环（§8.1）+ length 三级恢复（§8.2）+ AbortSignal 链路（§8.3）。
+ * 新增可选第 4 参 signal；前 3 参保持既有语义，向后兼容。
  */
 async function* streamChat(
   message: string,
   sessionId: string,
-  config: ChatConfig
+  config: ChatConfig,
+  signal?: AbortSignal
 ): AsyncGenerator<ChatEvent> {
   const customPrompt = config.system_prompt || ''
   const activeSkillNames = config.active_skills || []
@@ -159,16 +194,99 @@ async function* streamChat(
     temperature: config.temperature ?? 0.7,
     max_tokens: config.max_tokens,
   }
-  const llm = getLLM(llmConfig)
+  let llm = getLLM(llmConfig)
+
+  const toolDefs = (workspaceTools ?? []) as unknown as LLMToolDef[]
+  const batchTools = (workspaceTools ?? []) as Array<import('./types').ToolDef>
+  const abortSignal = signal || new AbortController().signal
+  let upgradedMaxTokens = false
 
   let assistantReply = ''
+  let runError = ''
+
+  // onPartial 缓冲：回调不能 yield，先入队，在 yield 点整体冲刷
+  const partialQueue: Array<{ toolCallId: string; chunk: string }> = []
+  const toolNameById = new Map<string, string>()
+  function* flushPartials(): Generator<ChatEvent> {
+    while (partialQueue.length) {
+      const p = partialQueue.shift()!
+      yield { type: 'tool_update', name: toolNameById.get(p.toolCallId) || '', partial: p.chunk }
+    }
+  }
+
+  // 单次 LLM 流式响应（token 转发 + 完整结果/stopReason 返回）
+  async function* streamAssistant(msgs: LLMMessage[]): AsyncGenerator<ChatEvent, StreamOutcome> {
+    let fullContent = ''
+    let wireCalls: WireToolCall[] = []
+    let reason: StopReason = 'stop'
+    try {
+      for await (const event of llm.astream(msgs, toolDefs, abortSignal)) {
+        if (event.type === 'token') {
+          fullContent += event.content
+          assistantReply += event.content
+          yield { type: 'token', content: event.content }
+        } else if (event.type === 'complete') {
+          fullContent = event.content || fullContent
+          wireCalls = toWireCalls(event.tool_calls || [])
+          reason = event.stopReason
+        }
+      }
+    } catch (e) {
+      if (abortSignal.aborted) {
+        reason = 'aborted'
+      } else {
+        runError = String((e as Error).message || e)
+        reason = 'error'
+      }
+    }
+    return { fullContent, wireCalls, reason }
+  }
+
+  // 迭代一个 async generator，转发 yield 并取 return 值
+  async function collect<Y, R>(gen: AsyncGenerator<Y, R>): Promise<{ events: Y[]; value: R }> {
+    const events: Y[] = []
+    while (true) {
+      const it = await gen.next()
+      if (it.done) return { events, value: it.value }
+      events.push(it.value)
+    }
+  }
+
+  // §8.2 length 三级恢复：升级 max_tokens → resume 消息 ×3 → 整批标记失败
+  async function* recoverFromLength(msgs: LLMMessage[]): AsyncGenerator<ChatEvent, StreamOutcome> {
+    const truncatedCalls = (msgs[msgs.length - 1] as { tool_calls?: WireToolCall[] }).tool_calls || []
+    let attempt = 0
+    while (attempt < 3) {
+      if (attempt === 0 && !upgradedMaxTokens && (llmConfig.max_tokens ?? 0) < MAX_OUTPUT_TOKENS) {
+        // 一次性升级，仅本次会话首次截断
+        upgradedMaxTokens = true
+        llmConfig.max_tokens = MAX_OUTPUT_TOKENS
+        llm = getLLM(llmConfig)
+      } else {
+        msgs.push({ role: 'user', content: RESUME_META_PROMPT })
+      }
+      attempt++
+      const outcome = await collect(streamAssistant(msgs))
+      for (const ev of outcome.events) yield ev
+      const r = outcome.value
+      msgs.push({ role: 'assistant', content: r.fullContent, tool_calls: r.wireCalls.length ? r.wireCalls : undefined })
+      if (r.reason !== 'length') return r
+    }
+    // 仍截断：截断消息中的 tool_calls 一律不执行，整批标记失败
+    const failedCalls = toBatchCalls(truncatedCalls)
+    for (const tc of failedCalls) {
+      yield { type: 'tool_start', name: tc.name, args: tc.args }
+      yield { type: 'tool_end', name: tc.name, result: TRUNCATED_TOOL_FAILURE, ok: false }
+      msgs.push({ role: 'tool', content: TRUNCATED_TOOL_FAILURE, tool_call_id: tc.id })
+    }
+    return { fullContent: '', wireCalls: [], reason: 'stop' }
+  }
 
   try {
-    // 回传实际使用的 sessionId（防御纵深：前端发空时后端兜底生成的 UUID）
+    // §8.4 session 事件仍最先发（保序，防孤儿会话）
     yield { type: 'session', session_id: finalSessionId }
 
     const resolvedMessage = workspace ? await resolveContextRefs(message, workspace) : message
-    // 拼接 workspace 工具描述到 system prompt
     const finalSystemPrompt = workspace
       ? systemPrompt +
         `\n\n当前工作空间：${workspace}\n你可以使用以下文件工具操作工作空间内的文件：\n${workspaceToolDesc}\n文件路径使用相对于工作空间根的路径。`
@@ -180,77 +298,139 @@ async function* streamChat(
       { role: 'user', content: resolvedMessage },
     ]
 
-    for (let iteration = 0; iteration < 10; iteration++) {
-      let fullContent = ''
-      let toolCalls: ToolCall[] = []
+    let turnCount = 0
+    let aborted = false
 
-      for await (const event of llm.astream(messages, (workspaceTools as unknown as ToolDef[]) || undefined)) {
-        if (event.type === 'token') {
-          fullContent += event.content
-          assistantReply += event.content
-          yield { type: 'token', content: event.content }
-        } else if (event.type === 'complete') {
-          fullContent = event.content || fullContent
-          toolCalls = event.tool_calls || []
+    yield { type: 'turn_start' }
+
+    outer: while (true) {
+      // 内层：本轮连续工具调用
+      while (true) {
+        if (abortSignal.aborted) {
+          aborted = true
+          yield { type: 'turn_end' }
+          break outer
+        }
+        yield* flushPartials()
+
+        // ③ 流式 LLM 响应（含 stopReason）
+        const outcome = await collect(streamAssistant(messages))
+        for (const ev of outcome.events) yield ev
+        const { fullContent, wireCalls, reason } = outcome.value
+        yield* flushPartials()
+
+        // ④ assistant 消息始终在调用提取前 push（§8.4）
+        messages.push({
+          role: 'assistant',
+          content: fullContent,
+          tool_calls: wireCalls.length ? wireCalls : undefined,
+        })
+
+        // ④ stopReason 分支
+        if (reason === 'aborted') {
+          aborted = true
+          yield { type: 'turn_end' }
+          break outer
+        }
+        if (reason === 'error') {
+          yield { type: 'turn_end' }
+          break outer
+        }
+
+        // ⑤ length 三级恢复
+        let finalCalls = wireCalls
+        if (reason === 'length') {
+          const rec = await collect(recoverFromLength(messages))
+          for (const ev of rec.events) yield ev
+          const r = rec.value
+          if (r.reason === 'aborted') {
+            aborted = true
+            yield { type: 'turn_end' }
+            break outer
+          }
+          if (r.reason === 'error') {
+            yield { type: 'turn_end' }
+            break outer
+          }
+          finalCalls = r.wireCalls
+        }
+
+        const batchCalls = toBatchCalls(finalCalls)
+        if (!batchCalls.length) break
+
+        // 工具批执行（Layer 2 管道）
+        for (const tc of batchCalls) {
+          toolNameById.set(tc.id, tc.name)
+          yield { type: 'tool_start', name: tc.name, args: tc.args }
+        }
+        const batch = await executeToolBatch(
+          batchCalls,
+          { messages: messages as unknown as import('./types').TurnMessage[] },
+          { tools: batchTools },
+          abortSignal,
+          (id, chunk) => partialQueue.push({ toolCallId: id, chunk })
+        )
+        for (const r of batch.results) {
+          messages.push({ role: 'tool', content: r.result, tool_call_id: r.toolCallId })
+          yield {
+            type: 'tool_end',
+            name: toolNameById.get(r.toolCallId) || '',
+            result: preview(r.result),
+            ok: !r.isError,
+          }
+        }
+        yield* flushPartials()
+
+        if (abortSignal.aborted) {
+          aborted = true
+          yield { type: 'turn_end' }
+          break outer
+        }
+        // ⑥ terminate 语义：批内全部 terminate（§7.2）
+        if (batch.terminate) break
+      }
+
+      // 内层结束
+      turnCount++
+      yield { type: 'turn_end' }
+      if (turnCount >= DEFAULT_MAX_TURNS) {
+        runError = 'maxTurns exceeded'
+        break outer
+      }
+      // Phase D 注入 steering/followUp 检查；此处无 → 单轮即毕
+      break outer
+    }
+
+    // 收尾
+    if (aborted) {
+      // 用户中止：不落记忆、不报错（前端已停止）
+    } else if (runError) {
+      console.error('[chat] error:', runError)
+      yield { type: 'error', message: runError }
+    } else {
+      if (memoryMode !== 'off' && assistantReply) {
+        const allMsgs: ChatMessage[] = [
+          ...history,
+          { role: 'user', content: message },
+          { role: 'assistant', content: assistantReply },
+        ]
+        saveMessages(finalSessionId, allMsgs)
+      }
+      if (assistantReply) {
+        recordUsage(
+          llmConfig.model || 'unknown',
+          llmConfig.provider || 'unknown',
+          Math.floor(assistantReply.length / 2),
+          Math.floor(message.length / 2),
+          Math.floor(assistantReply.length / 2)
+        )
+        const choices = extractChoices(assistantReply)
+        if (choices) {
+          yield { type: 'choices', choices }
         }
       }
-
-      if (!toolCalls.length) break
-
-      // 追加 assistant message（含 tool_calls，OpenAI 格式；Anthropic 由 llm.js 内部转换）
-      messages.push({
-        role: 'assistant',
-        content: fullContent,
-        tool_calls: toolCalls.map((tc) => ({
-          id: tc.id,
-          type: 'function',
-          function: { name: tc.name, arguments: JSON.stringify(tc.args) },
-        })),
-      })
-
-      for (const tc of toolCalls) {
-        yield { type: 'tool_start', name: tc.name, args: tc.args }
-        const [result, ok] = await executeToolCall({ name: tc.name, args: tc.args })
-        const preview = result.length <= 800 ? result : result.slice(0, 800) + '\n...(已截断)'
-        yield { type: 'tool_end', name: tc.name, result: preview, ok }
-        messages.push({
-          role: 'tool',
-          content: result,
-          tool_call_id: tc.id,
-        })
-      }
+      yield { type: 'done' }
     }
-
-    // 保存记忆
-    if (memoryMode !== 'off' && assistantReply) {
-      const allMsgs: ChatMessage[] = [
-        ...history,
-        { role: 'user', content: message },
-        { role: 'assistant', content: assistantReply },
-      ]
-      saveMessages(finalSessionId, allMsgs)
-    }
-
-    // 用量统计
-    if (assistantReply) {
-      recordUsage(
-        llmConfig.model || 'unknown',
-        llmConfig.provider || 'unknown',
-        Math.floor(assistantReply.length / 2),
-        Math.floor(message.length / 2),
-        Math.floor(assistantReply.length / 2)
-      )
-    }
-
-    // choices
-    if (assistantReply) {
-      const choices = extractChoices(assistantReply)
-      if (choices) {
-        yield { type: 'choices', choices }
-      }
-    }
-
-    yield { type: 'done' }
   } catch (e) {
     console.error('[chat] error:', (e as Error).message)
     yield { type: 'error', message: String((e as Error).message || e) }
@@ -258,4 +438,5 @@ async function* streamChat(
 }
 
 export { streamChat, resolveContextRefs, extractChoices }
-export type { ChatConfig, ChatEvent }
+export type { ChatEvent }
+export type { ChatConfig }
