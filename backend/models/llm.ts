@@ -30,9 +30,11 @@ interface ToolDef {
   parameters: Record<string, unknown>
 }
 
+type StopReason = 'stop' | 'length' | 'tool_calls' | 'error' | 'aborted'
+
 type LLMEvent =
   | { type: 'token'; content: string }
-  | { type: 'complete'; content: string; tool_calls: ToolCall[] }
+  | { type: 'complete'; content: string; tool_calls: ToolCall[]; stopReason: StopReason }
 
 interface LLM {
   apiFormat: string
@@ -155,6 +157,7 @@ async function* _streamOpenAI(cfg: StreamConfig): AsyncGenerator<LLMEvent> {
   const decoder = new TextDecoder()
   let buffer = ''
   let fullContent = ''
+  let finishReason: string | null = null
   // tool_calls 按 index 累积：流式 delta 按 index 分片返回 name/args
   const tcAccum: Record<number, { id: string; name: string; argsStr: string }> = {}
 
@@ -169,7 +172,7 @@ async function* _streamOpenAI(cfg: StreamConfig): AsyncGenerator<LLMEvent> {
       if (!trimmed.startsWith('data:')) continue
       const data = trimmed.slice(5).trim()
       if (data === '[DONE]') continue
-      let json: { choices?: Array<{ delta?: { content?: string; tool_calls?: Array<{ index?: number; id?: string; function?: { name?: string; arguments?: string } }> } }> }
+      let json: { choices?: Array<{ delta?: { content?: string; tool_calls?: Array<{ index?: number; id?: string; function?: { name?: string; arguments?: string } }> }; finish_reason?: string }> }
       try {
         json = JSON.parse(data)
       } catch (_e) {
@@ -178,6 +181,11 @@ async function* _streamOpenAI(cfg: StreamConfig): AsyncGenerator<LLMEvent> {
       const choice = json.choices && json.choices[0]
       if (!choice) continue
       const delta = choice.delta || {}
+
+      // finish_reason（最后一个非空值生效）
+      if (typeof choice.finish_reason === 'string' && choice.finish_reason) {
+        finishReason = choice.finish_reason
+      }
 
       // token
       if (typeof delta.content === 'string' && delta.content) {
@@ -207,13 +215,16 @@ async function* _streamOpenAI(cfg: StreamConfig): AsyncGenerator<LLMEvent> {
       let args: Record<string, unknown> = {}
       try {
         args = tc.argsStr ? JSON.parse(tc.argsStr) : {}
-      } catch (_e) {
-        args = { _raw: tc.argsStr }
+      } catch {
+        // 解析失败：args 留空，由 Layer 2 校验层报错（见 TURN-BASED-LOOP.md §6.2）
       }
       return { id: tc.id, name: tc.name, args }
     })
 
-  yield { type: 'complete', content: fullContent, tool_calls: toolCalls }
+  const stopReason: StopReason =
+    finishReason === 'length' ? 'length' : finishReason === 'tool_calls' ? 'tool_calls' : 'stop'
+
+  yield { type: 'complete', content: fullContent, tool_calls: toolCalls, stopReason }
 }
 
 // ===== Anthropic 格式流式调用 =====
@@ -302,6 +313,7 @@ async function* _streamAnthropic(cfg: StreamConfig): AsyncGenerator<LLMEvent> {
   const decoder = new TextDecoder()
   let buffer = ''
   let fullContent = ''
+  let stopReason: StopReason = 'stop'
   // Anthropic 按 content_block index 累积 tool_use
   const tcAccum: Record<number, { id: string; name: string; argsStr: string }> = {}
   let currentIndex = 0
@@ -321,7 +333,7 @@ async function* _streamAnthropic(cfg: StreamConfig): AsyncGenerator<LLMEvent> {
         type?: string
         index?: number
         content_block?: { type?: string; id?: string; name?: string }
-        delta?: { type?: string; text?: string; partial_json?: string }
+        delta?: { type?: string; text?: string; partial_json?: string; stop_reason?: string }
       }
       try {
         json = JSON.parse(data)
@@ -330,7 +342,14 @@ async function* _streamAnthropic(cfg: StreamConfig): AsyncGenerator<LLMEvent> {
       }
       const evtType = json.type
 
-      if (evtType === 'content_block_start') {
+      if (evtType === 'message_delta') {
+        const delta = json.delta || {}
+        if (delta.stop_reason === 'max_tokens') {
+          stopReason = 'length'
+        } else if (delta.stop_reason === 'tool_use') {
+          stopReason = 'tool_calls'
+        }
+      } else if (evtType === 'content_block_start') {
         currentIndex = json.index ?? 0
         const block = json.content_block || {}
         if (block.type === 'tool_use') {
@@ -357,13 +376,13 @@ async function* _streamAnthropic(cfg: StreamConfig): AsyncGenerator<LLMEvent> {
       let args: Record<string, unknown> = {}
       try {
         args = tc.argsStr ? JSON.parse(tc.argsStr) : {}
-      } catch (_e) {
-        args = { _raw: tc.argsStr }
+      } catch {
+        // 解析失败：args 留空，由 Layer 2 校验层报错（见 TURN-BASED-LOOP.md §6.2）
       }
       return { id: tc.id, name: tc.name, args }
     })
 
-  yield { type: 'complete', content: fullContent, tool_calls: toolCalls }
+  yield { type: 'complete', content: fullContent, tool_calls: toolCalls, stopReason }
 }
 
 export { getLLM, configureDispatcher }

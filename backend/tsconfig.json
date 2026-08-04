@@ -16,6 +16,7 @@
   },
   "include": [
     "chat.ts",
+    "types.ts",
     "daemon.ts",
     "paths.ts",
     "protocol.ts",
