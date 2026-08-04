@@ -154,14 +154,22 @@ export function InputArea({
             style={{ background: 'var(--bg-secondary)', color: 'var(--text-tertiary)' }}
             title={config.workspace || '选择工作空间'}
           >
-            {(config.workspace || '').startsWith('http') ? <Globe size={14} /> : <Folder size={14} />}
+            {(config.workspace || '').startsWith('http') ? (
+              <Globe size={14} />
+            ) : (
+              <Folder size={14} />
+            )}
             <span className="truncate">
               {(() => {
                 const ws = config.workspace || config.folderWorkspace || config.webWorkspace || ''
                 if (!ws) return '选择工作空间'
                 // URL: 提取域名
                 if (ws.startsWith('http://') || ws.startsWith('https://')) {
-                  try { return new URL(ws).hostname } catch { return ws }
+                  try {
+                    return new URL(ws).hostname
+                  } catch {
+                    return ws
+                  }
                 }
                 // 文件路径: 取最后一段作为名称
                 const parts = ws.split(/[\\/]/)

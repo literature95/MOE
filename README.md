@@ -59,6 +59,28 @@
 - **Standalone / 浏览器模式**：`daemon --port 8720` 跑 HTTP，前端 `fetch` 走 loopback
 - **协议 v2**：`[4-byte BE length][CBOR payload]`，消息类型 `ready / call / response / stream:start / event / stream:end / stream:cancel`
 
+### 2.2.1 Turn-based 循环（分层实现，见 TURN-BASED-LOOP.md）
+
+后端核心为分层 turn-based 循环，依赖严格向下、各层独立可测：
+
+```text
+Layer 0  types.ts            事件/类型契约（AgentEvent / ChatEvent / ToolDef）
+Layer 1  models/llm.ts       astream 流式 + stopReason + AbortSignal（fetch/读循环双重中止）
+Layer 2  tools/pipeline.ts   prepare → execute → finalize 三阶段管道（校验/并行/截断/失败当数据）
+Layer 3  chat.ts             turn-based 双层循环 + length 三级恢复 + 循环顶部压缩
+Layer 4  agent.ts            runTurn 纯函数 + TurnAgent（steering/followUp 队列 + retry 退避 + continue）
+Layer 5  permissions.ts      权限决策链（危险命令硬规则 / 规则持久化 / 弹窗 / auto classifier）
+Layer 6  tools/plan-mode.ts  plan mode（enter/exit 两工具：只读探索 + 计划写盘回注）
+Layer 7  store/compaction.ts 上下文压缩（固定五段摘要 + 熔断 + 反应式 413 重试）
+Layer 8  tools/agent-tool.ts 子 agent（递归 runTurn + explore/verification/general-purpose 内置）
+Layer 9  store/session.ts    turn 级 save point + 崩溃恢复（resume）
+```
+
+- 循环引擎：`streamChat`（HTTP/IPC 共用）与 `runTurn`（子 agent / continue / SDK 复用）双入口
+- 事件协议：`turn_start/end`、`permission_request`（弹窗）、`tool_start/update/end`、`compact`、`agent_start/end`
+- 权限：`permission_mode = default / auto / bypass / plan`，危险命令任何模式不可绕过；`POST /api/permission` 响应弹窗
+- 持久化：turn 级 save point 独立于 memoryMode 始终写入，`GET /api/sessions/resume` 暴露崩溃现场，`resume=true` 续跑不走 LLM 重放
+
 ### 2.3 模型兼容性
 
 内置 **62 个提供商**（[backend/models/providers.ts](backend/models/providers.ts)），按 `api_format` 分两种调用协议：

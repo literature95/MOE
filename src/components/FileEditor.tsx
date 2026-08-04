@@ -81,10 +81,7 @@ export default function FileEditor({
   }
 
   return (
-    <aside
-      className="flex flex-col h-full"
-      style={{ background: 'var(--bg)' }}
-    >
+    <aside className="flex flex-col h-full" style={{ background: 'var(--bg)' }}>
       {/* 页面式标题栏:文件路径作为页面标题 */}
       <header
         className="px-4 py-3 border-b shrink-0"
@@ -92,19 +89,17 @@ export default function FileEditor({
       >
         <div className="flex items-start justify-between gap-2">
           <div className="flex flex-col gap-0.5 overflow-hidden">
-            <span
-              className="text-sm font-semibold truncate"
-              style={{ color: 'var(--text)' }}
-            >
+            <span className="text-sm font-semibold truncate" style={{ color: 'var(--text)' }}>
               {filePath.split('/').pop()}
             </span>
-            <span
-              className="text-xs font-mono truncate"
-              style={{ color: 'var(--text-tertiary)' }}
-            >
+            <span className="text-xs font-mono truncate" style={{ color: 'var(--text-tertiary)' }}>
               {filePath}
             </span>
-            {saved && <span className="text-xs" style={{ color: 'var(--success)' }}>✓ 已保存</span>}
+            {saved && (
+              <span className="text-xs" style={{ color: 'var(--success)' }}>
+                ✓ 已保存
+              </span>
+            )}
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
             {!editing ? (
@@ -150,10 +145,7 @@ export default function FileEditor({
       {editing ? (
         <div className="flex-1 flex overflow-hidden">
           {/* 左:原始内容只读 */}
-          <div
-            className="flex-1 overflow-auto border-r"
-            style={{ borderColor: 'var(--border)' }}
-          >
+          <div className="flex-1 overflow-auto border-r" style={{ borderColor: 'var(--border)' }}>
             <pre
               className="w-full px-3 py-3 text-xs font-mono leading-relaxed whitespace-pre-wrap break-words"
               style={{ background: 'var(--bg)', color: 'var(--text-secondary)' }}

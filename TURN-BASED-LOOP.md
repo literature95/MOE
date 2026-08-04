@@ -24,10 +24,10 @@
 
 ### 1.3 参考源（学习时对照）
 
-| 来源 | 关键文件 |
-|---|---|
-| pi | `pi-main/packages/agent/src/agent-loop.ts`（792 行，循环本体）<br>`pi-main/packages/agent/src/agent.ts`（Agent 封装 + 队列）<br>`pi-main/packages/agent/src/harness/utils/truncate.ts`（截断）<br>`pi-main/packages/agent/src/harness/compaction/compaction.ts`（压缩）<br>`pi-main/packages/ai/src/utils/validation.ts`（参数容错） |
-| claude-code | `claude-code-main/src/query.ts`（1729 行，主循环）<br>`claude-code-main/src/services/compact/`（压缩族）<br>`claude-code-main/src/utils/permissions/permissions.ts`（权限决策）<br>`claude-code-main/src/tools/AgentTool/runAgent.ts`（子 agent）<br>`claude-code-main/src/tools/EnterPlanModeTool/` + `ExitPlanModeTool/` |
+| 来源        | 关键文件                                                                                                                                                                                                                                                                                                                             |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| pi          | `pi-main/packages/agent/src/agent-loop.ts`（792 行，循环本体）<br>`pi-main/packages/agent/src/agent.ts`（Agent 封装 + 队列）<br>`pi-main/packages/agent/src/harness/utils/truncate.ts`（截断）<br>`pi-main/packages/agent/src/harness/compaction/compaction.ts`（压缩）<br>`pi-main/packages/ai/src/utils/validation.ts`（参数容错） |
+| claude-code | `claude-code-main/src/query.ts`（1729 行，主循环）<br>`claude-code-main/src/services/compact/`（压缩族）<br>`claude-code-main/src/utils/permissions/permissions.ts`（权限决策）<br>`claude-code-main/src/tools/AgentTool/runAgent.ts`（子 agent）<br>`claude-code-main/src/tools/EnterPlanModeTool/` + `ExitPlanModeTool/`           |
 
 ---
 
@@ -52,28 +52,28 @@ Layer 0 类型协议     事件全集(agent/turn/message/tool_execution/permissi
 
 ## 3. 失败对照表（设计的总纲）
 
-| # | 失败模式 | 应对 | 应对层 | 来自 |
-|---|---|---|---|---|
-| 1 | 模型返回坏参数（字段错/类型错） | validateToolArguments：schema 校验 + 类型强转容错 | L2 | pi |
-| 2 | 工具执行抛异常 | 全捕获 → 错误文本结果（失败当数据） | L2 | pi |
-| 3 | 输出被 token 上限截断 | stopReason==='length' → 三级恢复 → 整批失败兜底 | L3 | cc+pi |
-| 4 | 模型忘了之前的对话 | context 单一事实来源，实时写回 | L3 | pi |
-| 5 | 会话过长窗口溢出 | 循环顶部 token 估算 + 固定格式 LLM 摘要（增量更新） | L3/L7 | cc+pi |
-| 6 | 压缩本身失败 | 熔断（连续 3 次停试）；413 反应式压缩 | L7 | cc |
-| 7 | 用户中途想停止 | AbortSignal 贯穿（HTTP close / IPC stream:cancel / 前端 stop） | L3 | cc+pi |
-| 8 | 用户等待时继续输入 | steering 队列（turn 内注入） | L4 | pi |
-| 9 | 任务流水线需续跑 | followUp 队列（agent 将停时开新 turn） | L4 | pi |
-| 10 | API 调用失败（429/5xx/超时） | withRetry：指数退避 + jitter + Retry-After | L4 | cc |
-| 11 | 模型调用危险操作（rm/越界） | 权限决策链 + 前端弹窗 + 规则持久化 | L5 | cc |
-| 12 | 高危操作无方案确认 | Plan mode（只读探索 + 计划批准回注） | L6 | cc |
-| 13 | 长任务阻塞主对话 | 子 agent（递归主循环 + 工具过滤） | L8 | cc |
-| 14 | 崩溃丢会话 | turn 级 save point + resume | L9 | pi |
-| 15 | 单批多工具执行太慢 | 并行执行（concurrent:true）+ 保序回填 | L2 | pi |
-| 16 | 长工具执行用户干等 | tool_execution_update 流式 partial | L2 | cc |
-| 17 | 工具输出爆炸（10 万行） | 双限制截断（2000 行/50KB）+ spill 到临时文件 | L2 | pi |
-| 18 | 运行失败调用方收不到完整生命周期 | 合成 stopReason:'error'/'aborted' 消息走完事件流 | L4 | pi |
-| 19 | 一个退出信号丢弃批内其他工具 | terminate 批语义：批内全部 terminate 才停 | L2 | pi |
-| 20 | 循环失控无限跑 | maxTurns 上限（默认 100） | L3 | cc |
+| #   | 失败模式                         | 应对                                                           | 应对层 | 来自  |
+| --- | -------------------------------- | -------------------------------------------------------------- | ------ | ----- |
+| 1   | 模型返回坏参数（字段错/类型错）  | validateToolArguments：schema 校验 + 类型强转容错              | L2     | pi    |
+| 2   | 工具执行抛异常                   | 全捕获 → 错误文本结果（失败当数据）                            | L2     | pi    |
+| 3   | 输出被 token 上限截断            | stopReason==='length' → 三级恢复 → 整批失败兜底                | L3     | cc+pi |
+| 4   | 模型忘了之前的对话               | context 单一事实来源，实时写回                                 | L3     | pi    |
+| 5   | 会话过长窗口溢出                 | 循环顶部 token 估算 + 固定格式 LLM 摘要（增量更新）            | L3/L7  | cc+pi |
+| 6   | 压缩本身失败                     | 熔断（连续 3 次停试）；413 反应式压缩                          | L7     | cc    |
+| 7   | 用户中途想停止                   | AbortSignal 贯穿（HTTP close / IPC stream:cancel / 前端 stop） | L3     | cc+pi |
+| 8   | 用户等待时继续输入               | steering 队列（turn 内注入）                                   | L4     | pi    |
+| 9   | 任务流水线需续跑                 | followUp 队列（agent 将停时开新 turn）                         | L4     | pi    |
+| 10  | API 调用失败（429/5xx/超时）     | withRetry：指数退避 + jitter + Retry-After                     | L4     | cc    |
+| 11  | 模型调用危险操作（rm/越界）      | 权限决策链 + 前端弹窗 + 规则持久化                             | L5     | cc    |
+| 12  | 高危操作无方案确认               | Plan mode（只读探索 + 计划批准回注）                           | L6     | cc    |
+| 13  | 长任务阻塞主对话                 | 子 agent（递归主循环 + 工具过滤）                              | L8     | cc    |
+| 14  | 崩溃丢会话                       | turn 级 save point + resume                                    | L9     | pi    |
+| 15  | 单批多工具执行太慢               | 并行执行（concurrent:true）+ 保序回填                          | L2     | pi    |
+| 16  | 长工具执行用户干等               | tool_execution_update 流式 partial                             | L2     | cc    |
+| 17  | 工具输出爆炸（10 万行）          | 双限制截断（2000 行/50KB）+ spill 到临时文件                   | L2     | pi    |
+| 18  | 运行失败调用方收不到完整生命周期 | 合成 stopReason:'error'/'aborted' 消息走完事件流               | L4     | pi    |
+| 19  | 一个退出信号丢弃批内其他工具     | terminate 批语义：批内全部 terminate 才停                      | L2     | pi    |
+| 20  | 循环失控无限跑                   | maxTurns 上限（默认 100）                                      | L3     | cc    |
 
 ---
 
@@ -88,11 +88,17 @@ Layer 0 类型协议     事件全集(agent/turn/message/tool_execution/permissi
 ```ts
 type ChatEvent =
   // ...现有类型不变
-  | { type: 'turn_start' }                                              // 一次 turn 开始
-  | { type: 'turn_end' }                                                // 一次 turn 结束
-  | { type: 'tool_update'; name: string; partial: string }              // 工具流式 partial 输出
-  | { type: 'permission_request'; request_id: string; name: string; args: Record<string, unknown>; reason: string }
-  | { type: 'compact'; summary: string; replaced: number }              // 压缩发生，replaced=被替换消息数
+  | { type: 'turn_start' } // 一次 turn 开始
+  | { type: 'turn_end' } // 一次 turn 结束
+  | { type: 'tool_update'; name: string; partial: string } // 工具流式 partial 输出
+  | {
+      type: 'permission_request'
+      request_id: string
+      name: string
+      args: Record<string, unknown>
+      reason: string
+    }
+  | { type: 'compact'; summary: string; replaced: number } // 压缩发生，replaced=被替换消息数
 ```
 
 ### 4.2 权限响应通道（流外）
@@ -113,10 +119,27 @@ type AgentEvent =
   | { type: 'message_end'; message: TurnMessage }
   | { type: 'tool_execution_start'; toolCallId: string; toolName: string; args: unknown }
   | { type: 'tool_execution_update'; toolCallId: string; partial: string }
-  | { type: 'tool_execution_end'; toolCallId: string; toolName: string; result: string; isError: boolean }
-  | { type: 'permission_request'; requestId: string; toolCallId: string; toolName: string; args: unknown; reason: string }
+  | {
+      type: 'tool_execution_end'
+      toolCallId: string
+      toolName: string
+      result: string
+      isError: boolean
+    }
+  | {
+      type: 'permission_request'
+      requestId: string
+      toolCallId: string
+      toolName: string
+      args: unknown
+      reason: string
+    }
   | { type: 'compact_boundary'; summary: string; replaced: number }
-  | { type: 'turn_end'; message: TurnMessage; toolResults: Array<{ toolCallId: string; result: string; isError: boolean }> }
+  | {
+      type: 'turn_end'
+      message: TurnMessage
+      toolResults: Array<{ toolCallId: string; result: string; isError: boolean }>
+    }
   | { type: 'agent_end'; messages: TurnMessage[] }
 ```
 
@@ -144,16 +167,16 @@ interface TurnMessage {
 interface ToolDef {
   name: string
   description: string
-  parameters: Record<string, unknown>        // JSON Schema（已有）
+  parameters: Record<string, unknown> // JSON Schema（已有）
   invoke: (
     args: Record<string, unknown>,
     signal?: AbortSignal,
-    onPartial?: (chunk: string) => void,     // 流式 partial（bash/powershell 实现）
+    onPartial?: (chunk: string) => void // 流式 partial（bash/powershell 实现）
   ) => string | Promise<string>
-  concurrent?: boolean                        // 只读工具并行标记（默认 false）
-  truncate?: 'head' | 'tail' | 'none'         // 截断模式（默认 'head'）
+  concurrent?: boolean // 只读工具并行标记（默认 false）
+  truncate?: 'head' | 'tail' | 'none' // 截断模式（默认 'head'）
   checkPermissions?: (args: Record<string, unknown>) => 'allow' | 'ask' | 'deny'
-  prepareArguments?: (args: Record<string, unknown>) => Record<string, unknown>  // 路径规范化等
+  prepareArguments?: (args: Record<string, unknown>) => Record<string, unknown> // 路径规范化等
 }
 ```
 
@@ -162,16 +185,28 @@ interface ToolDef {
 ```ts
 interface AgentLoopConfig {
   systemPrompt: string
-  messages: TurnMessage[]                    // context 单一事实来源（循环读写它）
+  messages: TurnMessage[] // context 单一事实来源（循环读写它）
   tools: ToolDef[]
-  provider: string; base_url: string; api_key: string; model: string
+  provider: string
+  base_url: string
+  api_key: string
+  model: string
   temperature?: number
   max_tokens?: number
-  maxTurns?: number                          // 默认 100
-  permissionMode?: 'default' | 'auto' | 'bypass' | 'plan'   // 默认 'default'
-  beforeToolCall?: (ctx: BeforeToolCallContext, signal?: AbortSignal) => Promise<BeforeToolCallResult | undefined>
-  afterToolCall?: (ctx: AfterToolCallContext, signal?: AbortSignal) => Promise<AfterToolCallResult | undefined>
-  maybeCompact?: (ctx: { messages: TurnMessage[]; tokens: number }, signal?: AbortSignal) => Promise<CompactionResult | undefined>
+  maxTurns?: number // 默认 100
+  permissionMode?: 'default' | 'auto' | 'bypass' | 'plan' // 默认 'default'
+  beforeToolCall?: (
+    ctx: BeforeToolCallContext,
+    signal?: AbortSignal
+  ) => Promise<BeforeToolCallResult | undefined>
+  afterToolCall?: (
+    ctx: AfterToolCallContext,
+    signal?: AbortSignal
+  ) => Promise<AfterToolCallResult | undefined>
+  maybeCompact?: (
+    ctx: { messages: TurnMessage[]; tokens: number },
+    signal?: AbortSignal
+  ) => Promise<CompactionResult | undefined>
   getSteeringMessages?: () => Promise<TurnMessage[]>
   getFollowUpMessages?: () => Promise<TurnMessage[]>
 }
@@ -180,18 +215,22 @@ interface BeforeToolCallContext {
   toolCall: { id: string; name: string; args: unknown }
   messages: TurnMessage[]
 }
-type BeforeToolCallResult = { block?: boolean; reason?: string; permission?: 'allow' | 'ask' | 'deny' }
+type BeforeToolCallResult = {
+  block?: boolean
+  reason?: string
+  permission?: 'allow' | 'ask' | 'deny'
+}
 
 interface AfterToolCallResult {
-  content?: string          // 改写结果文本
-  terminate?: boolean       // 终止信号（批内全部 terminate 才停）
+  content?: string // 改写结果文本
+  terminate?: boolean // 终止信号（批内全部 terminate 才停）
   usage?: unknown
 }
 
 interface CompactionResult {
-  messages: TurnMessage[]   // 压缩后的完整消息数组（循环替换 context）
-  summary: string           // 摘要文本（用于 compact_boundary 事件）
-  replaced: number          // 被替换的消息数
+  messages: TurnMessage[] // 压缩后的完整消息数组（循环替换 context）
+  summary: string // 摘要文本（用于 compact_boundary 事件）
+  replaced: number // 被替换的消息数
 }
 ```
 
@@ -201,8 +240,8 @@ interface CompactionResult {
 function runTurn(
   config: AgentLoopConfig,
   signal: AbortSignal,
-  emit: (event: AgentEvent) => Promise<void> | void,
-): Promise<TurnMessage[]>   // 返回完整 newMessages（会话增量）
+  emit: (event: AgentEvent) => Promise<void> | void
+): Promise<TurnMessage[]> // 返回完整 newMessages（会话增量）
 ```
 
 `streamChat(message, sessionId, config, signal?)` 保持现有导出签名，内部构造 AgentLoopConfig 并消费 `runTurn`，把 AgentEvent 映射为 ChatEvent。
@@ -220,7 +259,12 @@ function runTurn(
 ```ts
 type LLMEvent =
   | { type: 'token'; content: string }
-  | { type: 'complete'; content: string; tool_calls: ToolCall[]; stopReason: 'stop' | 'length' | 'tool_calls' | 'error' | 'aborted' }
+  | {
+      type: 'complete'
+      content: string
+      tool_calls: ToolCall[]
+      stopReason: 'stop' | 'length' | 'tool_calls' | 'error' | 'aborted'
+    }
 ```
 
 - OpenAI 流：读 `choices[0].finish_reason`（`stop`→`stop`、`length`→`length`、`tool_calls`→`tool_calls`）
@@ -281,17 +325,17 @@ finalizeExecutedToolCall(executed, config, toolDef)
 
 ### 7.3 9 个工具改造清单
 
-| 工具 | concurrent | truncate | 说明 |
-|---|---|---|---|
-| read_file | ✅ | head | 1MB 上限已有，加截断 |
-| grep | ✅ | head | |
-| glob | ✅ | head | |
-| web_fetch | ✅ | head | |
-| web_search | ✅ | head | |
-| write_file | — | none | |
-| edit_file | — | none | |
-| bash | — | tail | 实现 onPartial 流式行输出 |
-| powershell | — | tail | 实现 onPartial 流式行输出 |
+| 工具       | concurrent | truncate | 说明                      |
+| ---------- | ---------- | -------- | ------------------------- |
+| read_file  | ✅         | head     | 1MB 上限已有，加截断      |
+| grep       | ✅         | head     |                           |
+| glob       | ✅         | head     |                           |
+| web_fetch  | ✅         | head     |                           |
+| web_search | ✅         | head     |                           |
+| write_file | —          | none     |                           |
+| edit_file  | —          | none     |                           |
+| bash       | —          | tail     | 实现 onPartial 流式行输出 |
+| powershell | —          | tail     | 实现 onPartial 流式行输出 |
 
 ---
 
@@ -437,7 +481,13 @@ decidePermission(toolDef, args, mode) → 'allow' | 'ask' | 'deny'
 {
   "version": 1,
   "rules": [
-    { "tool": "bash", "pattern": "git status*", "decision": "allow", "count": 12, "lastUsed": "2026-08-04T..." },
+    {
+      "tool": "bash",
+      "pattern": "git status*",
+      "decision": "allow",
+      "count": 12,
+      "lastUsed": "2026-08-04T..."
+    },
     { "tool": "bash", "pattern": "rm *", "decision": "ask", "count": 0, "lastUsed": null }
   ]
 }
@@ -542,11 +592,11 @@ AgentTool(description, prompt, subagent_type, run_in_background?)
 
 ### 13.2 内置子 agent（v1 三个）
 
-| 名称 | 工具集 | 用途 |
-|---|---|---|
-| explore | read_file / grep / glob | 代码库探索（只读） |
-| verification | 全部 + bash | 变更后验证 |
-| general-purpose | 全部 | 通用子任务 |
+| 名称            | 工具集                  | 用途               |
+| --------------- | ----------------------- | ------------------ |
+| explore         | read_file / grep / glob | 代码库探索（只读） |
+| verification    | 全部 + bash             | 变更后验证         |
+| general-purpose | 全部                    | 通用子任务         |
 
 ### 13.3 run_in_background
 
@@ -590,30 +640,30 @@ Layer 3 的 `runTurn` 必须是无状态的纯函数（不依赖外层 session �
 
 ## 15. 前端配合点（最小集）
 
-| 事件 | 前端处理 | 优先级 |
-|---|---|---|
-| `permission_request` | 弹窗（工具名/参数/原因 + 允许/拒绝/记住）→ POST /api/permission | 必须（F 阶段） |
-| `tool_update` | 消息气泡内工具卡片追加 partial 行（节流：Raf 批量） | 必须（B 阶段起透传即可） |
-| `turn_start`/`turn_end` | 工具调用分组折叠展示（可选增强） | 可选 |
-| `compact` | 显示"上下文已压缩"提示行 | 可选 |
-| 停止按钮 | 已有（abortRef）→ 传 signal | 已有，无需改 |
+| 事件                    | 前端处理                                                        | 优先级                   |
+| ----------------------- | --------------------------------------------------------------- | ------------------------ |
+| `permission_request`    | 弹窗（工具名/参数/原因 + 允许/拒绝/记住）→ POST /api/permission | 必须（F 阶段）           |
+| `tool_update`           | 消息气泡内工具卡片追加 partial 行（节流：Raf 批量）             | 必须（B 阶段起透传即可） |
+| `turn_start`/`turn_end` | 工具调用分组折叠展示（可选增强）                                | 可选                     |
+| `compact`               | 显示"上下文已压缩"提示行                                        | 可选                     |
+| 停止按钮                | 已有（abortRef）→ 传 signal                                     | 已有，无需改             |
 
 ---
 
 ## 16. 构建顺序（无"v2 再说"，全量但按依赖排序）
 
-| 阶段 | 内容 | 验证方式 |
-|---|---|---|
-| A | Layer 0-1：`backend/types.ts` 新建 + `llm.ts` 补 stopReason + estimateTokens | curl 冒烟看 complete 带 stopReason；tsc |
-| B | Layer 2：`truncate.ts` + `pipeline.ts`（校验/并行/截断/partial） | `test.ts` 单测：截断边界、并行保序、异常转结果、参数容错 |
-| C | Layer 3：`chat.ts` 重写 TurnRunner（双层 + length 三级恢复 + abort） | verify-tools 扩展 + 手工双通道发消息 + 前端停止按钮 |
-| D | Layer 4：`agent.ts`（队列/continue/retry/失败合成） | 单测：队列 drain 语义、retry 退避、continue 边界 |
-| E | Layer 7：`store/compaction.ts` + 循环顶部挂载 | 长会话压测（50 轮）：触发、摘要质量、熔断 |
-| F | Layer 5：`permissions.ts` + 前端弹窗 + /api/permission | 手工：rm → 弹窗 → deny；auto 模式无弹窗 |
-| G | Layer 6：Plan mode 两工具 | 手工：Enter → 只读 → Exit → 计划写盘回注 |
-| H | Layer 8：`agent-tool.ts`（前台递归 + 三内置） | 手工：explore 子任务；嵌套事件完整性 |
-| I | Layer 9：turn 级持久化 + resume | 杀 daemon 重启 → 会话完整 + 恢复提示 |
-| J | 全量回归 + README 同步 + `TURN-BASED-LOOP.md` 复核 | 三基线（tsc ×3 / eslint / prettier）全绿 |
+| 阶段 | 内容                                                                         | 验证方式                                                 |
+| ---- | ---------------------------------------------------------------------------- | -------------------------------------------------------- |
+| A    | Layer 0-1：`backend/types.ts` 新建 + `llm.ts` 补 stopReason + estimateTokens | curl 冒烟看 complete 带 stopReason；tsc                  |
+| B    | Layer 2：`truncate.ts` + `pipeline.ts`（校验/并行/截断/partial）             | `test.ts` 单测：截断边界、并行保序、异常转结果、参数容错 |
+| C    | Layer 3：`chat.ts` 重写 TurnRunner（双层 + length 三级恢复 + abort）         | verify-tools 扩展 + 手工双通道发消息 + 前端停止按钮      |
+| D    | Layer 4：`agent.ts`（队列/continue/retry/失败合成）                          | 单测：队列 drain 语义、retry 退避、continue 边界         |
+| E    | Layer 7：`store/compaction.ts` + 循环顶部挂载                                | 长会话压测（50 轮）：触发、摘要质量、熔断                |
+| F    | Layer 5：`permissions.ts` + 前端弹窗 + /api/permission                       | 手工：rm → 弹窗 → deny；auto 模式无弹窗                  |
+| G    | Layer 6：Plan mode 两工具                                                    | 手工：Enter → 只读 → Exit → 计划写盘回注                 |
+| H    | Layer 8：`agent-tool.ts`（前台递归 + 三内置）                                | 手工：explore 子任务；嵌套事件完整性                     |
+| I    | Layer 9：turn 级持久化 + resume                                              | 杀 daemon 重启 → 会话完整 + 恢复提示                     |
+| J    | 全量回归 + README 同步 + `TURN-BASED-LOOP.md` 复核                           | 三基线（tsc ×3 / eslint / prettier）全绿                 |
 
 依赖严格向下，每阶段独立提交（Conventional Commits），每阶段验证通过才进下一阶段。
 
@@ -623,56 +673,58 @@ Layer 3 的 `runTurn` 必须是无状态的纯函数（不依赖外层 session �
 
 ## 17. 明确不做清单（个人工具边界）
 
-| 机制 | 理由 |
-|---|---|
-| Team/Swarm 多 agent 编排 | 多人协作场景，个人无用 |
-| Voice / Vim / IDE bridge / SDK 导出 | 形态不匹配（Electron 桌面，非终端 CLI） |
-| GrowthBook feature flags / telemetry / MDM | 企业配置分发与上报，纯负担 |
-| Persistent mode 5min 退避 / 6h 重置 | 服务订阅制配额；个人 API 无限流 |
-| upstream proxy 链 / NO_PROXY | 现有单代理透传已够（README §8.1） |
-| 插件市场 / `.claude-plugin` | 技能体系已覆盖扩展需求 |
-| cc 的 8 种 transition 全状态化 | 已合并为"数据为主 + 3 个程序兜底"（见 §3） |
-| length 截断"完整块照常执行"的逐块追踪 | 需重构 llm.ts 流式解析层（逐 content_block 消费）；收益低于复杂度成本（见 §8.2） |
+| 机制                                       | 理由                                                                             |
+| ------------------------------------------ | -------------------------------------------------------------------------------- |
+| Team/Swarm 多 agent 编排                   | 多人协作场景，个人无用                                                           |
+| Voice / Vim / IDE bridge / SDK 导出        | 形态不匹配（Electron 桌面，非终端 CLI）                                          |
+| GrowthBook feature flags / telemetry / MDM | 企业配置分发与上报，纯负担                                                       |
+| Persistent mode 5min 退避 / 6h 重置        | 服务订阅制配额；个人 API 无限流                                                  |
+| upstream proxy 链 / NO_PROXY               | 现有单代理透传已够（README §8.1）                                                |
+| 插件市场 / `.claude-plugin`                | 技能体系已覆盖扩展需求                                                           |
+| cc 的 8 种 transition 全状态化             | 已合并为"数据为主 + 3 个程序兜底"（见 §3）                                       |
+| length 截断"完整块照常执行"的逐块追踪      | 需重构 llm.ts 流式解析层（逐 content_block 消费）；收益低于复杂度成本（见 §8.2） |
 
 ---
 
 ## 18. 风险与权衡
 
-| 风险 | 缓解 |
-|---|---|
-| classifier 增加延迟（模糊地带 1-3s） | 只用于 auto 模式模糊命令；规则库收敛后趋近零调用；失败回退 ask |
-| 并行执行 + partial 事件量增大 | 前端 Raf 节流；partial 行级粒度 |
-| 新事件类型破坏旧前端 | 纯增量 + 前端 switch 默认忽略；协议 v2 帧不变 |
-| length 恢复的 resume 消息让模型困惑 | 固定文案（RESUME_META_PROMPT）+ 压测验证；最终兜底整批失败保安全 |
-| 压缩摘要丢细节 | 保留尾部 20K tokens + 增量更新 + 附件恢复（@file/技能/plan） |
-| turn 级持久化增加磁盘写 | 原子写每 turn 一次（频率 ≈ 每轮 LLM 调用），可接受 |
-| chat.ts 重写回归 | A→C 阶段每步独立验证；verify-tools 扩展覆盖新路径；三基线门槛 |
+| 风险                                 | 缓解                                                             |
+| ------------------------------------ | ---------------------------------------------------------------- |
+| classifier 增加延迟（模糊地带 1-3s） | 只用于 auto 模式模糊命令；规则库收敛后趋近零调用；失败回退 ask   |
+| 并行执行 + partial 事件量增大        | 前端 Raf 节流；partial 行级粒度                                  |
+| 新事件类型破坏旧前端                 | 纯增量 + 前端 switch 默认忽略；协议 v2 帧不变                    |
+| length 恢复的 resume 消息让模型困惑  | 固定文案（RESUME_META_PROMPT）+ 压测验证；最终兜底整批失败保安全 |
+| 压缩摘要丢细节                       | 保留尾部 20K tokens + 增量更新 + 附件恢复（@file/技能/plan）     |
+| turn 级持久化增加磁盘写              | 原子写每 turn 一次（频率 ≈ 每轮 LLM 调用），可接受               |
+| chat.ts 重写回归                     | A→C 阶段每步独立验证；verify-tools 扩展覆盖新路径；三基线门槛    |
 
 ---
 
 ## 19. 与现状代码的兼容性声明
 
-| 现状 | 兼容方式 |
-|---|---|
-| `streamChat(message, sessionId, config)` 导出签名 | 保留，新增可选第 4 参 `signal` |
-| ChatEvent 既有 7 类型 | 不变，仅新增 5 类型 |
-| `/api/chat` SSE 协议 | 不变（事件负载仍是 JSON 行） |
-| IPC 协议 v2 帧 | 不变；`stream:cancel` 从"已定义未接线"变为"接线" |
-| `tools/registry.ts` 的 ToolDef | 扩展字段全部可选，现有工具不改也能跑 |
-| `store/memory.ts` 会话格式 | 扩展为 turns 结构，旧数据读取兼容 |
-| verify-tools.ts | 断言 9 工具注册不变，新增管道断言 |
+| 现状                                              | 兼容方式                                         |
+| ------------------------------------------------- | ------------------------------------------------ |
+| `streamChat(message, sessionId, config)` 导出签名 | 保留，新增可选第 4 参 `signal`                   |
+| ChatEvent 既有 7 类型                             | 不变，仅新增 5 类型                              |
+| `/api/chat` SSE 协议                              | 不变（事件负载仍是 JSON 行）                     |
+| IPC 协议 v2 帧                                    | 不变；`stream:cancel` 从"已定义未接线"变为"接线" |
+| `tools/registry.ts` 的 ToolDef                    | 扩展字段全部可选，现有工具不改也能跑             |
+| `store/memory.ts` 会话格式                        | 扩展为 turns 结构，旧数据读取兼容                |
+| verify-tools.ts                                   | 断言 9 工具注册不变，新增管道断言                |
 
 ---
 
 ## 20. 修订记录
 
-| 阶段 | 日期 | 变更内容 |
-|---|---|---|
-| 设计 | 2026-08-04 | 初稿（1-19 章）；审检修订 7 处：§2 标题十层；§8.2 截断 tool_calls 一律不执行；§10.1 规则引擎三模式共有；§12.3 contextWindow 默认值；§14.1 save point 独立于 memoryMode；§16 G 行恢复与 B↔F 衔接；§17 补逐块追踪不做项 |
-| A | 2026-08-04 | §4/§5 类型落盘 `backend/types.ts`（TurnMessage/ChatEvent 扩展/AgentEvent/ToolDef/AgentLoopConfig/runTurn）；`llm.ts` complete 事件补 stopReason（OpenAI finish_reason / Anthropic stop_reason 映射，§6.2）；删除 `_raw` 塞 args 做法，解析失败留空交校验层报错；新增 `models/tokens.ts` estimateTokens（§6.3）；tsconfig include 补 types.ts；验证：tsc 通过、prettier 通过、mock SSE 冒烟 stop/length/tool_calls 三映射全部正确、真实 DeepSeek 冒烟被 503（服务端繁忙，非代码问题） |
-| B | 2026-08-04 | §7 落盘：新建 `truncate.ts`（truncateHead/truncateTail 双限制、UTF-8 安全、绝不半行、spill 附注，spill 目录可用 MOE_SPILL_DIR 覆盖便于测试）与 `tools/pipeline.ts`（prepare→execute→finalize 三阶段：未知工具/缺参/权限决策 immediate 结果、JSON Schema 轻校验 + 容错强转、concurrent 并行 Promise.allSettled + 原序回填、批内全 terminate 才 terminate、串行 abort 停止后续）；`workspace.ts` ToolDef 扩展可选字段（concurrent/truncate/checkPermissions/prepareArguments + invoke 第三参 onPartial）；registry 按 §7.3 打 9 工具标志；bash/powershell 实现 onPartial 行级流式；tsconfig 补 truncate.ts/pipeline.ts；test.ts 新增 [11][12] 共 20 断言（截断边界/UTF-8/spill、并行保序、异常转结果、参数容错、terminate 语义、abort 语义、onPartial）；验证：tsc 通过、test.js 68 断言全绿、prettier 通过 |
-| C | 2026-08-04 | §8 落盘：`chat.ts` 重写 turn-based 双层循环（§8.1：turn_start/end 事件、assistant 先于调用提取 push、批执行、terminate、maxTurns 100）；length 三级恢复（§8.2：首截断升级 max_tokens→65536 仅一次、RESUME_META_PROMPT×3、仍截断整批标记失败不执行）；AbortSignal 链路（§8.3）：llm.ts astream 第三参 signal（fetch + 读循环双重中止，OpenAI/Anthropic 同），HTTP `res.on('close')`+writableEnded 判定断连，IPC `stream:cancel`→AbortController.abort()；`llm.ts` 补充 aborted 态（finish_reason=aborted → stopReason:'aborted'）；verify-tools 扩展 [12] 标志断言 + [13] pipeline 集成冒烟；验证：tsc 通过、test.js 68 全绿、verify-tools 41/42（web_search 失败为环境无外网，既有用例非回归）、HTTP 双通道冒烟 session→turn_start→token→turn_end→done、真实 API 并行 glob×2 调用成功、网络错误→turn_end+error 路径正确、mock 中止冒烟 session→turn_start→token→turn_end 无 done/error；前端停止按钮为 UI 手工项（传输层已接线） |
-| F | 2026-08-04 | §10 落盘：新建 `permissions.ts`：`PermissionManager`（§10.1 决策链：① 硬规则危险命令/路径越界/checkPermissions deny 任何模式不可绕过（bypass 也弹窗）→ ② 规则引擎（内存缓存 + permissions.json 规则文件，最近使用优先）+ 工作区读写/白名单命令安全放行 → ③ 模式分支 bypass allow / plan 只读 allow 写 ask / auto classifier / default 弹窗）；§10.2 规则持久化 `~/.moe-agent/permissions.json`（rememberRule 危险命令即使批准也保留 ask 记录）；§10.3 classifier（同 provider temp 0 max_tokens 10 超时 5s、allow/ask 二选一、失败回退 ask、按工具名+命令首词缓存内存+规则文件）；§10.4 `createPermissionHook` 接 pipeline beforeToolCall（60s 超时 → default deny，auto 走 classifier 不弹窗）；`respondPermission` 模块单例；管道拆两段式 `prepareToolBatch`/`executePreparedToolBatch`（先 prepare 含权限决策 → 冲刷 permission_request 事件 → 发 tool_start → 执行），chat.ts（permissionQueue 冲刷、ChatEvent permission_request、config.permissions/permission_mode）与 agent.ts（AgentEvent permission_request、TurnAgentOptions.permissionMode/permissions）双路接线；router 增 POST /api/permission + GET /api/permissions（IPC 走 call 同路由）；前端：api.ts ChatStreamEvent 补 permission_request/tool_update/turn_start/turn_end/compact、respondPermission()（双通道统一 request()）、ChatPage 权限弹窗（工具名/参数/原因 + 允许/拒绝 + 记住勾选，流式循环被后端 await 阻塞期间可交互）；验证：tsc 通过、test.js 新增 [17] 31 断言全绿 138 通过、vite build 通过、prettier 通过 |
-| G | 2026-08-04 | §11 落盘：新建 `tools/plan-mode.ts`（两工具）：`enter_plan_mode`（无参，`checkPermissions: () => 'allow'` 工具自声明放行 → permissions.ts decide ① 新增 allow 分支；invoke 内切换 `state.current = 'plan'` 并回只读探索指令，重复调用幂等）；`exit_plan_mode`（必填 plan 参数，`checkPermissions: () => 'ask'` 硬规则 → 任何模式含 bypass 必须用户弹窗批准；批准标记 `state.exitApproved` 仅由调用方 hook 包装器在权限链 allow 时置位，未启用权限系统时 invoke 安全降级不写盘不退出；批准后计划全文写盘 `~/.moe-agent/plans/<session_id>-<n>.md`（会话内序号），恢复 prePlanMode，计划全文回注 tool_result）；权限模式动态化：`createPermissionHook` 增 `modeRef?: { current }`（每次决策读 modeRef.current，Layer 6 用），PlanModeState.current 即 modeRef；会话状态：chatStream 用模块级注册表 `getSessionPlanState(sessionId)`（跨请求持久，router 删除会话时 `releasePlanState` 释放），TurnAgent 用实例字段（TurnAgentOptions.planMode/sessionId/savePlan 注入，`planMode` getter 供 UI）；验证：tsc 通过、test.js 新增 [18] 21 断言全绿 159 通过（决策链四模式断言、hook+invoke 全流程：enter 无弹窗→切 plan→写命令 ask→exit 弹窗批准→写盘回注→恢复模式→拒绝路径保持 plan 模式→安全降级→会话注册表共享/释放）、prettier 通过 |
-| H | 2026-08-04 | §13 落盘：新建 `tools/agent-tool.ts`：`SUBAGENT_TYPES` 三内置（explore=read_file/grep/glob 只读集；verification/general-purpose=全量工具，各自 systemPrompt）；`createAgentTool` 工厂（闭包注入父 LLM 配置 + 父工具集，工具过滤只暴露声明集、不含 agent 自身避免无限递归）；invoke 内构造独立子 context（systemPrompt + prompt，不继承父消息）→ 前台递归调用 `runTurn`（§13.4 纯函数约束成立，maxTurns 200）→ sidechain 记录（transcript 收集全部 AgentEvent，结果以 `[agent_start]`…`[agent_end]` 包裹 + Key conclusions 截断 4000 字符 + 执行记录行 toolName: ok/FAIL）；子 agent token 经 onPartial 实时流转发父循环（tool_update 流式展示）；run_in_background 接口预留 v1 前台递归；子循环 fail-closed 权限钩子：危险命令/路径越界直接 deny（无弹窗避免嵌套死锁，explore 只读集天然安全）；permissions.ts 导出 commandOf；接线：chat.ts 注入 agentTool（toolDefs/batchTools 追加，子工具集不含自身），TurnAgentOptions.agentTool/workspace 注入；验证：tsc 通过、test.js 新增 [19] 9 断言全绿 168 通过（内置定义、explore 过滤 bash、sidechain 包裹、结论回传、token 实时流、fail-closed 危险命令 deny、未知类型报错、TurnAgent 双注入一轮正常）、prettier 通过 |
-| I | 2026-08-04 | §14 落盘：新建 `store/session.ts`（Layer 9 turn 级 save point）：结构化文件 `{id, turns[], activeTurn|null, summary|null}`；`saveActiveTurn`（每次 turn 开始，独立于 memoryMode 始终写入）/`saveTurn`（turn_end 完成落盘 + 清 activeTurn）/`saveSummary`（Layer 7 压缩摘要随会话持久化，恢复时直接复用）/`getResumeStatus`（activeTurn 崩溃遗留 → resumeAvailable + lastMessage）/`clearActiveTurn`/`readSessionFile`（旧版纯数组格式归一化为单条 turn 兼容）；`memory.ts` 格式感知：`loadMessages` 归一化（activeTurn 现场 → 最后已完成 turn → 旧数组）、`saveMessages` 结构化文件保持结构（保留 turns/summary）、listSessions/getGlobalMemoryUsage 归一化计数；接线：chat.ts 全 turn_end 站点（7 处）finishTurn + turn 开始 persistActive + 工具批后刷新 + compact 时 saveSummary，ChatConfig.resume（§14.2：activeTurn.messages 为基座继续，不走 LLM 重放）；TurnAgent 提供 sessionId 时 prompt 开始写 activeTurn、完成/失败后 saveTurn；router 增 GET /api/sessions/resume；验证：tsc 通过、test.js 新增 [20] 10 断言全绿 178 通过（activeTurn 写/清、resume 状态、summary 持久化、旧版数组归一化、loadMessages 现场优先、saveMessages 结构保持、纯数组兼容、显式清理）、prettier 通过 |
+| 阶段 | 日期       | 变更内容                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| ---- | ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 设计 | 2026-08-04 | 初稿（1-19 章）；审检修订 7 处：§2 标题十层；§8.2 截断 tool_calls 一律不执行；§10.1 规则引擎三模式共有；§12.3 contextWindow 默认值；§14.1 save point 独立于 memoryMode；§16 G 行恢复与 B↔F 衔接；§17 补逐块追踪不做项                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| A    | 2026-08-04 | §4/§5 类型落盘 `backend/types.ts`（TurnMessage/ChatEvent 扩展/AgentEvent/ToolDef/AgentLoopConfig/runTurn）；`llm.ts` complete 事件补 stopReason（OpenAI finish_reason / Anthropic stop_reason 映射，§6.2）；删除 `_raw` 塞 args 做法，解析失败留空交校验层报错；新增 `models/tokens.ts` estimateTokens（§6.3）；tsconfig include 补 types.ts；验证：tsc 通过、prettier 通过、mock SSE 冒烟 stop/length/tool_calls 三映射全部正确、真实 DeepSeek 冒烟被 503（服务端繁忙，非代码问题）                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| B    | 2026-08-04 | §7 落盘：新建 `truncate.ts`（truncateHead/truncateTail 双限制、UTF-8 安全、绝不半行、spill 附注，spill 目录可用 MOE_SPILL_DIR 覆盖便于测试）与 `tools/pipeline.ts`（prepare→execute→finalize 三阶段：未知工具/缺参/权限决策 immediate 结果、JSON Schema 轻校验 + 容错强转、concurrent 并行 Promise.allSettled + 原序回填、批内全 terminate 才 terminate、串行 abort 停止后续）；`workspace.ts` ToolDef 扩展可选字段（concurrent/truncate/checkPermissions/prepareArguments + invoke 第三参 onPartial）；registry 按 §7.3 打 9 工具标志；bash/powershell 实现 onPartial 行级流式；tsconfig 补 truncate.ts/pipeline.ts；test.ts 新增 [11][12] 共 20 断言（截断边界/UTF-8/spill、并行保序、异常转结果、参数容错、terminate 语义、abort 语义、onPartial）；验证：tsc 通过、test.js 68 断言全绿、prettier 通过                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| C    | 2026-08-04 | §8 落盘：`chat.ts` 重写 turn-based 双层循环（§8.1：turn_start/end 事件、assistant 先于调用提取 push、批执行、terminate、maxTurns 100）；length 三级恢复（§8.2：首截断升级 max_tokens→65536 仅一次、RESUME_META_PROMPT×3、仍截断整批标记失败不执行）；AbortSignal 链路（§8.3）：llm.ts astream 第三参 signal（fetch + 读循环双重中止，OpenAI/Anthropic 同），HTTP `res.on('close')`+writableEnded 判定断连，IPC `stream:cancel`→AbortController.abort()；`llm.ts` 补充 aborted 态（finish_reason=aborted → stopReason:'aborted'）；verify-tools 扩展 [12] 标志断言 + [13] pipeline 集成冒烟；验证：tsc 通过、test.js 68 全绿、verify-tools 41/42（web_search 失败为环境无外网，既有用例非回归）、HTTP 双通道冒烟 session→turn_start→token→turn_end→done、真实 API 并行 glob×2 调用成功、网络错误→turn_end+error 路径正确、mock 中止冒烟 session→turn_start→token→turn_end 无 done/error；前端停止按钮为 UI 手工项（传输层已接线）                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| F    | 2026-08-04 | §10 落盘：新建 `permissions.ts`：`PermissionManager`（§10.1 决策链：① 硬规则危险命令/路径越界/checkPermissions deny 任何模式不可绕过（bypass 也弹窗）→ ② 规则引擎（内存缓存 + permissions.json 规则文件，最近使用优先）+ 工作区读写/白名单命令安全放行 → ③ 模式分支 bypass allow / plan 只读 allow 写 ask / auto classifier / default 弹窗）；§10.2 规则持久化 `~/.moe-agent/permissions.json`（rememberRule 危险命令即使批准也保留 ask 记录）；§10.3 classifier（同 provider temp 0 max_tokens 10 超时 5s、allow/ask 二选一、失败回退 ask、按工具名+命令首词缓存内存+规则文件）；§10.4 `createPermissionHook` 接 pipeline beforeToolCall（60s 超时 → default deny，auto 走 classifier 不弹窗）；`respondPermission` 模块单例；管道拆两段式 `prepareToolBatch`/`executePreparedToolBatch`（先 prepare 含权限决策 → 冲刷 permission_request 事件 → 发 tool_start → 执行），chat.ts（permissionQueue 冲刷、ChatEvent permission_request、config.permissions/permission_mode）与 agent.ts（AgentEvent permission_request、TurnAgentOptions.permissionMode/permissions）双路接线；router 增 POST /api/permission + GET /api/permissions（IPC 走 call 同路由）；前端：api.ts ChatStreamEvent 补 permission_request/tool_update/turn_start/turn_end/compact、respondPermission()（双通道统一 request()）、ChatPage 权限弹窗（工具名/参数/原因 + 允许/拒绝 + 记住勾选，流式循环被后端 await 阻塞期间可交互）；验证：tsc 通过、test.js 新增 [17] 31 断言全绿 138 通过、vite build 通过、prettier 通过 |
+| G    | 2026-08-04 | §11 落盘：新建 `tools/plan-mode.ts`（两工具）：`enter_plan_mode`（无参，`checkPermissions: () => 'allow'` 工具自声明放行 → permissions.ts decide ① 新增 allow 分支；invoke 内切换 `state.current = 'plan'` 并回只读探索指令，重复调用幂等）；`exit_plan_mode`（必填 plan 参数，`checkPermissions: () => 'ask'` 硬规则 → 任何模式含 bypass 必须用户弹窗批准；批准标记 `state.exitApproved` 仅由调用方 hook 包装器在权限链 allow 时置位，未启用权限系统时 invoke 安全降级不写盘不退出；批准后计划全文写盘 `~/.moe-agent/plans/<session_id>-<n>.md`（会话内序号），恢复 prePlanMode，计划全文回注 tool_result）；权限模式动态化：`createPermissionHook` 增 `modeRef?: { current }`（每次决策读 modeRef.current，Layer 6 用），PlanModeState.current 即 modeRef；会话状态：chatStream 用模块级注册表 `getSessionPlanState(sessionId)`（跨请求持久，router 删除会话时 `releasePlanState` 释放），TurnAgent 用实例字段（TurnAgentOptions.planMode/sessionId/savePlan 注入，`planMode` getter 供 UI）；验证：tsc 通过、test.js 新增 [18] 21 断言全绿 159 通过（决策链四模式断言、hook+invoke 全流程：enter 无弹窗→切 plan→写命令 ask→exit 弹窗批准→写盘回注→恢复模式→拒绝路径保持 plan 模式→安全降级→会话注册表共享/释放）、prettier 通过                                                                                                                                                                                                                                                            |
+| H    | 2026-08-04 | §13 落盘：新建 `tools/agent-tool.ts`：`SUBAGENT_TYPES` 三内置（explore=read_file/grep/glob 只读集；verification/general-purpose=全量工具，各自 systemPrompt）；`createAgentTool` 工厂（闭包注入父 LLM 配置 + 父工具集，工具过滤只暴露声明集、不含 agent 自身避免无限递归）；invoke 内构造独立子 context（systemPrompt + prompt，不继承父消息）→ 前台递归调用 `runTurn`（§13.4 纯函数约束成立，maxTurns 200）→ sidechain 记录（transcript 收集全部 AgentEvent，结果以 `[agent_start]`…`[agent_end]` 包裹 + Key conclusions 截断 4000 字符 + 执行记录行 toolName: ok/FAIL）；子 agent token 经 onPartial 实时流转发父循环（tool_update 流式展示）；run_in_background 接口预留 v1 前台递归；子循环 fail-closed 权限钩子：危险命令/路径越界直接 deny（无弹窗避免嵌套死锁，explore 只读集天然安全）；permissions.ts 导出 commandOf；接线：chat.ts 注入 agentTool（toolDefs/batchTools 追加，子工具集不含自身），TurnAgentOptions.agentTool/workspace 注入；验证：tsc 通过、test.js 新增 [19] 9 断言全绿 168 通过（内置定义、explore 过滤 bash、sidechain 包裹、结论回传、token 实时流、fail-closed 危险命令 deny、未知类型报错、TurnAgent 双注入一轮正常）、prettier 通过                                                                                                                                                                                                                                                                                                                          |
+| I    | 2026-08-04 | §14 落盘：新建 `store/session.ts`（Layer 9 turn 级 save point）：结构化文件 `{id, turns[], activeTurn                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | null, summary | null}`；`saveActiveTurn`（每次 turn 开始，独立于 memoryMode 始终写入）/`saveTurn`（turn_end 完成落盘 + 清 activeTurn）/`saveSummary`（Layer 7 压缩摘要随会话持久化，恢复时直接复用）/`getResumeStatus`（activeTurn 崩溃遗留 → resumeAvailable + lastMessage）/`clearActiveTurn`/`readSessionFile`（旧版纯数组格式归一化为单条 turn 兼容）；`memory.ts` 格式感知：`loadMessages` 归一化（activeTurn 现场 → 最后已完成 turn → 旧数组）、`saveMessages` 结构化文件保持结构（保留 turns/summary）、listSessions/getGlobalMemoryUsage 归一化计数；接线：chat.ts 全 turn_end 站点（7 处）finishTurn + turn 开始 persistActive + 工具批后刷新 + compact 时 saveSummary，ChatConfig.resume（§14.2：activeTurn.messages 为基座继续，不走 LLM 重放）；TurnAgent 提供 sessionId 时 prompt 开始写 activeTurn、完成/失败后 saveTurn；router 增 GET /api/sessions/resume；验证：tsc 通过、test.js 新增 [20] 10 断言全绿 178 通过（activeTurn 写/清、resume 状态、summary 持久化、旧版数组归一化、loadMessages 现场优先、saveMessages 结构保持、纯数组兼容、显式清理）、prettier 通过 |
+
+| J | 2026-08-04 | §16 收尾：全量回归（backend/electron/frontend 三 tsc 通过、eslint . 0 错误、prettier --check . 全绿、vite build 通过、test.js 178 断言全绿）；README §2.2.1 新增 turn-based 分层架构小节（Layer 0-9 一句话 + 双入口/事件协议/权限/持久化要点）；TURN-BASED-LOOP.md/README/src 两组件 prettier 排版统一（纯格式无内容变更）；A-I 九阶段全部落盘提交（dbd3985/ad75f1b/8da59df 等），MOE 后端完整 turn-based 循环达成 |
