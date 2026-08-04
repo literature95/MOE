@@ -19,7 +19,7 @@ export const powershellTool: ToolDef = {
     },
     required: ['command'],
   },
-  async invoke(args) {
+  async invoke(args, _signal, onPartial) {
     const command = String(args.command || '')
     if (!command) throw new Error('command is required')
     const timeout = Math.min((args.timeout as number) ?? DEFAULT_TIMEOUT, 120000)
@@ -34,6 +34,7 @@ export const powershellTool: ToolDef = {
       let stdout = ''
       let stderr = ''
       let killed = false
+      let partialBuf = ''
       const timer = setTimeout(() => {
         killed = true
         child.kill('SIGTERM')
@@ -41,6 +42,14 @@ export const powershellTool: ToolDef = {
 
       child.stdout.on('data', (d: Buffer) => {
         if (stdout.length < MAX_OUTPUT * 2) stdout += d
+        if (onPartial) {
+          partialBuf += d.toString('utf8')
+          const nl = partialBuf.lastIndexOf('\n')
+          if (nl >= 0) {
+            onPartial(partialBuf.slice(0, nl))
+            partialBuf = partialBuf.slice(nl + 1)
+          }
+        }
       })
       child.stderr.on('data', (d: Buffer) => {
         if (stderr.length < MAX_OUTPUT) stderr += d
@@ -51,6 +60,7 @@ export const powershellTool: ToolDef = {
       })
       child.on('close', (code) => {
         clearTimeout(timer)
+        if (onPartial && partialBuf) onPartial(partialBuf)
         let out = stdout
         if (stderr) out += `\n[stderr]\n${stderr}`
         if (out.length > MAX_OUTPUT) out = out.slice(0, MAX_OUTPUT) + '\n[truncated]'

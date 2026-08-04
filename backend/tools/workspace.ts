@@ -123,7 +123,16 @@ interface ToolDef {
   description: string
   parameters: Record<string, unknown>
   // 支持 async 工具(rg/shell/fetch);同步工具返回 string 仍兼容(await 非 Promise 无副作用)
-  invoke: (args: Record<string, unknown>) => string | Promise<string>
+  invoke: (
+    args: Record<string, unknown>,
+    signal?: AbortSignal,
+    onPartial?: (chunk: string) => void
+  ) => string | Promise<string>
+  // Layer 2 扩展字段（全部可选，旧工具不改也能跑，见 TURN-BASED-LOOP.md §7）
+  concurrent?: boolean
+  truncate?: 'head' | 'tail' | 'none'
+  checkPermissions?: (args: Record<string, unknown>) => 'allow' | 'ask' | 'deny'
+  prepareArguments?: (args: Record<string, unknown>) => Record<string, unknown>
 }
 
 const WORKSPACE_TOOLS: ToolDef[] = [

@@ -22,6 +22,9 @@ import { listProviders, getProviderInfo } from './models/providers'
 import { recordUsage, getUsage } from './models/usage'
 import { getLLM } from './models/llm'
 import { extractChoices } from './chat'
+import { truncateHead, truncateTail } from './truncate'
+import { executeToolBatch, validateToolArguments } from './tools/pipeline'
+import type { ToolDef } from './tools/workspace'
 
 let pass = 0
 let fail = 0
@@ -177,6 +180,139 @@ async function main(): Promise<void> {
   assert(llmObj.apiFormat === 'openai_chat', 'openai → openai_chat 格式')
   const anthropicLlm = getLLM({ provider: 'anthropic', api_key: 'sk-test', model: 'claude-sonnet-4-20250514' })
   assert(anthropicLlm.apiFormat === 'anthropic', 'anthropic → anthropic 格式')
+
+  // 11. truncate
+  console.log('\n[11] truncate 工具输出截断')
+  const spillDir = path.join(tmpDir, 'spill')
+  process.env.MOE_SPILL_DIR = spillDir
+  assert(truncateHead('hello\nworld') === 'hello\nworld', '短文本原样返回（无附注）')
+  const lh = truncateHead('line0\nline1\nline2', 2, 5000)
+  assert(lh.startsWith('line0\nline1\n'), 'truncateHead 保留开头')
+  assert(lh.includes('[Showing lines 1-2 of 3.'), 'head 附注行范围正确')
+  const lt = truncateTail('line0\nline1\nline2', 2, 5000)
+  assert(lt.startsWith('line1\nline2\n'), 'truncateTail 保留结尾')
+  assert(lt.includes('[Showing lines 2-3 of 3.'), 'tail 附注行范围正确')
+  assert(truncateTail('a\nb\nc', 3, 5000) === 'a\nb\nc', '行数恰好在限内不截断')
+  const bc = truncateHead('abcde', 100, 3)
+  assert(bc.split('\n')[0] === 'abc', '字节限制生效且不返回半字符')
+  const utf8 = truncateHead('你好世界\n第二行', 100, 3)
+  assert(utf8.split('\n')[0] === '你' && !utf8.includes('\uFFFD'), 'UTF-8 安全：中文不切代理对')
+  const spillFiles = fs.readdirSync(spillDir)
+  assert(spillFiles.length >= 1, '截断时生成 spill 文件')
+  const spillAll = spillFiles.map((f) => fs.readFileSync(path.join(spillDir, f), 'utf-8'))
+  assert(spillAll.includes('abcde'), 'spill 文件保存全量输出')
+  const spillPathInNote = (bc.match(/Full output: (.+?)\]/) || [])[1]
+  assert(spillPathInNote !== undefined && fs.existsSync(spillPathInNote), '附注给出 spill 完整路径')
+
+  // 12. pipeline
+  console.log('\n[12] pipeline 三阶段管道')
+  const delay = (ms: number) => new Promise((r) => setTimeout(r, ms))
+  const mkTool = (
+    name: string,
+    invoke: ToolDef['invoke'],
+    opts: { concurrent?: boolean; truncate?: 'head' | 'tail' | 'none'; parameters?: Record<string, unknown> } = {}
+  ): ToolDef => ({
+    name,
+    description: name,
+    parameters: opts.parameters || { type: 'object', properties: {}, required: [] },
+    invoke,
+    concurrent: opts.concurrent,
+    truncate: opts.truncate,
+  })
+  const tools: ToolDef[] = [
+    mkTool('fast', async () => 'FAST'),
+    mkTool('slow', async () => {
+      await delay(40)
+      return 'SLOW'
+    }),
+    mkTool('boom', async () => {
+      throw new Error('boom')
+    }),
+    mkTool('add', async (args) => String((args.a as number) + 1), {
+      parameters: { type: 'object', properties: { a: { type: 'number' } }, required: ['a'] },
+    }),
+    mkTool('streamy', async (_a, _s, onPartial) => {
+      onPartial?.('chunk1')
+      onPartial?.('chunk2')
+      return 'done'
+    }),
+    mkTool('huge', async () => Array.from({ length: 3000 }, (_, i) => `line${i}`).join('\n'), { truncate: 'head' }),
+  ]
+  const ctx = { messages: [] }
+  const sig = () => new AbortController().signal
+  const batch = (calls: Array<{ id: string; name: string; args?: Record<string, unknown> }>, cfg: { tools: ToolDef[]; afterToolCall?: (c: { toolCall: { id: string; name: string; args: unknown }; result: string; isError: boolean }) => Promise<{ terminate?: boolean; content?: string } | undefined> }) =>
+    executeToolBatch(calls.map((c) => ({ ...c, args: c.args || {} })), ctx, cfg, sig())
+
+  let r = await batch([{ id: 'x1', name: 'nope', args: {} }], { tools })
+  assert(r.results[0].isError && r.results[0].result.includes('Unknown tool: nope'), '未知工具 → immediate 错误')
+  r = await batch([{ id: 'x2', name: 'add', args: {} }], { tools })
+  assert(r.results[0].isError && r.results[0].result.includes('missing required argument: a'), '缺必填参数 → 校验错误')
+  r = await batch([{ id: 'x3', name: 'add', args: { a: '41' } }], { tools })
+  assert(!r.results[0].isError && r.results[0].result === '42', 'string→number 容错强转')
+  r = await batch(
+    [
+      { id: 'p1', name: 'fast', args: {} },
+      { id: 'p2', name: 'slow', args: {} },
+      { id: 'p3', name: 'fast', args: {} },
+    ],
+    { tools }
+  )
+  assert(
+    r.results[0].toolCallId === 'p1' && r.results[1].toolCallId === 'p2' && r.results[2].toolCallId === 'p3',
+    '并行执行结果按原顺序回填'
+  )
+  assert(!r.terminate, '无 terminate 信号时不终止')
+  r = await batch([{ id: 'e1', name: 'boom', args: {} }], { tools })
+  assert(r.results[0].isError && r.results[0].result.includes('Error: boom'), '工具异常 → 错误文本结果（失败当数据）')
+  const partials: string[] = []
+  await executeToolBatch([{ id: 's1', name: 'streamy', args: {} }], ctx, { tools }, sig(), (id, chunk) => partials.push(`${id}:${chunk}`))
+  assert(partials.length === 2 && partials[0] === 's1:chunk1', 'onPartial 行级流式转发')
+  r = await batch([{ id: 't1', name: 'huge', args: {} }], { tools })
+  assert(
+    r.results[0].result.includes('[Showing lines 1-2000 of 3000.') && !r.results[0].result.includes('line2999'),
+    'finalize 阶段按 truncate 模式截断'
+  )
+  r = await batch([{ id: 'f1', name: 'fast', args: {} }], {
+    tools,
+    afterToolCall: async () => ({ terminate: true }),
+  })
+  assert(r.terminate, '批内全部 terminate → 整批 terminate')
+  r = await batch(
+    [
+      { id: 'f2', name: 'fast', args: {} },
+      { id: 'f3', name: 'boom', args: {} },
+    ],
+    { tools }
+  )
+  assert(!r.terminate, '部分 terminate → 不终止')
+  r = await batch(
+    [
+      { id: 'f4', name: 'fast', args: {} },
+      { id: 'f5', name: 'fast', args: {} },
+    ],
+    {
+      tools,
+      afterToolCall: async () => ({ terminate: true }),
+    }
+  )
+  assert(r.terminate, '多工具全部 terminate → terminate')
+  const abortCtl = new AbortController()
+  const serTool = mkTool('ser', async () => {
+    await delay(60)
+    return 'SER'
+  })
+  setTimeout(() => abortCtl.abort(), 10)
+  const aborted = await executeToolBatch(
+    [
+      { id: 'a1', name: 'ser', args: {} },
+      { id: 'a2', name: 'ser', args: {} },
+    ],
+    ctx,
+    { tools: [serTool] },
+    abortCtl.signal
+  )
+  assert(aborted.results[0].result === 'SER', 'abort 时正在执行的工具跑完')
+  assert(aborted.results[1].isError && aborted.results[1].result === 'Operation aborted', '串行路径 abort → 后续停止执行')
 
   // 清理
   try {

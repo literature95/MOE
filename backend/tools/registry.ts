@@ -15,7 +15,20 @@ import { powershellTool } from './powershell'
 const REPLACED_NAMES = new Set(['grep', 'list_files'])
 const keptOldTools = WORKSPACE_TOOLS.filter((t) => !REPLACED_NAMES.has(t.name))
 
-export const ALL_TOOLS: ToolDef[] = [
+// Layer 2 并发/截断标志（见 TURN-BASED-LOOP.md §7.3）
+const FLAGS: Record<string, { concurrent?: boolean; truncate?: 'head' | 'tail' | 'none' }> = {
+  read_file: { concurrent: true, truncate: 'head' },
+  grep: { concurrent: true, truncate: 'head' },
+  glob: { concurrent: true, truncate: 'head' },
+  web_fetch: { concurrent: true, truncate: 'head' },
+  web_search: { concurrent: true, truncate: 'head' },
+  write_file: { truncate: 'none' },
+  edit_file: { truncate: 'none' },
+  bash: { truncate: 'tail' },
+  powershell: { truncate: 'tail' },
+}
+
+const baseTools: ToolDef[] = [
   grepTool, // rg 驱动,JS 兜底
   globTool, // 递归 glob + {ts,tsx}
   ...keptOldTools, // read_file, write_file, edit_file
@@ -24,6 +37,8 @@ export const ALL_TOOLS: ToolDef[] = [
   bashTool,
   powershellTool,
 ]
+
+export const ALL_TOOLS: ToolDef[] = baseTools.map((t) => ({ ...t, ...FLAGS[t.name] }))
 
 /**
  * 生成工具描述文本(注入 system prompt 用)

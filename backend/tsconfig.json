@@ -17,6 +17,7 @@
   "include": [
     "chat.ts",
     "types.ts",
+    "truncate.ts",
     "daemon.ts",
     "paths.ts",
     "protocol.ts",
@@ -35,7 +36,8 @@
     "tools/web-search.ts",
     "tools/bash.ts",
     "tools/powershell.ts",
-    "tools/registry.ts"
+    "tools/registry.ts",
+    "tools/pipeline.ts"
   ],
   "exclude": []
 }
