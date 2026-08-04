@@ -17,6 +17,8 @@ export interface InputAreaProps {
   onOpenEnvironment: () => void
   onOpenSettings: () => void
   onStop: () => void
+  webviewActive: boolean
+  onToggleWebview: () => void
 }
 
 export function InputArea({
@@ -33,6 +35,8 @@ export function InputArea({
   onOpenEnvironment,
   onOpenSettings,
   onStop,
+  webviewActive,
+  onToggleWebview,
 }: InputAreaProps) {
   const modelPickerRef = useRef<HTMLDivElement>(null)
 
@@ -88,11 +92,15 @@ export function InputArea({
             </button>
 
             <div className="flex items-center gap-2">
-              {/* 搜索按钮 */}
+              {/* 联网按钮:点击切换,激活时背景变紫蓝 rgb(99,102,241) */}
               <button
-                onClick={() => {}}
+                onClick={onToggleWebview}
                 className="shrink-0 w-8 h-8 rounded-xl transition-all hover:opacity-70 flex items-center justify-center"
-                style={{ background: 'var(--bg-secondary)', color: 'var(--text-tertiary)' }}
+                style={{
+                  background: webviewActive ? 'rgb(99, 102, 241)' : 'var(--bg-secondary)',
+                  color: webviewActive ? '#fff' : 'var(--text-tertiary)',
+                }}
+                title={webviewActive ? '联网已开启(点击关闭)' : '联网已关闭(点击开启)'}
               >
                 <Globe size={16} />
               </button>
@@ -129,12 +137,37 @@ export function InputArea({
       <div className="flex items-center justify-between px-3 py-2 mt-2">
         <div className="flex items-center gap-2">
           <button
-            onClick={onOpenEnvironment}
-            className="shrink-0 px-3 py-1.5 rounded-lg text-xs transition-all hover:opacity-70 flex items-center gap-1.5"
+            onClick={() => {
+              // 在文件夹 / 网页工作空间之间切换
+              const ws = config.workspace || ''
+              const isWeb = ws.startsWith('http://') || ws.startsWith('https://')
+              if (isWeb && config.folderWorkspace) {
+                setConfig({ workspace: config.folderWorkspace })
+              } else if (!isWeb && config.webWorkspace) {
+                setConfig({ workspace: config.webWorkspace })
+              } else {
+                // 只有一个或没有,打开环境面板设置
+                onOpenEnvironment()
+              }
+            }}
+            className="shrink-0 px-3 py-1.5 rounded-lg text-xs transition-all hover:opacity-70 flex items-center gap-1.5 max-w-[200px]"
             style={{ background: 'var(--bg-secondary)', color: 'var(--text-tertiary)' }}
+            title={config.workspace || '选择工作空间'}
           >
-            <Folder size={14} />
-            <span>选择工作空间</span>
+            {(config.workspace || '').startsWith('http') ? <Globe size={14} /> : <Folder size={14} />}
+            <span className="truncate">
+              {(() => {
+                const ws = config.workspace || config.folderWorkspace || config.webWorkspace || ''
+                if (!ws) return '选择工作空间'
+                // URL: 提取域名
+                if (ws.startsWith('http://') || ws.startsWith('https://')) {
+                  try { return new URL(ws).hostname } catch { return ws }
+                }
+                // 文件路径: 取最后一段作为名称
+                const parts = ws.split(/[\\/]/)
+                return parts[parts.length - 1] || ws
+              })()}
+            </span>
           </button>
           <button
             onClick={() => {}}

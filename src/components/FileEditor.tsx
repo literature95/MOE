@@ -7,22 +7,20 @@ export default function FileEditor({
   content,
   onClose,
   onSelect,
-  collapsed = false,
-  onToggleCollapse,
 }: {
   wsPath: string
   filePath: string
   content: string
   onClose: () => void
   onSelect: (text: string, filePath: string) => void
-  collapsed?: boolean
-  onToggleCollapse?: () => void
 }) {
   const [editing, setEditing] = useState(false)
   const [text, setText] = useState(content)
   const [saving, setSaving] = useState(false)
   const [saved, setSaved] = useState(false)
   const textRef = useRef<HTMLTextAreaElement>(null)
+  // pre 展示模式下缓存用户选中的文字(点击按钮时 selection 已丢失)
+  const preSelectionRef = useRef('')
 
   useEffect(() => {
     setText(content)
@@ -45,13 +43,33 @@ export default function FileEditor({
     }
   }
 
-  const handleSelectText = () => {
-    const ta = textRef.current
-    if (!ta) return
-    const start = ta.selectionStart
-    const end = ta.selectionEnd
-    if (start !== end) {
-      onSelect(text.substring(start, end), filePath)
+  // pre 模式:鼠标抬起/键盘松开时缓存当前选区
+  const handlePreSelectionChange = () => {
+    const sel = window.getSelection()
+    preSelectionRef.current = sel ? sel.toString() : ''
+  }
+
+  // pre 模式:点击「选中文本 → AI」时读取缓存的选区
+  const handleSelectFromPre = () => {
+    if (preSelectionRef.current) {
+      onSelect(preSelectionRef.current, filePath)
+    }
+  }
+
+  // 复制全文:优先用 Clipboard API,降级到 execCommand
+  const handleCopyAll = async () => {
+    try {
+      await navigator.clipboard.writeText(content)
+    } catch (_e) {
+      // 降级:临时 textarea + execCommand
+      const tmp = document.createElement('textarea')
+      tmp.value = content
+      tmp.style.position = 'fixed'
+      tmp.style.opacity = '0'
+      document.body.appendChild(tmp)
+      tmp.select()
+      document.execCommand('copy')
+      document.body.removeChild(tmp)
     }
   }
 
@@ -63,114 +81,139 @@ export default function FileEditor({
   }
 
   return (
-    <div
-      className="border-t flex flex-col"
-      style={{ background: 'var(--bg)', borderColor: 'var(--border)' }}
+    <aside
+      className="flex flex-col h-full"
+      style={{ background: 'var(--bg)' }}
     >
-      <div
-        className="flex items-center justify-between px-3 py-1.5 text-xs border-b"
-        style={{ borderColor: 'var(--border)', background: 'var(--bg-secondary)' }}
+      {/* 页面式标题栏:文件路径作为页面标题 */}
+      <header
+        className="px-4 py-3 border-b shrink-0"
+        style={{ borderColor: 'var(--border)', background: 'var(--bg)' }}
       >
-        <div className="flex items-center gap-2">
-          <span className="font-mono" style={{ color: 'var(--text-secondary)' }}>
-            {filePath}
-          </span>
-          {saved && <span style={{ color: 'var(--success)' }}>✓ 已保存</span>}
-        </div>
-        <div className="flex items-center gap-2">
-          {!collapsed && (
-            <>
+        <div className="flex items-start justify-between gap-2">
+          <div className="flex flex-col gap-0.5 overflow-hidden">
+            <span
+              className="text-sm font-semibold truncate"
+              style={{ color: 'var(--text)' }}
+            >
+              {filePath.split('/').pop()}
+            </span>
+            <span
+              className="text-xs font-mono truncate"
+              style={{ color: 'var(--text-tertiary)' }}
+            >
+              {filePath}
+            </span>
+            {saved && <span className="text-xs" style={{ color: 'var(--success)' }}>✓ 已保存</span>}
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {!editing ? (
               <button
-                onClick={() => setEditing(!editing)}
-                className="px-2 py-0.5 rounded text-xs"
+                onClick={() => setEditing(true)}
+                className="px-2.5 py-1 rounded text-xs transition-colors"
                 style={{ background: 'var(--card-bg)', color: 'var(--text-secondary)' }}
               >
-                {editing ? '取消编辑' : '编辑'}
+                编辑
               </button>
-              {editing && (
+            ) : (
+              <>
+                <button
+                  onClick={() => setEditing(false)}
+                  className="px-2.5 py-1 rounded text-xs transition-colors"
+                  style={{ background: 'var(--card-bg)', color: 'var(--text-secondary)' }}
+                >
+                  取消
+                </button>
                 <button
                   onClick={handleSave}
                   disabled={saving}
-                  className="px-2 py-0.5 rounded text-xs text-white"
+                  className="px-2.5 py-1 rounded text-xs text-white transition-colors"
                   style={{ background: 'var(--accent)' }}
                 >
                   {saving ? '保存中...' : '保存'}
                 </button>
-              )}
-            </>
-          )}
-          {onToggleCollapse && (
+              </>
+            )}
             <button
-              onClick={onToggleCollapse}
-              className="p-0.5 rounded hover:opacity-60"
+              onClick={onClose}
+              className="p-1 rounded transition-colors hover:opacity-60"
               style={{ color: 'var(--text-tertiary)' }}
-              title={collapsed ? '展开' : '收起'}
+              title="关闭"
             >
-              {collapsed ? '▶' : '▼'}
+              ✕
             </button>
-          )}
-          <button
-            onClick={onClose}
-            className="p-0.5 rounded hover:opacity-60"
-            style={{ color: 'var(--text-tertiary)' }}
-          >
-            ✕
-          </button>
+          </div>
         </div>
-      </div>
-      {!collapsed && (
-        <div className="flex-1 relative">
-          <textarea
-            ref={textRef}
-            value={editing ? text : content}
-            onChange={(e) => setText(e.target.value)}
-            onKeyDown={handleKeyDown}
-            readOnly={!editing}
-            onMouseUp={handleSelectText}
-            onKeyUp={handleSelectText}
-            className="w-full h-full px-3 py-2 text-xs font-mono leading-relaxed resize-none"
-            style={{
-              background: editing ? 'var(--card-bg)' : 'var(--bg)',
-              color: 'var(--text)',
-              border: 'none',
-              outline: 'none',
-            }}
-            spellCheck={false}
-          />
-          {!editing && (
-            <div className="absolute bottom-2 right-2 flex gap-1">
-              <button
-                onClick={() => {
-                  if (textRef.current) {
-                    textRef.current.focus()
-                    textRef.current.select()
-                    document.execCommand('copy')
-                  }
-                }}
-                className="px-2 py-0.5 rounded text-xs"
-                style={{ background: 'var(--bg-secondary)', color: 'var(--text-tertiary)' }}
-              >
-                复制全文
-              </button>
-              <button
-                onClick={() => {
-                  if (textRef.current) {
-                    const start = textRef.current.selectionStart
-                    const end = textRef.current.selectionEnd
-                    if (start !== end) {
-                      onSelect(text.substring(start, end), filePath)
-                    }
-                  }
-                }}
-                className="px-2 py-0.5 rounded text-xs"
-                style={{ background: 'var(--accent)', color: '#fff' }}
-              >
-                选中文本 → AI
-              </button>
-            </div>
-          )}
+      </header>
+
+      {/* 内容区:编辑时左右分栏(原始 | 编辑),非编辑时单栏展示 */}
+      {editing ? (
+        <div className="flex-1 flex overflow-hidden">
+          {/* 左:原始内容只读 */}
+          <div
+            className="flex-1 overflow-auto border-r"
+            style={{ borderColor: 'var(--border)' }}
+          >
+            <pre
+              className="w-full px-3 py-3 text-xs font-mono leading-relaxed whitespace-pre-wrap break-words"
+              style={{ background: 'var(--bg)', color: 'var(--text-secondary)' }}
+            >
+              {content}
+            </pre>
+          </div>
+          {/* 右:编辑区 */}
+          <div className="flex-1 overflow-auto">
+            <textarea
+              ref={textRef}
+              value={text}
+              onChange={(e) => setText(e.target.value)}
+              onKeyDown={handleKeyDown}
+              className="w-full h-full px-3 py-3 text-xs font-mono leading-relaxed resize-none"
+              style={{
+                background: 'var(--card-bg)',
+                color: 'var(--text)',
+                border: 'none',
+                outline: 'none',
+              }}
+              spellCheck={false}
+            />
+          </div>
+        </div>
+      ) : (
+        <div className="flex-1 overflow-auto">
+          <pre
+            className="w-full px-4 py-3 text-xs font-mono leading-relaxed whitespace-pre-wrap break-words"
+            style={{ background: 'var(--bg)', color: 'var(--text)' }}
+            onMouseUp={handlePreSelectionChange}
+            onKeyUp={handlePreSelectionChange}
+          >
+            {content}
+          </pre>
         </div>
       )}
-    </div>
+
+      {/* 底部工具栏:复制全文 / 选中文本 → AI */}
+      {!editing && (
+        <footer
+          className="flex justify-end items-center gap-1.5 px-4 py-2 border-t shrink-0"
+          style={{ borderColor: 'var(--border)', background: 'var(--bg-secondary)' }}
+        >
+          <button
+            onClick={handleCopyAll}
+            className="px-2.5 py-1 rounded text-xs transition-colors"
+            style={{ background: 'var(--card-bg)', color: 'var(--text-tertiary)' }}
+          >
+            复制全文
+          </button>
+          <button
+            onClick={handleSelectFromPre}
+            className="px-2.5 py-1 rounded text-xs text-white transition-colors"
+            style={{ background: 'var(--accent)' }}
+          >
+            选中文本 → AI
+          </button>
+        </footer>
+      )}
+    </aside>
   )
 }

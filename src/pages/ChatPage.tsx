@@ -41,8 +41,8 @@ export default function ChatPage() {
   // 记录已加载过历史的 sessionId，做幂等守卫，挡 StrictMode 双触发与无关重渲染
   const lastLoadedSidRef = useRef<string | null>(null)
 
-  const [openFile, setOpenFile] = useState<{ path: string; content: string } | null>(null)
-  const [editorCollapsed, setEditorCollapsed] = useState(false)
+  const [openFiles, setOpenFiles] = useState<Array<{ path: string; content: string }>>([])
+  const [activeFileIndex, setActiveFileIndex] = useState(0)
   const [selectedFiles, setSelectedFiles] = useState<Set<string>>(new Set())
   const [webviewActive, setWebviewActive] = useState(false)
 
@@ -197,15 +197,42 @@ export default function ChatPage() {
 
   const handleFileSelect = async (path: string) => {
     if (!config.workspace) return
+    // 已打开则直接切换到该标签页
+    const existingIdx = openFiles.findIndex((f) => f.path === path)
+    if (existingIdx >= 0) {
+      setActiveFileIndex(existingIdx)
+      return
+    }
+    // 否则新开一个标签页(像浏览器打开新网页)
     try {
       const content = await fetchFileContent(config.workspace, path)
-      setOpenFile({ path, content })
+      const newFiles = [...openFiles, { path, content }]
+      setOpenFiles(newFiles)
+      setActiveFileIndex(newFiles.length - 1)
     } catch (e: unknown) {
-      setOpenFile({
-        path,
-        content: `(无法读取文件: ${e instanceof Error ? e.message : String(e)})`,
-      })
+      const newFiles = [
+        ...openFiles,
+        { path, content: `(无法读取文件: ${e instanceof Error ? e.message : String(e)})` },
+      ]
+      setOpenFiles(newFiles)
+      setActiveFileIndex(newFiles.length - 1)
     }
+  }
+
+  // 关闭标签页(不点关闭就一直保留)
+  const handleCloseFile = (index: number) => {
+    const newFiles = openFiles.filter((_, i) => i !== index)
+    setOpenFiles(newFiles)
+    if (newFiles.length === 0) {
+      setActiveFileIndex(-1)
+    } else if (index <= activeFileIndex) {
+      setActiveFileIndex(Math.max(0, activeFileIndex - 1))
+    }
+  }
+
+  // 联网按钮:切换 webview 面板开关
+  const handleToggleWebview = () => {
+    setWebviewActive(!webviewActive)
   }
 
   const newSession = () => {
@@ -243,6 +270,55 @@ export default function ChatPage() {
             appendToInput={appendToInput}
           />
         )}
+        {openFiles.length > 0 && (
+          <aside
+            className="shrink-0 border-r flex flex-col"
+            style={{ width: '400px' }}
+          >
+            {/* 标签栏:像浏览器多标签,点文件开新页,不关不消失 */}
+            <div
+              className="flex overflow-x-auto border-b shrink-0"
+              style={{ borderColor: 'var(--border)', background: 'var(--bg-secondary)' }}
+            >
+              {openFiles.map((file, i) => (
+                <div
+                  key={file.path}
+                  onClick={() => setActiveFileIndex(i)}
+                  className="flex items-center gap-1.5 px-3 py-2 text-xs cursor-pointer border-r shrink-0 max-w-[160px]"
+                  style={{
+                    borderColor: 'var(--border)',
+                    background: i === activeFileIndex ? 'var(--bg)' : 'transparent',
+                    color: i === activeFileIndex ? 'var(--text)' : 'var(--text-tertiary)',
+                  }}
+                >
+                  <span className="truncate">{file.path.split('/').pop()}</span>
+                  <button
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      handleCloseFile(i)
+                    }}
+                    className="p-0.5 rounded hover:opacity-60 shrink-0"
+                    style={{ color: 'var(--text-tertiary)' }}
+                  >
+                    ✕
+                  </button>
+                </div>
+              ))}
+            </div>
+            {/* 当前标签页的文件内容 */}
+            {openFiles[activeFileIndex] && (
+              <div className="flex-1 flex flex-col min-h-0">
+                <FileEditor
+                  wsPath={config.workspace || ''}
+                  filePath={openFiles[activeFileIndex].path}
+                  content={openFiles[activeFileIndex].content}
+                  onClose={() => handleCloseFile(activeFileIndex)}
+                  onSelect={handleEditorSelect}
+                />
+              </div>
+            )}
+          </aside>
+        )}
         <div className="flex-1 flex flex-col overflow-hidden relative">
           {/* 左上角：环境 + 新对话 */}
           <div className="absolute top-2 left-2 z-20 flex items-center gap-1">
@@ -269,7 +345,7 @@ export default function ChatPage() {
           >
             <Settings size={18} />
           </button>
-          {!hasMessages && !openFile ? (
+          {!hasMessages ? (
             <div className="flex-1 flex items-center justify-center px-4">
               <div className="w-full max-w-2xl mx-auto text-center space-y-6">
                 <p className="text-lg" style={{ color: 'var(--text-tertiary)' }}>
@@ -289,6 +365,8 @@ export default function ChatPage() {
                   onOpenEnvironment={() => setLeftOpen(true)}
                   onOpenSettings={() => setRightOpen(true)}
                   onStop={handleStop}
+                  webviewActive={webviewActive}
+                  onToggleWebview={handleToggleWebview}
                 />
               </div>
             </div>
@@ -336,30 +414,12 @@ export default function ChatPage() {
                       onOpenEnvironment={() => setLeftOpen(true)}
                       onOpenSettings={() => setRightOpen(true)}
                       onStop={handleStop}
+                      webviewActive={webviewActive}
+                      onToggleWebview={handleToggleWebview}
                     />
                   </div>
                 </div>
               </div>
-
-              {openFile && (
-                <div
-                  className="shrink-0 border-l transition-all"
-                  style={{ width: editorCollapsed ? '40px' : '400px' }}
-                >
-                  <FileEditor
-                    wsPath={config.workspace || ''}
-                    filePath={openFile.path}
-                    content={openFile.content}
-                    collapsed={editorCollapsed}
-                    onToggleCollapse={() => setEditorCollapsed((v) => !v)}
-                    onClose={() => {
-                      setOpenFile(null)
-                      setEditorCollapsed(false)
-                    }}
-                    onSelect={handleEditorSelect}
-                  />
-                </div>
-              )}
             </div>
           )}
         </div>
