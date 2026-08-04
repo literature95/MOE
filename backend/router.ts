@@ -20,6 +20,7 @@ import { getUsage } from './models/usage'
 import { getLLM } from './models/llm'
 import { loadSkillsFromDir } from './skills/manager'
 import { getSkillsDir } from './paths'
+import { respondPermission, getPermissionManager } from './permissions'
 
 // ===== workspace 目录树辅助 =====
 
@@ -464,6 +465,18 @@ async function dispatch(req: DispatchRequest): Promise<DispatchResult> {
     } catch (e) {
       return { status: 200, data: { title: '', content: '', blocks: [], error: String((e as Error).message || e) } }
     }
+  }
+
+  // ===== 权限（§10.4）：弹窗响应 =====
+  if (p === '/api/permission' && method === 'POST') {
+    const b = body as { request_id?: string; allow?: boolean; remember?: boolean }
+    if (!b.request_id) return { status: 200, data: { ok: false, error: 'missing request_id' } }
+    const ok = respondPermission(b.request_id, b.allow === true, b.remember === true)
+    return { status: 200, data: { ok, responded: ok } }
+  }
+
+  if (p === '/api/permissions' && method === 'GET') {
+    return { status: 200, data: { rules: getPermissionManager().getRules() } }
   }
 
   // 404

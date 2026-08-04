@@ -19,6 +19,7 @@
     "types.ts",
     "truncate.ts",
     "agent.ts",
+    "permissions.ts",
     "daemon.ts",
     "paths.ts",
     "protocol.ts",

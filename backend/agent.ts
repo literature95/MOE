@@ -2,9 +2,11 @@
 // runTurn 是 chat.ts 流式循环的 AgentEvent 化版本，供子 agent / continue / 未来 SDK 复用
 import { getLLM } from './models/llm'
 import type { LLMMessage, ToolDef as LLMToolDef } from './models/llm'
-import { executeToolBatch } from './tools/pipeline'
+import { prepareToolBatch, executePreparedToolBatch } from './tools/pipeline'
 import { estimateTokens } from './models/tokens'
 import { isContextLengthError } from './store/compaction'
+import { createPermissionHook } from './permissions'
+import type { PermissionManager } from './permissions'
 import type {
   TurnMessage,
   ToolCallArg,
@@ -12,6 +14,7 @@ import type {
   AgentLoopConfig,
   RunTurn,
   ToolResultEntry,
+  PermissionMode,
 } from './types'
 
 const RESUME_META_PROMPT =
@@ -301,19 +304,25 @@ export const runTurn: RunTurn = async (config, signal, emit) => {
       const batchCalls = toBatchCalls(finalCalls)
       if (!batchCalls.length) break inner
 
-      // ⑤ 工具批执行（Layer 2 管道）
-      for (const tc of batchCalls) {
-        emitEvent({
-          type: 'tool_execution_start',
-          toolCallId: tc.id,
-          toolName: tc.name,
-          args: tc.args,
-        })
-      }
-      const batch = await executeToolBatch(
+      // ⑤ 工具批执行（Layer 2 管道，两段式）：先 prepare（含 §10 权限决策）→ 发执行事件 → 执行
+      const preparedBatch = await prepareToolBatch(
         batchCalls,
         { messages },
-        { tools: config.tools },
+        { tools: config.tools, beforeToolCall: config.beforeToolCall },
+        signal
+      )
+      for (const { call } of preparedBatch) {
+        emitEvent({
+          type: 'tool_execution_start',
+          toolCallId: call.id,
+          toolName: call.name,
+          args: call.args,
+        })
+      }
+      const batch = await executePreparedToolBatch(
+        preparedBatch,
+        { messages },
+        { tools: config.tools, beforeToolCall: config.beforeToolCall },
         signal,
         (id, chunk) =>
           emitEvent({ type: 'tool_execution_update', toolCallId: id, partial: chunk })
@@ -376,6 +385,8 @@ export interface TurnAgentOptions {
   steeringMode?: QueueMode
   contextWindow?: number
   maybeCompact?: AgentLoopConfig['maybeCompact']
+  permissionMode?: PermissionMode
+  permissions?: PermissionManager
 }
 
 export class TurnAgent {
@@ -410,6 +421,22 @@ export class TurnAgent {
       maxRetries: options.maxRetries,
       contextWindow: options.contextWindow,
       maybeCompact: options.maybeCompact,
+      permissionMode: options.permissionMode,
+      beforeToolCall: options.permissions
+        ? createPermissionHook(options.permissions, {
+            mode: options.permissionMode || 'default',
+            tools: options.tools ?? [],
+            onRequest: (req) =>
+              this.emit({
+                type: 'permission_request',
+                requestId: req.requestId,
+                toolCallId: req.toolCallId,
+                toolName: req.toolName,
+                args: req.args,
+                reason: req.reason,
+              }),
+          })
+        : undefined,
       messages: [],
       getSteeringMessages: async () => {
         if (!this.steeringQueue.length) return []

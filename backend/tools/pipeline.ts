@@ -147,24 +147,33 @@ export async function finalizeExecutedToolCall(
   return out
 }
 
-// 分批执行：concurrent:true 并行（Promise.allSettled），其余串行；结果严格按原顺序回填
-export async function executeToolBatch(
+// 分批执行（两段式）：
+// prepareToolBatch：校验 + 权限决策（含弹窗 await），权限事件在调用方控制下于执行前冲刷
+// executePreparedToolBatch：concurrent 并行（Promise.allSettled）/其余串行，结果严格按原顺序回填
+export async function prepareToolBatch(
   toolCalls: ToolCallArg[],
+  ctx: { messages: TurnMessage[] },
+  config: PipelineConfig,
+  signal: AbortSignal
+): Promise<Array<{ call: ToolCallArg; prepared: PreparedToolCall }>> {
+  return Promise.all(
+    toolCalls.map((call) => prepareToolCall(call, ctx, config, signal).then((p) => ({ call, prepared: p })))
+  )
+}
+
+export async function executePreparedToolBatch(
+  preparedList: Array<{ call: ToolCallArg; prepared: PreparedToolCall }>,
   ctx: { messages: TurnMessage[] },
   config: PipelineConfig,
   signal: AbortSignal,
   onPartial?: (toolCallId: string, chunk: string) => void
 ): Promise<ToolBatchResult> {
-  if (toolCalls.length === 0) return { results: [], terminate: false }
+  if (preparedList.length === 0) return { results: [], terminate: false }
 
-  const preparedList = await Promise.all(
-    toolCalls.map((call) => prepareToolCall(call, ctx, config, signal).then((p) => ({ call, p })))
-  )
-
-  const entries: Array<{ call: ToolCallArg; exec: ExecutedToolCall }> = new Array(toolCalls.length)
+  const entries: Array<{ call: ToolCallArg; exec: ExecutedToolCall }> = new Array(preparedList.length)
   const concurrentIdx: number[] = []
   const serialIdx: number[] = []
-  preparedList.forEach(({ call, p }, i) => {
+  preparedList.forEach(({ call, prepared: p }, i) => {
     if (p.kind === 'immediate') {
       entries[i] = { call, exec: { kind: 'executed', result: p.result, isError: p.isError, terminate: false } }
     } else if (p.tool.concurrent) {
@@ -175,7 +184,7 @@ export async function executeToolBatch(
   })
 
   const run = async (i: number) => {
-    const { call, p } = preparedList[i]
+    const { call, prepared: p } = preparedList[i]
     const exec = await executePreparedToolCall(
       p,
       signal,
@@ -203,4 +212,15 @@ export async function executeToolBatch(
   // 批内全部 terminate 才 terminate（LLM 连续收到多个终止信号才可信）
   const terminate = entries.length > 0 && entries.every((e) => e.exec.terminate)
   return { results, terminate }
+}
+
+export async function executeToolBatch(
+  toolCalls: ToolCallArg[],
+  ctx: { messages: TurnMessage[] },
+  config: PipelineConfig,
+  signal: AbortSignal,
+  onPartial?: (toolCallId: string, chunk: string) => void
+): Promise<ToolBatchResult> {
+  const preparedList = await prepareToolBatch(toolCalls, ctx, config, signal)
+  return executePreparedToolBatch(preparedList, ctx, config, signal, onPartial)
 }

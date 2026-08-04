@@ -1,6 +1,13 @@
 import { useEffect, useRef, useState, useCallback } from 'react'
 import { useStore, type Choice, getActiveModel } from '../store'
-import { chatStream, fetchSkills, fetchFileContent, fetchMessages, type Skill } from '../api'
+import {
+  chatStream,
+  fetchSkills,
+  fetchFileContent,
+  fetchMessages,
+  respondPermission,
+  type Skill,
+} from '../api'
 
 import { Zap, Settings } from 'lucide-react'
 import FileEditor from '../components/FileEditor'
@@ -45,6 +52,14 @@ export default function ChatPage() {
   const [activeFileIndex, setActiveFileIndex] = useState(0)
   const [selectedFiles, setSelectedFiles] = useState<Set<string>>(new Set())
   const [webviewActive, setWebviewActive] = useState(false)
+  // §10.4 权限弹窗：permission_request 事件驱动；流式循环被后端 await 阻塞时仍可交互
+  const [permission, setPermission] = useState<{
+    requestId: string
+    name: string
+    args?: Record<string, unknown>
+    reason: string
+  } | null>(null)
+  const [rememberChoice, setRememberChoice] = useState(false)
 
   useEffect(() => {
     msgEndRef.current?.scrollIntoView({ behavior: 'smooth' })
@@ -144,6 +159,14 @@ export default function ChatPage() {
             sid = event.session_id
             setConfig({ sessionId: sid })
           }
+        } else if (event.type === 'permission_request') {
+          setPermission({
+            requestId: event.request_id,
+            name: event.name,
+            args: event.args,
+            reason: event.reason,
+          })
+          setRememberChoice(false)
         } else if (event.type === 'error') throw new Error(event.message)
       }
       const stripped = fullContent.replace(/```choices\n[\s\S]*?\n```\n?/g, '').trim()
@@ -171,6 +194,18 @@ export default function ChatPage() {
   const handleStop = () => {
     stoppedByUserRef.current = true
     abortRef.current?.abort()
+  }
+
+  const handlePermission = async (allow: boolean) => {
+    const p = permission
+    if (!p) return
+    setPermission(null)
+    setRememberChoice(false)
+    try {
+      await respondPermission(p.requestId, allow, rememberChoice)
+    } catch {
+      // 响应失败：后端 60s 超时会按模式回退（default→deny），忽略
+    }
   }
 
   const sendMessageRef = useRef(sendMessage)
@@ -255,6 +290,59 @@ export default function ChatPage() {
 
   return (
     <div className="h-full flex flex-col">
+      {/* §10.4 权限弹窗：流式循环被后端 await 阻塞期间仍可交互 */}
+      {permission && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div
+            className="w-full max-w-md rounded-2xl p-5 shadow-2xl border"
+            style={{ background: 'var(--bg-secondary)', borderColor: 'var(--border)' }}
+          >
+            <p className="text-sm font-medium mb-3" style={{ color: 'var(--text)' }}>
+              权限请求：<span className="font-mono">{permission.name}</span>
+            </p>
+            <p className="text-xs mb-3" style={{ color: 'var(--text-tertiary)' }}>
+              {permission.reason}
+            </p>
+            <pre
+              className="text-xs whitespace-pre-wrap break-all max-h-40 overflow-y-auto rounded-lg p-3 mb-4"
+              style={{
+                background: 'var(--bg)',
+                color: 'var(--text-secondary)',
+                border: '1px solid var(--border)',
+              }}
+            >
+              {JSON.stringify(permission.args, null, 2)}
+            </pre>
+            <label
+              className="flex items-center gap-2 text-xs mb-4 cursor-pointer"
+              style={{ color: 'var(--text-secondary)' }}
+            >
+              <input
+                type="checkbox"
+                checked={rememberChoice}
+                onChange={(e) => setRememberChoice(e.target.checked)}
+              />
+              记住我的选择
+            </label>
+            <div className="flex gap-2 justify-end">
+              <button
+                onClick={() => handlePermission(false)}
+                className="px-4 py-2 rounded-xl text-xs transition-all hover:opacity-70"
+                style={{ background: 'var(--bg)', color: 'var(--text)' }}
+              >
+                拒绝
+              </button>
+              <button
+                onClick={() => handlePermission(true)}
+                className="px-4 py-2 rounded-xl text-xs transition-all hover:opacity-70"
+                style={{ background: 'var(--accent)', color: '#fff' }}
+              >
+                允许
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
       <div className="flex-1 flex overflow-hidden">
         {leftOpen && (
           <EnvironmentPanel
@@ -271,10 +359,7 @@ export default function ChatPage() {
           />
         )}
         {openFiles.length > 0 && (
-          <aside
-            className="shrink-0 border-r flex flex-col"
-            style={{ width: '400px' }}
-          >
+          <aside className="shrink-0 border-r flex flex-col" style={{ width: '400px' }}>
             {/* 标签栏:像浏览器多标签,点文件开新页,不关不消失 */}
             <div
               className="flex overflow-x-auto border-b shrink-0"

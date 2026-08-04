@@ -11,11 +11,12 @@ import type { Skill } from './skills/manager'
 import { saveMessages, loadMessages } from './store/memory'
 import type { ChatMessage } from './store/memory'
 import { setWorkspace, ALL_TOOLS, getToolDescriptions } from './tools/registry'
-import { executeToolBatch } from './tools/pipeline'
+import { prepareToolBatch, executePreparedToolBatch } from './tools/pipeline'
 import { getSkillsDir } from './paths'
 import { estimateTokens } from './models/tokens'
 import { CONTEXT_RESERVE_TOKENS, isContextLengthError } from './store/compaction'
-import type { ChatEvent, ToolCallArg, CompactionResult, TurnMessage } from './types'
+import { createPermissionHook, getPermissionManager } from './permissions'
+import type { ChatEvent, ToolCallArg, CompactionResult, TurnMessage, PermissionMode } from './types'
 
 interface ChatConfig {
   provider?: string
@@ -34,6 +35,8 @@ interface ChatConfig {
     ctx: { messages: TurnMessage[]; tokens: number },
     signal?: AbortSignal
   ) => Promise<CompactionResult | undefined>
+  permission_mode?: string
+  permissions?: import('./permissions').PermissionManager
   [key: string]: unknown
 }
 
@@ -207,6 +210,28 @@ async function* streamChat(
   const batchTools = (workspaceTools ?? []) as Array<import('./types').ToolDef>
   const abortSignal = signal || new AbortController().signal
   let upgradedMaxTokens = false
+
+  // §10 Layer 5 权限：permission_request 事件先入队，在 yield 点整体冲刷（先弹窗后执行）
+  const permissionQueue: ChatEvent[] = []
+  function* flushPermissions(): Generator<ChatEvent> {
+    while (permissionQueue.length) yield permissionQueue.shift()!
+  }
+  const permissionHook =
+    config.permissions || config.permission_mode
+      ? createPermissionHook(config.permissions || getPermissionManager(), {
+          mode: (config.permission_mode as PermissionMode) || 'default',
+          tools: batchTools,
+          workspace,
+          onRequest: (req) =>
+            permissionQueue.push({
+              type: 'permission_request',
+              request_id: req.requestId,
+              name: req.toolName,
+              args: (req.args || {}) as Record<string, unknown>,
+              reason: req.reason,
+            }),
+        })
+      : undefined
 
   let assistantReply = ''
   let runError = ''
@@ -404,15 +429,22 @@ async function* streamChat(
         const batchCalls = toBatchCalls(finalCalls)
         if (!batchCalls.length) break
 
-        // 工具批执行（Layer 2 管道）
-        for (const tc of batchCalls) {
-          toolNameById.set(tc.id, tc.name)
-          yield { type: 'tool_start', name: tc.name, args: tc.args }
-        }
-        const batch = await executeToolBatch(
+        // 工具批执行（Layer 2 管道，两段式）：先 prepare（含 §10 权限决策）→ 冲刷权限事件 → 执行
+        const preparedBatch = await prepareToolBatch(
           batchCalls,
           { messages: messages as unknown as import('./types').TurnMessage[] },
-          { tools: batchTools },
+          { tools: batchTools, beforeToolCall: permissionHook },
+          abortSignal
+        )
+        yield* flushPermissions()
+        for (const { call } of preparedBatch) {
+          toolNameById.set(call.id, call.name)
+          yield { type: 'tool_start', name: call.name, args: call.args }
+        }
+        const batch = await executePreparedToolBatch(
+          preparedBatch,
+          { messages: messages as unknown as import('./types').TurnMessage[] },
+          { tools: batchTools, beforeToolCall: permissionHook },
           abortSignal,
           (id, chunk) => partialQueue.push({ toolCallId: id, chunk })
         )

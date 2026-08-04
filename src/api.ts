@@ -84,8 +84,32 @@ export type ChatStreamEvent =
   | { type: 'choices'; choices: Choice[] }
   | { type: 'tool_start'; name: string; args?: Record<string, unknown> }
   | { type: 'tool_end'; result?: string; ok?: boolean }
+  | { type: 'tool_update'; name: string; partial: string }
   | { type: 'session'; session_id: string }
+  | { type: 'turn_start' }
+  | { type: 'turn_end' }
+  | { type: 'compact'; summary: string; replaced: number }
+  | {
+      type: 'permission_request'
+      request_id: string
+      name: string
+      args?: Record<string, unknown>
+      reason: string
+    }
   | { type: 'error'; message: string }
+
+// ============ 权限（§10.4）============
+
+// 响应权限弹窗：request_id 来自 permission_request 事件；IPC/HTTP 双通道走统一 request()
+export async function respondPermission(
+  requestId: string,
+  allow: boolean,
+  remember: boolean
+): Promise<void> {
+  await request('POST', '/api/permission', {
+    body: { request_id: requestId, allow, remember },
+  })
+}
 
 // ============ HTTP 通道：fetch 重试 ============
 

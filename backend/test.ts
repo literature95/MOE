@@ -31,7 +31,14 @@ import {
   resolveContextWindow,
   isContextLengthError,
 } from './store/compaction'
-import type { TurnMessage } from './types'
+import {
+  PermissionManager,
+  createPermissionHook,
+  isDangerousCommand,
+  hasPathEscape,
+  patternForTool,
+} from './permissions'
+import type { TurnMessage, PermissionMode } from './types'
 import type { ToolDef } from './tools/workspace'
 import http from 'http'
 
@@ -525,6 +532,112 @@ async function main(): Promise<void> {
   assert(r4 === undefined, '熔断后不再尝试压缩')
   await new Promise<void>((r) => failServer.close(() => r()))
   await new Promise<void>((r) => sumServer.close(() => r()))
+
+  // 17. permissions（§10）
+  console.log('\n[17] permissions 权限子系统')
+  assert(isDangerousCommand('rm -rf /tmp/x'), 'rm 危险命令识别')
+  assert(isDangerousCommand('del file.txt'), 'del 危险命令识别')
+  assert(isDangerousCommand('git reset --hard'), 'git reset --hard 识别')
+  assert(!isDangerousCommand('git status'), 'git status 非危险')
+  assert(!isDangerousCommand('npm install'), 'npm install 非危险')
+  const permWsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'moe-perm-ws-'))
+  assert(hasPathEscape({ path: '../secret.txt' }, permWsDir), '路径越界识别')
+  assert(!hasPathEscape({ path: 'inside.txt' }, permWsDir), '工作区内路径不越界')
+  assert(!hasPathEscape({ pattern: '**/*.ts' }, permWsDir), 'glob pattern 不算越界')
+  assert(patternForTool('bash', { command: 'git status --short' }) === 'git status*', '命令取前两词 pattern')
+  assert(patternForTool('read_file', { path: 'a.txt' }) === 'read_file*', '非命令工具用工具名 pattern')
+
+  const permPath = path.join(permWsDir, 'permissions.json')
+  const permOpts = (over: Record<string, unknown> = {}) => ({ rulesPath: permPath, requestTimeoutMs: 200, ...over })
+  const permTools = (over: Record<string, unknown> = {}) =>
+    ({
+      name: 'bash',
+      description: 'run shell',
+      parameters: { type: 'object', properties: { command: { type: 'string' } } },
+      invoke: () => '',
+      ...over,
+    }) as unknown as import('./types').ToolDef
+  const manager = new PermissionManager(permOpts())
+  const bashTool = permTools()
+  assert(manager.decide(bashTool, { command: 'git status' }, 'default', wsDir).decision === 'allow', 'default 白名单命令 allow')
+  assert(manager.decide(bashTool, { command: 'rm -rf x' }, 'default', wsDir).decision === 'ask', 'default 危险命令 ask')
+  assert(manager.decide(bashTool, { command: 'rm -rf x' }, 'bypass').decision === 'ask', 'bypass 也绕不过硬规则')
+  assert(manager.decide(bashTool, { command: 'npm install' }, 'bypass').decision === 'allow', 'bypass 模糊地带 allow')
+  const readTool = permTools({ name: 'read_file' })
+  assert(manager.decide(readTool, { path: 'a.txt' }, 'plan', wsDir).decision === 'allow', 'plan 只读 allow')
+  assert(manager.decide(bashTool, { command: 'npm install' }, 'plan', wsDir).decision === 'ask', 'plan 写/执行 ask')
+  const deniedTool = permTools({ checkPermissions: () => 'deny' as const })
+  assert(manager.decide(deniedTool, {}, 'default').decision === 'deny', 'checkPermissions deny 硬拒绝')
+  const writeTool = permTools({ name: 'write_file' })
+  assert(manager.decide(writeTool, { path: '../escape.txt' }, 'default', wsDir).decision === 'ask', '越界写 ask')
+  assert(manager.decide(bashTool, { command: 'npm install' }, 'auto', wsDir).decision === 'ask', 'auto 模糊地带交给 classifier')
+
+  const managerA = new PermissionManager(permOpts())
+  managerA.rememberRule('bash', 'git status*', 'allow', 'git status')
+  managerA.rememberRule('bash', 'rm *', 'allow', 'rm -rf x')
+  const managerB = new PermissionManager(permOpts())
+  assert(managerB.decide(bashTool, { command: 'git status' }, 'default', wsDir).decision === 'allow', '规则文件持久化命中')
+  assert(managerB.getRules().find((r) => r.pattern === 'rm *')?.decision === 'ask', '危险命令即使批准也保留 ask 记录')
+
+  let reqs = 0
+  const classServer = http.createServer((_req, res) => {
+    reqs++
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+    res.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta: { content: 'allow' }, finish_reason: null }] })}\n\n`)
+    res.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })}\n\n`)
+    res.end()
+  })
+  await new Promise<void>((r) => classServer.listen(0, '127.0.0.1', r))
+  const classUrl = `http://127.0.0.1:${(classServer.address() as { port: number }).port}`
+  const classManager = new PermissionManager(
+    permOpts({ llm: { provider: 'openai', base_url: classUrl, api_key: 'mock', model: 'mock-model' } })
+  )
+  const c1 = await classManager.classify('bash', { command: 'npm install axios' })
+  const c2 = await classManager.classify('bash', { command: 'npm install axios' })
+  assert(c1 === 'allow' && c2 === 'allow' && reqs === 1, 'classifier 输出 allow 且内存缓存命中')
+  const failClassManager = new PermissionManager(
+    permOpts({ llm: { provider: 'openai', base_url: failUrl, api_key: 'mock', model: 'mock-model' } })
+  )
+  assert((await failClassManager.classify('bash', { command: 'npm install' })) === 'ask', 'classifier 失败回退 ask')
+
+  const pendingManager = new PermissionManager(permOpts({ requestTimeoutMs: 50 }))
+  const p1 = pendingManager.wait('r1')
+  pendingManager.respond('r1', true, false)
+  assert((await p1) === 'allow', 'respond allow 解析')
+  const p2 = pendingManager.wait('r2')
+  assert((await p2) === 'timeout', '超时回退 timeout')
+  const p3 = pendingManager.wait('r3')
+  pendingManager.registerRequest('r3', 'bash', { command: 'git status' })
+  pendingManager.respond('r3', true, true)
+  assert((await p3) === 'allow', 'respond 带记住')
+  const managerC = new PermissionManager(permOpts())
+  assert(managerC.decide(bashTool, { command: 'git status' }, 'default', wsDir).decision === 'allow', '记住的选择写入规则')
+
+  const reqs2: Array<{ requestId: string; toolCallId: string; toolName: string; args: unknown; reason: string }> = []
+  const hook = createPermissionHook(managerB, {
+    mode: 'default',
+    tools: [bashTool],
+    workspace: wsDir,
+    onRequest: (req) => reqs2.push(req),
+  })
+  const askPromise = hook({ toolCall: { id: 't1', name: 'bash', args: { command: 'rm -rf x' } }, messages: [] })
+  await new Promise((r) => setTimeout(r, 10))
+  assert(reqs2.length === 1 && reqs2[0].toolName === 'bash' && reqs2[0].args !== undefined, '弹窗请求已发出（工具名/参数/原因）')
+  managerB.respond(reqs2[0].requestId, true, false)
+  const askResult = await askPromise
+  assert(askResult?.permission === 'allow', '允许后放行')
+  const denyResult = await hook({ toolCall: { id: 't2', name: 'bash', args: { command: 'npm install' } }, messages: [] })
+  assert(denyResult?.permission === 'deny', '模糊地带 default 弹窗，超时 deny（安全默认）')
+  const autoManager = new PermissionManager(permOpts({ llm: { provider: 'openai', base_url: classUrl, api_key: 'mock', model: 'mock-model' } }))
+  const autoHook = createPermissionHook(autoManager, {
+    mode: 'auto',
+    tools: [bashTool],
+    onRequest: () => reqs2.push({ requestId: 'SHOULD-NOT-POPUP', toolCallId: '', toolName: '', args: {}, reason: '' }),
+  })
+  const autoResult = await autoHook({ toolCall: { id: 't3', name: 'bash', args: { command: 'npm install axios' } }, messages: [] })
+  assert(autoResult?.permission === 'allow', 'auto 模式 classifier 直接 allow')
+  assert(!reqs2.some((r) => r.requestId === 'SHOULD-NOT-POPUP'), 'auto 模式不弹窗')
+  await new Promise<void>((r) => classServer.close(() => r()))
 
   // 清理
   try {
