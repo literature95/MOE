@@ -13,7 +13,9 @@ import type { ChatMessage } from './store/memory'
 import { setWorkspace, ALL_TOOLS, getToolDescriptions } from './tools/registry'
 import { executeToolBatch } from './tools/pipeline'
 import { getSkillsDir } from './paths'
-import type { ChatEvent, ToolCallArg } from './types'
+import { estimateTokens } from './models/tokens'
+import { CONTEXT_RESERVE_TOKENS, isContextLengthError } from './store/compaction'
+import type { ChatEvent, ToolCallArg, CompactionResult, TurnMessage } from './types'
 
 interface ChatConfig {
   provider?: string
@@ -27,6 +29,11 @@ interface ChatConfig {
   system_prompt?: string
   memory_mode?: string
   memory_turns?: number
+  contextWindow?: number
+  maybeCompact?: (
+    ctx: { messages: TurnMessage[]; tokens: number },
+    signal?: AbortSignal
+  ) => Promise<CompactionResult | undefined>
   [key: string]: unknown
 }
 
@@ -215,28 +222,51 @@ async function* streamChat(
   }
 
   // 单次 LLM 流式响应（token 转发 + 完整结果/stopReason 返回）
+  // §12.3 反应式压缩：413/prompt-too-long → 强压上下文后重试一次
+  let reactiveCompacted = false
   async function* streamAssistant(msgs: LLMMessage[]): AsyncGenerator<ChatEvent, StreamOutcome> {
     let fullContent = ''
     let wireCalls: WireToolCall[] = []
     let reason: StopReason = 'stop'
-    try {
-      for await (const event of llm.astream(msgs, toolDefs, abortSignal)) {
-        if (event.type === 'token') {
-          fullContent += event.content
-          assistantReply += event.content
-          yield { type: 'token', content: event.content }
-        } else if (event.type === 'complete') {
-          fullContent = event.content || fullContent
-          wireCalls = toWireCalls(event.tool_calls || [])
-          reason = event.stopReason
+    for (;;) {
+      try {
+        for await (const event of llm.astream(msgs, toolDefs, abortSignal)) {
+          if (event.type === 'token') {
+            fullContent += event.content
+            assistantReply += event.content
+            yield { type: 'token', content: event.content }
+          } else if (event.type === 'complete') {
+            fullContent = event.content || fullContent
+            wireCalls = toWireCalls(event.tool_calls || [])
+            reason = event.stopReason
+          }
         }
-      }
-    } catch (e) {
-      if (abortSignal.aborted) {
-        reason = 'aborted'
-      } else {
-        runError = String((e as Error).message || e)
+        break
+      } catch (e) {
+        if (abortSignal.aborted) {
+          reason = 'aborted'
+          break
+        }
+        const err = e as Error
+        if (
+          !reactiveCompacted &&
+          config.maybeCompact &&
+          isContextLengthError(err)
+        ) {
+          const result = await config.maybeCompact(
+            { messages: msgs as unknown as TurnMessage[], tokens: Number.MAX_SAFE_INTEGER },
+            abortSignal
+          )
+          if (result) {
+            reactiveCompacted = true
+            // messages[0] 是 system 消息，压缩结果接在其后（§12.4 附件在尾部）
+            msgs.splice(1, msgs.length - 1, ...(result.messages as unknown as LLMMessage[]))
+            continue
+          }
+        }
+        runError = String(err.message || e)
         reason = 'error'
+        break
       }
     }
     return { fullContent, wireCalls, reason }
@@ -312,6 +342,22 @@ async function* streamChat(
           break outer
         }
         yield* flushPartials()
+
+        // ② 循环顶部压缩检查（Layer 7，§12.1/§12.3）
+        if (config.maybeCompact && config.contextWindow) {
+          const tokens = estimateTokens(messages, undefined)
+          if (tokens > config.contextWindow - CONTEXT_RESERVE_TOKENS) {
+            const result = await config.maybeCompact(
+              { messages: messages as unknown as TurnMessage[], tokens },
+              abortSignal
+            )
+            if (result) {
+              // messages[0] 是 system 消息，压缩结果接在其后（§12.4 附件在尾部）
+              messages.splice(1, messages.length - 1, ...(result.messages as unknown as LLMMessage[]))
+              yield { type: 'compact', summary: result.summary, replaced: result.replaced }
+            }
+          }
+        }
 
         // ③ 流式 LLM 响应（含 stopReason）
         const outcome = await collect(streamAssistant(messages))

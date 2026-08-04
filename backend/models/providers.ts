@@ -12,6 +12,7 @@ interface ProviderInfo {
   capabilities: string[]
   icon: string
   icon_color: string
+  context_window?: number
 }
 
 const PROVIDERS: Record<string, ProviderInfo> = {
@@ -24,6 +25,7 @@ const PROVIDERS: Record<string, ProviderInfo> = {
     capabilities: ['vision', 'tool_calling'],
     icon: 'openai',
     icon_color: '#00A67E',
+    context_window: 128000,
   },
   anthropic: {
     name: 'Anthropic',
@@ -34,6 +36,7 @@ const PROVIDERS: Record<string, ProviderInfo> = {
     capabilities: ['vision', 'tool_calling'],
     icon: 'anthropic',
     icon_color: '#D4915D',
+    context_window: 200000,
   },
   gemini: {
     name: 'Google Gemini',
@@ -44,6 +47,7 @@ const PROVIDERS: Record<string, ProviderInfo> = {
     capabilities: ['vision'],
     icon: 'gemini',
     icon_color: '#4285F4',
+    context_window: 1048576,
   },
   deepseek: {
     name: 'DeepSeek',
@@ -54,6 +58,7 @@ const PROVIDERS: Record<string, ProviderInfo> = {
     capabilities: ['tool_calling'],
     icon: 'deepseek',
     icon_color: '#1E88E5',
+    context_window: 131072,
   },
   kimi: {
     name: 'Kimi',
@@ -64,6 +69,7 @@ const PROVIDERS: Record<string, ProviderInfo> = {
     capabilities: ['tool_calling'],
     icon: 'kimi',
     icon_color: '#6366F1',
+    context_window: 131072,
   },
   qwen: {
     name: '通义千问',
@@ -74,6 +80,7 @@ const PROVIDERS: Record<string, ProviderInfo> = {
     capabilities: ['vision', 'tool_calling'],
     icon: 'qwen',
     icon_color: '#FF6A00',
+    context_window: 131072,
   },
   zhipu: {
     name: '智谱 GLM',
@@ -84,6 +91,7 @@ const PROVIDERS: Record<string, ProviderInfo> = {
     capabilities: ['vision', 'tool_calling'],
     icon: 'zhipu',
     icon_color: '#0F62FE',
+    context_window: 131072,
   },
   bailian: {
     name: '百炼',
@@ -114,6 +122,7 @@ const PROVIDERS: Record<string, ProviderInfo> = {
     capabilities: ['tool_calling'],
     icon: 'minimax',
     icon_color: '#FF6B6B',
+    context_window: 262144,
   },
   doubao: {
     name: '豆包',
@@ -124,6 +133,7 @@ const PROVIDERS: Record<string, ProviderInfo> = {
     capabilities: ['tool_calling'],
     icon: 'doubao',
     icon_color: '#3370FF',
+    context_window: 262144,
   },
   baidu: {
     name: '百度千帆',
@@ -134,6 +144,7 @@ const PROVIDERS: Record<string, ProviderInfo> = {
     capabilities: ['tool_calling'],
     icon: 'baidu',
     icon_color: '#2932E1',
+    context_window: 131072,
   },
   byteplus: {
     name: 'BytePlus',
@@ -154,6 +165,7 @@ const PROVIDERS: Record<string, ProviderInfo> = {
     capabilities: ['tool_calling'],
     icon: 'xiaomi',
     icon_color: '#FF6900',
+    context_window: 262144,
   },
   longcat: {
     name: 'Longcat',
@@ -634,6 +646,7 @@ const PROVIDERS: Record<string, ProviderInfo> = {
     capabilities: ['tool_calling'],
     icon: 'ollama',
     icon_color: '#000000',
+    context_window: 32768,
   },
 }
 

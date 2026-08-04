@@ -4,6 +4,7 @@ import { getLLM } from './models/llm'
 import type { LLMMessage, ToolDef as LLMToolDef } from './models/llm'
 import { executeToolBatch } from './tools/pipeline'
 import { estimateTokens } from './models/tokens'
+import { isContextLengthError } from './store/compaction'
 import type {
   TurnMessage,
   ToolCallArg,
@@ -128,6 +129,8 @@ export const runTurn: RunTurn = async (config, signal, emit) => {
   }
 
   // 单次 LLM 流式应答（token → message_update，网络错误按 §9.2 重试）
+  // §12.3 反应式压缩：413/prompt-too-long → 强压上下文后重试一次
+  let reactiveCompacted = false
   async function* streamOnce(
     msgs: TurnMessage[]
   ): AsyncGenerator<StreamYield, StreamResult> {
@@ -160,6 +163,17 @@ export const runTurn: RunTurn = async (config, signal, emit) => {
           break
         }
         const err = e as Error
+        if (!yielded && !reactiveCompacted && config.maybeCompact && isContextLengthError(err)) {
+          const result = await config.maybeCompact(
+            { messages: msgs, tokens: Number.MAX_SAFE_INTEGER },
+            signal
+          )
+          if (result) {
+            reactiveCompacted = true
+            msgs.splice(0, msgs.length, ...result.messages)
+            continue
+          }
+        }
         if (yielded || attempt >= maxRetries || !isRetryableError(err)) {
           reason = 'error'
           lastError = err.message
@@ -360,6 +374,8 @@ export interface TurnAgentOptions {
   maxTurns?: number
   maxRetries?: number
   steeringMode?: QueueMode
+  contextWindow?: number
+  maybeCompact?: AgentLoopConfig['maybeCompact']
 }
 
 export class TurnAgent {
@@ -392,6 +408,8 @@ export class TurnAgent {
       tools: options.tools ?? [],
       maxTurns: options.maxTurns,
       maxRetries: options.maxRetries,
+      contextWindow: options.contextWindow,
+      maybeCompact: options.maybeCompact,
       messages: [],
       getSteeringMessages: async () => {
         if (!this.steeringQueue.length) return []

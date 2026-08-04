@@ -25,6 +25,13 @@ import { extractChoices } from './chat'
 import { truncateHead, truncateTail } from './truncate'
 import { executeToolBatch, validateToolArguments } from './tools/pipeline'
 import { TurnAgent, withRetry, retryBackoffMs, isRetryableError } from './agent'
+import {
+  createCompactor,
+  findCutPoint,
+  resolveContextWindow,
+  isContextLengthError,
+} from './store/compaction'
+import type { TurnMessage } from './types'
 import type { ToolDef } from './tools/workspace'
 import http from 'http'
 
@@ -416,6 +423,108 @@ async function main(): Promise<void> {
   assert(b3 <= 32000, '退避封顶 32s')
 
   await new Promise<void>((r) => mockServer.close(() => r()))
+
+  // 15. compaction（§12）
+  console.log('\n[15] compaction 上下文压缩')
+  assert(resolveContextWindow('openai', 'gpt-4o') === 128000, 'openai 类别默认 128K')
+  assert(resolveContextWindow('anthropic', 'claude-sonnet-4') === 200000, 'anthropic 类别默认 200K')
+  assert(resolveContextWindow('ollama', 'llama3.2') === 32768, 'ollama 本地默认 32K')
+  assert(resolveContextWindow('unknown-vendor', 'x') === 128000, '未知提供商回退 128K')
+  assert(resolveContextWindow('openai', 'gpt-4o', { 'gpt-4o': 99999 }) === 99999, 'config 按模型覆盖优先')
+  assert(resolveContextWindow('openai', 'gpt-4o', 50000) === 50000, 'config 数值覆盖优先')
+  assert(isContextLengthError(new Error('HTTP 413 Request Entity Too Large')), '413 识别为上下文错误')
+  assert(isContextLengthError(new Error('This model maximum context length is 128000')), 'maximum context 识别')
+  assert(!isContextLengthError(new Error('fetch failed')), '网络错误不是上下文错误')
+
+  const shortMsgs = [{ role: 'user', content: 'a' } as TurnMessage, { role: 'assistant', content: 'b' } as TurnMessage]
+  assert(findCutPoint(shortMsgs) === 0, '历史过短不压缩')
+  const longMsgs: TurnMessage[] = []
+  for (let i = 0; i < 40; i++) {
+    longMsgs.push({ role: 'user', content: `user message ${i} `.repeat(100) })
+    longMsgs.push({ role: 'assistant', content: `assistant reply ${i} `.repeat(100) })
+  }
+  const cut = findCutPoint(longMsgs)
+  assert(cut > 0 && cut < longMsgs.length, '长历史找到切点')
+  const toolTail = [...longMsgs, { role: 'tool', content: 'result', tool_call_id: 'tc1' } as TurnMessage]
+  const cut2 = findCutPoint(toolTail)
+  assert(toolTail[cut2].role !== 'tool', '切点不会落在 tool 消息上（保持配对）')
+
+  const compactionDir = fs.mkdtempSync(path.join(os.tmpdir(), 'moe-compaction-'))
+  const attachPath = path.join(compactionDir, 'notes.txt')
+  fs.writeFileSync(attachPath, 'attachment content line 1\nattachment content line 2', 'utf-8')
+  const summaryText =
+    '## Goal\nfinish the task\n## Progress\nhalfway\n## Key Decisions\nuse turn-based loop\n## Critical Context\nbackend/agent.ts\n## Next Steps\nverify tests'
+  const sumServer = http.createServer((_req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+    let text = summaryText
+    if (sumReqCount >= 1) text = 'INCREMENTAL UPDATE ' + summaryText
+    sumReqCount++
+    for (const chunk of text.match(/.{1,20}/g) || []) {
+      res.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta: { content: chunk }, finish_reason: null }] })}\n\n`)
+    }
+    res.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })}\n\n`)
+    res.end()
+  })
+  let sumReqCount = 0
+  await new Promise<void>((r) => sumServer.listen(0, '127.0.0.1', r))
+  const sumUrl = `http://127.0.0.1:${(sumServer.address() as { port: number }).port}`
+  const sumOpts = {
+    provider: 'openai',
+    base_url: sumUrl,
+    api_key: 'mock',
+    model: 'mock-model',
+    contextWindow: 512,
+  }
+  const compactor = createCompactor({
+    ...sumOpts,
+    workspace: compactionDir,
+    keepTokens: 700,
+  })
+  const compMsgs: TurnMessage[] = [
+    { role: 'user', content: 'please read @file:notes.txt' },
+  ]
+  for (let i = 0; i < 9; i++) {
+    const filler = `message ${i} ` + 'm'.repeat(660)
+    compMsgs.push({ role: 'user', content: filler })
+    compMsgs.push({ role: 'assistant', content: `reply ${i} ` + 'm'.repeat(660) })
+  }
+  const compResult = await compactor.maybeCompact({ messages: compMsgs, tokens: 5000 }, undefined)
+  assert(compResult !== undefined, '超阈值触发压缩')
+  if (compResult) {
+    assert(compResult.replaced === 3 && compResult.messages[0].role === 'user', 'boundary 消息 + replaced 计数')
+    assert(compResult.messages[0].content.startsWith('[Context compressed: 3 messages'), 'boundary 文案格式')
+    assert(compResult.messages[0].content.includes('## Key Decisions'), '摘要为固定五段结构')
+    assert(compResult.messages[compResult.messages.length - 1].content.includes('attachment content line 1'), '@file 附件重新读取注入')
+  }
+  const compactor2 = createCompactor({ ...sumOpts, contextWindow: 30000 })
+  assert(compactor2.shouldCompact(25000) && !compactor2.shouldCompact(5000), 'shouldCompact 阈值语义')
+  const secondRun = await compactor.maybeCompact({ messages: compMsgs, tokens: 5000 }, undefined)
+  assert(secondRun !== undefined && secondRun.messages[0].content.includes('INCREMENTAL UPDATE'), '二次压缩走增量更新路径')
+
+  // 16. compaction 熔断（§12.3）
+  console.log('\n[16] compaction 失败熔断')
+  const failServer = http.createServer((_req, res) => {
+    res.writeHead(500, { 'Content-Type': 'text/plain' })
+    res.end('server error')
+  })
+  await new Promise<void>((r) => failServer.listen(0, '127.0.0.1', r))
+  const failUrl = `http://127.0.0.1:${(failServer.address() as { port: number }).port}`
+  const errors: string[] = []
+  const breaker = createCompactor({
+    ...sumOpts,
+    base_url: failUrl,
+    onError: (m: string) => errors.push(m),
+  })
+  const r1 = await breaker.maybeCompact({ messages: longMsgs, tokens: 100000 }, undefined)
+  const r2 = await breaker.maybeCompact({ messages: longMsgs, tokens: 100000 }, undefined)
+  const r3 = await breaker.maybeCompact({ messages: longMsgs, tokens: 100000 }, undefined)
+  const r4 = await breaker.maybeCompact({ messages: longMsgs, tokens: 100000 }, undefined)
+  assert(r1 === undefined && r2 === undefined && r3 === undefined, '连续失败返回 undefined')
+  assert(breaker.isDisabled(), '3 次失败后熔断禁用')
+  assert(errors.some((m) => m.includes('disabled')), '熔断时 onError 提示')
+  assert(r4 === undefined, '熔断后不再尝试压缩')
+  await new Promise<void>((r) => failServer.close(() => r()))
+  await new Promise<void>((r) => sumServer.close(() => r()))
 
   // 清理
   try {
