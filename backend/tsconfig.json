@@ -18,6 +18,7 @@
     "chat.ts",
     "types.ts",
     "truncate.ts",
+    "agent.ts",
     "daemon.ts",
     "paths.ts",
     "protocol.ts",

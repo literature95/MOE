@@ -24,7 +24,9 @@ import { getLLM } from './models/llm'
 import { extractChoices } from './chat'
 import { truncateHead, truncateTail } from './truncate'
 import { executeToolBatch, validateToolArguments } from './tools/pipeline'
+import { TurnAgent, withRetry, retryBackoffMs, isRetryableError } from './agent'
 import type { ToolDef } from './tools/workspace'
+import http from 'http'
 
 let pass = 0
 let fail = 0
@@ -313,6 +315,107 @@ async function main(): Promise<void> {
   )
   assert(aborted.results[0].result === 'SER', 'abort 时正在执行的工具跑完')
   assert(aborted.results[1].isError && aborted.results[1].result === 'Operation aborted', '串行路径 abort → 后续停止执行')
+
+  // 13. agent TurnAgent（队列 drain / continue 边界）
+  console.log('\n[13] agent TurnAgent 队列与 continue')
+  const mockServer = http.createServer((req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+    res.write('data: ' + JSON.stringify({ choices: [{ index: 0, delta: { content: 'hi' }, finish_reason: null }] }) + '\n\n')
+    res.write('data: ' + JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] }) + '\n\n')
+    res.end()
+  })
+  await new Promise<void>((r) => mockServer.listen(0, '127.0.0.1', r))
+  const mockUrl = `http://127.0.0.1:${(mockServer.address() as { port: number }).port}`
+  const agentOpts = (extra: Record<string, unknown> = {}) => ({
+    systemPrompt: 'sys',
+    provider: 'openai',
+    base_url: mockUrl,
+    api_key: 'mock',
+    model: 'mock-model',
+    temperature: 0,
+    tools: [],
+    ...extra,
+  })
+
+  const agent = new TurnAgent(agentOpts())
+  const msgs1 = await agent.prompt('hello')
+  assert(
+    msgs1.length === 2 && msgs1[0].role === 'user' && msgs1[1].role === 'assistant' && msgs1[1].content === 'hi',
+    'prompt 一轮：user + assistant'
+  )
+  agent.steer('steer-msg')
+  const msgs2 = await agent.prompt('second')
+  assert(msgs2.some((m) => m.content === 'steer-msg'), 'steering 消息在循环顶部注入')
+  assert(agent.steeringQueue.length === 0, 'steering 队列 drain 清空')
+  assert(agent.state.turnCount === 2, 'turnCount 累计')
+
+  const agent2 = new TurnAgent(agentOpts({ steeringMode: 'one-at-a-time' }))
+  agent2.steer('a')
+  agent2.steer('b')
+  await agent2.prompt('x')
+  assert(agent2.steeringQueue.length === 1, 'one-at-a-time 模式每轮只取 1 条')
+
+  const agent3 = new TurnAgent(agentOpts())
+  await agent3.prompt('first')
+  let threw = false
+  try {
+    await agent3.continue()
+  } catch (_e) {
+    threw = true
+  }
+  assert(threw, '最后一条是 assistant 且无 steering → continue 报错（§9.3）')
+  agent3.steer('s')
+  await agent3.continue()
+  assert(agent3.state.turnCount === 2, '有 steering 时 continue 从 context 续跑')
+  const agent4 = new TurnAgent(agentOpts())
+  await agent4.prompt('q1')
+  agent4.state.messages.push({ role: 'user', content: 'q2' })
+  await agent4.continue()
+  assert(agent4.state.turnCount === 2, '最后一条是 user → continue 直接复用 context')
+
+  // 14. retry（§9.2）
+  console.log('\n[14] withRetry 重试与退避')
+  assert(isRetryableError(new Error('429 too many requests')), '429 可重试')
+  assert(isRetryableError(new Error('OpenAI API 503: busy')), '5xx 可重试')
+  assert(isRetryableError(new Error('fetch failed')), '网络错误可重试')
+  assert(!isRetryableError(new Error('401 unauthorized')), '401 不可重试')
+  assert(!isRetryableError(new Error('403 forbidden')), '403 不可重试')
+  let calls = 0
+  const ok = await withRetry(async () => {
+    calls++
+    if (calls < 3) throw new Error('429 too many requests')
+    return 'ok'
+  })
+  assert(ok === 'ok' && calls === 3, '429 重试至成功（共 3 次调用）')
+  calls = 0
+  let rejected = false
+  try {
+    await withRetry(async () => {
+      calls++
+      throw new Error('OpenAI API 503: busy')
+    })
+  } catch (_e) {
+    rejected = true
+  }
+  assert(rejected && calls === 4, '持续 5xx → maxRetries=3 后放弃（共 4 次）')
+  calls = 0
+  rejected = false
+  try {
+    await withRetry(async () => {
+      calls++
+      throw new Error('401 unauthorized')
+    })
+  } catch (_e) {
+    rejected = true
+  }
+  assert(rejected && calls === 1, '401 不重试（1 次即抛）')
+  const b1 = retryBackoffMs(1)
+  const b2 = retryBackoffMs(2)
+  const b3 = retryBackoffMs(10)
+  assert(b2 >= b1, '退避随尝试递增')
+  assert(b3 <= 32000, '退避封顶 32s')
+
+  await new Promise<void>((r) => mockServer.close(() => r()))
 
   // 清理
   try {

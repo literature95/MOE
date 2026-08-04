@@ -1,0 +1,513 @@
+// Layer 3/4：agent 纯循环 runTurn + 有状态封装 TurnAgent（见 TURN-BASED-LOOP.md §8/§9）
+// runTurn 是 chat.ts 流式循环的 AgentEvent 化版本，供子 agent / continue / 未来 SDK 复用
+import { getLLM } from './models/llm'
+import type { LLMMessage, ToolDef as LLMToolDef } from './models/llm'
+import { executeToolBatch } from './tools/pipeline'
+import { estimateTokens } from './models/tokens'
+import type {
+  TurnMessage,
+  ToolCallArg,
+  AgentEvent,
+  AgentLoopConfig,
+  RunTurn,
+  ToolResultEntry,
+} from './types'
+
+const RESUME_META_PROMPT =
+  'Output token limit hit. Resume directly with the final response, or continue with your tool calls.'
+const TRUNCATED_TOOL_FAILURE = '响应达到输出上限，参数可能不完整，请以完整参数重发'
+const MAX_OUTPUT_TOKENS = 65536
+const DEFAULT_MAX_TURNS = 100
+const DEFAULT_MAX_RETRIES = 3
+const RETRY_BASE_MS = 1000
+const RETRY_MAX_MS = 32000
+
+interface WireToolCall {
+  id: string
+  type: string
+  function: { name: string; arguments: string }
+}
+
+function toWireCalls(calls: Array<{ id: string; name: string; args: Record<string, unknown> }>): WireToolCall[] {
+  return calls.map((tc) => ({
+    id: tc.id,
+    type: 'function',
+    function: { name: tc.name, arguments: JSON.stringify(tc.args) },
+  }))
+}
+
+function toBatchCalls(wire: WireToolCall[]): ToolCallArg[] {
+  return wire.map((tc) => {
+    let args: Record<string, unknown> = {}
+    try {
+      args = tc.function.arguments ? JSON.parse(tc.function.arguments) : {}
+    } catch (_e) {
+      args = {}
+    }
+    return { id: tc.id, name: tc.function.name, args }
+  })
+}
+
+export function isRetryableError(e: Error | string): boolean {
+  const msg = String((e && (e as Error).message) || e || '')
+  if (/401|403/.test(msg)) return false
+  return /429|5[0-9]{2}|fetch failed|ETIMEDOUT|ECONNRESET|ECONNREFUSED|ENOTFOUND|too busy|temporarily|timeout/i.test(msg)
+}
+
+export function retryBackoffMs(attempt: number): number {
+  // 2^n 基准 + 25% jitter，上限 32s（§9.2）
+  const base = Math.min(RETRY_BASE_MS * Math.pow(2, Math.max(0, attempt - 1)), RETRY_MAX_MS)
+  const jitter = base * (0.25 + Math.random() * 0.25)
+  return Math.min(jitter, RETRY_MAX_MS)
+}
+
+export interface RetryOptions {
+  maxRetries?: number
+  signal?: AbortSignal
+}
+
+export async function withRetry<T>(fn: () => Promise<T>, opts: RetryOptions = {}): Promise<T> {
+  const maxRetries = opts.maxRetries ?? DEFAULT_MAX_RETRIES
+  let attempt = 0
+  for (;;) {
+    try {
+      return await fn()
+    } catch (e) {
+      if (opts.signal?.aborted) throw e
+      if (attempt >= maxRetries || !isRetryableError(e as Error)) throw e
+      attempt++
+      await new Promise((r) => setTimeout(r, retryBackoffMs(attempt)))
+    }
+  }
+}
+
+export interface RunOutcome {
+  messages: TurnMessage[]
+  stopReason: 'stop' | 'error' | 'aborted'
+  lastError?: string
+}
+
+type StreamReason = 'stop' | 'length' | 'tool_calls' | 'error' | 'aborted'
+
+interface StreamResult {
+  fullContent: string
+  wireCalls: WireToolCall[]
+  reason: StreamReason
+}
+
+function buildLlm(config: AgentLoopConfig) {
+  return getLLM({
+    provider: config.provider,
+    base_url: config.base_url,
+    api_key: config.api_key,
+    model: config.model,
+    temperature: config.temperature ?? 0.7,
+    max_tokens: config.max_tokens,
+  })
+}
+
+type StreamYield = { content: string }
+
+/**
+ * Layer 3 纯函数循环（§8.1 双层 + §8.2 length 三级恢复 + §9.2 重试）。
+ */
+export const runTurn: RunTurn = async (config, signal, emit) => {
+  const messages: TurnMessage[] = [...config.messages]
+  const maxTurns = config.maxTurns ?? DEFAULT_MAX_TURNS
+  const maxRetries = config.maxRetries ?? DEFAULT_MAX_RETRIES
+  let llm = buildLlm(config)
+  let upgradedTokens = false
+  let turnCount = 0
+  let lastError = ''
+  const outcome: RunOutcome = { messages, stopReason: 'stop' }
+
+  const emitEvent = (event: AgentEvent): void => {
+    void Promise.resolve(emit(event)).catch((e) =>
+      console.error('[agent] emit error:', (e as Error).message)
+    )
+  }
+
+  // 单次 LLM 流式应答（token → message_update，网络错误按 §9.2 重试）
+  async function* streamOnce(
+    msgs: TurnMessage[]
+  ): AsyncGenerator<StreamYield, StreamResult> {
+    let fullContent = ''
+    let wireCalls: WireToolCall[] = []
+    let reason: StreamReason = 'stop'
+    let attempt = 0
+    for (;;) {
+      let yielded = false
+      try {
+        for await (const event of llm.astream(
+          msgs as unknown as LLMMessage[],
+          config.tools as unknown as LLMToolDef[] | undefined,
+          signal
+        )) {
+          if (event.type === 'token') {
+            fullContent += event.content
+            yielded = true
+            yield { content: event.content }
+          } else if (event.type === 'complete') {
+            fullContent = event.content || fullContent
+            wireCalls = toWireCalls(event.tool_calls || [])
+            reason = event.stopReason
+          }
+        }
+        break
+      } catch (e) {
+        if (signal.aborted) {
+          reason = 'aborted'
+          break
+        }
+        const err = e as Error
+        if (yielded || attempt >= maxRetries || !isRetryableError(err)) {
+          reason = 'error'
+          lastError = err.message
+          break
+        }
+        attempt++
+        await new Promise((r) => setTimeout(r, retryBackoffMs(attempt)))
+      }
+    }
+    return { fullContent, wireCalls, reason }
+  }
+
+  // 迭代生成器：转发 yield 并取 return 值
+  async function collect(
+    gen: AsyncGenerator<StreamYield, StreamResult>
+  ): Promise<{ events: StreamYield[]; value: StreamResult }> {
+    const events: StreamYield[] = []
+    while (true) {
+      const it = await gen.next()
+      if (it.done) return { events, value: it.value }
+      events.push(it.value)
+    }
+  }
+
+  const flushTokens = (events: StreamYield[]): void => {
+    let acc = ''
+    for (const ev of events) acc += ev.content
+    if (acc) emitEvent({ type: 'message_update', message: { role: 'assistant', content: acc } })
+  }
+
+  // §8.2 length 三级恢复
+  async function* recoverFromLength(
+    msgs: TurnMessage[]
+  ): AsyncGenerator<StreamYield, StreamResult> {
+    let attempt = 0
+    while (attempt < 3) {
+      if (attempt === 0 && !upgradedTokens && (config.max_tokens ?? 0) < MAX_OUTPUT_TOKENS) {
+        upgradedTokens = true
+        config.max_tokens = MAX_OUTPUT_TOKENS
+        llm = buildLlm(config)
+      } else {
+        msgs.push({ role: 'user', content: RESUME_META_PROMPT } as TurnMessage)
+      }
+      attempt++
+      const r = await collect(streamOnce(msgs))
+      for (const ev of r.events) yield ev
+      msgs.push({
+        role: 'assistant',
+        content: r.value.fullContent,
+        tool_calls: r.value.wireCalls.length ? (r.value.wireCalls as unknown as TurnMessage['tool_calls']) : undefined,
+      } as TurnMessage)
+      if (r.value.reason !== 'length') return r.value
+    }
+    return { fullContent: '', wireCalls: [], reason: 'stop' }
+  }
+
+  emitEvent({ type: 'agent_start' })
+
+  outer: while (true) {
+    emitEvent({ type: 'turn_start' })
+    inner: while (true) {
+      // ① steering 注入
+      if (config.getSteeringMessages) {
+        const steering = await config.getSteeringMessages()
+        if (steering && steering.length) messages.push(...steering)
+      }
+      if (signal.aborted) {
+        outcome.stopReason = 'aborted'
+        break outer
+      }
+
+      // ② 循环顶部压缩检查（Layer 7 挂载点）
+      if (config.maybeCompact) {
+        const tokens = estimateTokens(messages, config.lastUsage)
+        const window = config.contextWindow ?? 0
+        if (window > 0 && tokens > window - 16384) {
+          const result = await config.maybeCompact({ messages, tokens }, signal)
+          if (result) {
+            messages.splice(0, messages.length, ...result.messages)
+            emitEvent({ type: 'compact_boundary', summary: result.summary, replaced: result.replaced })
+          }
+        }
+      }
+
+      // ③ 流式应答
+      const out = await collect(streamOnce(messages))
+      flushTokens(out.events)
+      const { fullContent, wireCalls, reason } = out.value
+      messages.push({
+        role: 'assistant',
+        content: fullContent,
+        tool_calls: wireCalls.length ? (wireCalls as unknown as TurnMessage['tool_calls']) : undefined,
+        stopReason: reason,
+      } as TurnMessage)
+      emitEvent({ type: 'message_end', message: messages[messages.length - 1] })
+
+      if (reason === 'aborted') {
+        outcome.stopReason = 'aborted'
+        break outer
+      }
+      if (reason === 'error') {
+        outcome.stopReason = 'error'
+        outcome.lastError = lastError
+        break outer
+      }
+
+      // ④ length 三级恢复
+      let finalCalls = wireCalls
+      if (reason === 'length') {
+        const rec = await collect(recoverFromLength(messages))
+        flushTokens(rec.events)
+        const r = rec.value
+        if (r.reason === 'aborted') {
+          outcome.stopReason = 'aborted'
+          break outer
+        }
+        if (r.reason === 'error') {
+          outcome.stopReason = 'error'
+          outcome.lastError = lastError
+          break outer
+        }
+        finalCalls = r.wireCalls
+      }
+
+      const batchCalls = toBatchCalls(finalCalls)
+      if (!batchCalls.length) break inner
+
+      // ⑤ 工具批执行（Layer 2 管道）
+      for (const tc of batchCalls) {
+        emitEvent({
+          type: 'tool_execution_start',
+          toolCallId: tc.id,
+          toolName: tc.name,
+          args: tc.args,
+        })
+      }
+      const batch = await executeToolBatch(
+        batchCalls,
+        { messages },
+        { tools: config.tools },
+        signal,
+        (id, chunk) =>
+          emitEvent({ type: 'tool_execution_update', toolCallId: id, partial: chunk })
+      )
+      for (const r of batch.results) {
+        emitEvent({
+          type: 'tool_execution_end',
+          toolCallId: r.toolCallId,
+          toolName: batchCalls.find((c) => c.id === r.toolCallId)?.name || '',
+          result: r.result,
+          isError: r.isError,
+        })
+        messages.push({ role: 'tool', content: r.result, tool_call_id: r.toolCallId } as TurnMessage)
+      }
+      if (signal.aborted) {
+        outcome.stopReason = 'aborted'
+        break outer
+      }
+      // ⑥ terminate 语义
+      if (batch.terminate) break inner
+    }
+
+    emitEvent({ type: 'turn_end', message: messages[messages.length - 1], toolResults: [] })
+    turnCount++
+    if (turnCount >= maxTurns) {
+      outcome.stopReason = 'error'
+      outcome.lastError = `maxTurns exceeded (${maxTurns})`
+      break outer
+    }
+    // 外层 followUp 检查
+    const followUps = config.getFollowUpMessages ? await config.getFollowUpMessages() : []
+    if (followUps && followUps.length) {
+      messages.push(...followUps)
+      continue outer
+    }
+    break outer
+  }
+
+  emitEvent({ type: 'agent_end', messages })
+  return outcome.messages
+}
+
+// ---- TurnAgent 有状态封装（§9.1）----
+
+export type QueueMode = 'all' | 'one-at-a-time'
+
+export type TurnListener = (event: AgentEvent) => void | Promise<void>
+
+export interface TurnAgentOptions {
+  systemPrompt: string
+  provider: string
+  base_url?: string
+  api_key?: string
+  model: string
+  temperature?: number
+  max_tokens?: number
+  tools?: AgentLoopConfig['tools']
+  maxTurns?: number
+  maxRetries?: number
+  steeringMode?: QueueMode
+}
+
+export class TurnAgent {
+  state: {
+    systemPrompt: string
+    model: string
+    messages: TurnMessage[]
+    turnCount: number
+    isStreaming: boolean
+  }
+  steeringQueue: TurnMessage[] = []
+  followUpQueue: TurnMessage[] = []
+  steeringMode: QueueMode
+
+  private listeners: TurnListener[] = []
+  private controller: AbortController | null = null
+  private idle: Promise<TurnMessage[]> = Promise.resolve([])
+  private opts: AgentLoopConfig
+
+  constructor(options: TurnAgentOptions) {
+    this.steeringMode = options.steeringMode ?? 'all'
+    this.opts = {
+      systemPrompt: options.systemPrompt,
+      provider: options.provider,
+      base_url: options.base_url,
+      api_key: options.api_key,
+      model: options.model,
+      temperature: options.temperature,
+      max_tokens: options.max_tokens,
+      tools: options.tools ?? [],
+      maxTurns: options.maxTurns,
+      maxRetries: options.maxRetries,
+      messages: [],
+      getSteeringMessages: async () => {
+        if (!this.steeringQueue.length) return []
+        if (this.steeringMode === 'one-at-a-time') return this.steeringQueue.splice(0, 1)
+        const all = [...this.steeringQueue]
+        this.steeringQueue = []
+        return all
+      },
+      getFollowUpMessages: async () => {
+        if (!this.followUpQueue.length) return []
+        if (this.steeringMode === 'one-at-a-time') return this.followUpQueue.splice(0, 1)
+        const all = [...this.followUpQueue]
+        this.followUpQueue = []
+        return all
+      },
+    }
+    this.state = {
+      systemPrompt: options.systemPrompt,
+      model: options.model,
+      messages: this.opts.messages,
+      turnCount: 0,
+      isStreaming: false,
+    }
+  }
+
+  subscribe(fn: TurnListener): () => void {
+    this.listeners.push(fn)
+    return () => {
+      this.listeners = this.listeners.filter((l) => l !== fn)
+    }
+  }
+
+  private emit(event: AgentEvent): void {
+    for (const l of this.listeners) {
+      void Promise.resolve(l(event)).catch((e) =>
+        console.error('[agent] listener error:', (e as Error).message)
+      )
+    }
+  }
+
+  steer(message: TurnMessage | string): void {
+    this.steeringQueue.push(typeof message === 'string' ? { role: 'user', content: message } : message)
+  }
+
+  followUp(message: TurnMessage | string): void {
+    this.followUpQueue.push(typeof message === 'string' ? { role: 'user', content: message } : message)
+  }
+
+  abort(): void {
+    this.controller?.abort()
+  }
+
+  reset(): void {
+    this.controller?.abort()
+    this.steeringQueue = []
+    this.followUpQueue = []
+    this.state.messages = []
+    this.state.turnCount = 0
+  }
+
+  async waitForIdle(): Promise<void> {
+    await this.idle
+  }
+
+  private runFromCurrent(): Promise<TurnMessage[]> {
+    this.controller = new AbortController()
+    const signal = this.controller.signal
+    this.state.isStreaming = true
+    const run = runTurn(this.opts, signal, (event) => this.emit(event))
+    this.idle = run.then(
+      (msgs) => {
+        this.state.messages = msgs
+        this.state.turnCount++
+        this.state.isStreaming = false
+        this.controller = null
+        return msgs
+      },
+      (e) => {
+        // handleRunFailure：合成 error/aborted assistant 消息走完事件流（§9.1）
+        const reason: TurnMessage['stopReason'] = signal.aborted ? 'aborted' : 'error'
+        const synth: TurnMessage = { role: 'assistant', content: `运行失败：${(e as Error).message}`, stopReason: reason }
+        this.state.messages.push(synth)
+        this.emit({ type: 'message_end', message: synth })
+        this.emit({ type: 'turn_end', message: synth, toolResults: [] as ToolResultEntry[] })
+        this.state.isStreaming = false
+        this.controller = null
+        return this.state.messages
+      }
+    )
+    return this.idle
+  }
+
+  async prompt(input: string | TurnMessage | TurnMessage[]): Promise<TurnMessage[]> {
+    if (this.state.isStreaming) await this.idle
+    if (typeof input === 'string') {
+      this.state.messages.push({ role: 'user', content: input } as TurnMessage)
+    } else if (Array.isArray(input)) {
+      this.state.messages.push(...input)
+    } else {
+      this.state.messages.push(input)
+    }
+    return this.runFromCurrent()
+  }
+
+  async continue(): Promise<TurnMessage[]> {
+    // §9.3 continue 语义
+    if (this.state.isStreaming) await this.idle
+    const last = this.state.messages[this.state.messages.length - 1]
+    if (last && last.role === 'assistant') {
+      if (this.steeringQueue.length) {
+        // 有 steering：循环顶部 getSteeringMessages 注入后从 context 续跑
+        return this.runFromCurrent()
+      }
+      throw new Error('continue 失败：最后一条是 assistant 且无 steering，请先 steer() 或 prompt()')
+    }
+    // 最后一条是 user/tool → 直接复用 context 续跑（不加新 prompt）
+    return this.runFromCurrent()
+  }
+}

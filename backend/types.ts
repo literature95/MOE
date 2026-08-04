@@ -105,12 +105,15 @@ export interface AgentLoopConfig {
   messages: TurnMessage[]
   tools: ToolDef[]
   provider: string
-  base_url: string
-  api_key: string
+  base_url?: string
+  api_key?: string
   model: string
   temperature?: number
   max_tokens?: number
   maxTurns?: number
+  maxRetries?: number
+  contextWindow?: number
+  lastUsage?: { input: number; inputLength: number }
   permissionMode?: PermissionMode
   beforeToolCall?: (ctx: BeforeToolCallContext, signal?: AbortSignal) => Promise<BeforeToolCallResult | undefined>
   afterToolCall?: (ctx: AfterToolCallContext, signal?: AbortSignal) => Promise<AfterToolCallResult | undefined>
