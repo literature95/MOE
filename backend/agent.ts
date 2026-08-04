@@ -9,6 +9,7 @@ import {
   savePlanFile,
   EXIT_PLAN_MODE_TOOL_NAME,
 } from './tools/plan-mode'
+import { createAgentTool } from './tools/agent-tool'
 import type { PlanModeState } from './tools/plan-mode'
 import { estimateTokens } from './models/tokens'
 import { isContextLengthError } from './store/compaction'
@@ -398,6 +399,9 @@ export interface TurnAgentOptions {
   planMode?: boolean
   sessionId?: string
   savePlan?: (plan: string) => string
+  /** §13 注入子 agent 工具（agent：递归 runTurn） */
+  agentTool?: boolean
+  workspace?: string
 }
 
 export class TurnAgent {
@@ -437,6 +441,22 @@ export class TurnAgent {
         this.planState
       )
       tools = [...tools, planTools.enterPlanModeTool, planTools.exitPlanModeTool]
+    }
+    if (options.agentTool) {
+      // §13 子 agent：父工具集（当前列表不含 agent 自身）+ 父 LLM 配置
+      const agentTool = createAgentTool({
+        llm: {
+          provider: options.provider,
+          base_url: options.base_url,
+          api_key: options.api_key,
+          model: options.model,
+          temperature: options.temperature,
+          max_tokens: options.max_tokens,
+        },
+        tools,
+        workspace: options.workspace,
+      })
+      tools = [...tools, agentTool]
     }
     this.opts = {
       systemPrompt: options.systemPrompt,

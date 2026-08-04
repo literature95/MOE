@@ -40,7 +40,8 @@
     "tools/powershell.ts",
     "tools/registry.ts",
     "tools/pipeline.ts",
-    "tools/plan-mode.ts"
+    "tools/plan-mode.ts",
+    "tools/agent-tool.ts"
   ],
   "exclude": []
 }

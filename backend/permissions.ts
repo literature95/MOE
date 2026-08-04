@@ -116,7 +116,7 @@ const READONLY_TOOLS = new Set([
   'search_web',
 ])
 
-function commandOf(toolName: string, args: Record<string, unknown>): string {
+export function commandOf(toolName: string, args: Record<string, unknown>): string {
   if (toolName === 'bash' || toolName === 'powershell' || toolName === 'shell') {
     const cmd = args.command || args.cmd
     if (typeof cmd === 'string') return cmd

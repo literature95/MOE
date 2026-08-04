@@ -13,6 +13,7 @@ import type { ChatMessage } from './store/memory'
 import { setWorkspace, ALL_TOOLS, getToolDescriptions } from './tools/registry'
 import { prepareToolBatch, executePreparedToolBatch } from './tools/pipeline'
 import { createPlanModeTools, defaultPlanAdapter, getSessionPlanState, EXIT_PLAN_MODE_TOOL_NAME } from './tools/plan-mode'
+import { createAgentTool } from './tools/agent-tool'
 import { getSkillsDir } from './paths'
 import { estimateTokens } from './models/tokens'
 import { CONTEXT_RESERVE_TOKENS, isContextLengthError } from './store/compaction'
@@ -211,12 +212,11 @@ async function* streamChat(
   }
   let llm = getLLM(llmConfig)
 
-  const toolDefs = [
-    ...(workspaceTools ?? []),
-    planTools.enterPlanModeTool,
-    planTools.exitPlanModeTool,
-  ] as unknown as LLMToolDef[]
-  const batchTools = [...(workspaceTools ?? []), planTools.enterPlanModeTool, planTools.exitPlanModeTool]
+  const baseBatchTools = [...(workspaceTools ?? []), planTools.enterPlanModeTool, planTools.exitPlanModeTool]
+  // §13 Layer 8 子 agent：父工具集（不含 agent 自身）闭包注入，避免无限递归
+  const agentTool = createAgentTool({ llm: llmConfig, tools: baseBatchTools, workspace })
+  const toolDefs = [...baseBatchTools, agentTool] as unknown as LLMToolDef[]
+  const batchTools = [...baseBatchTools, agentTool]
   const abortSignal = signal || new AbortController().signal
   let upgradedMaxTokens = false
 

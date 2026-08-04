@@ -47,6 +47,7 @@ import {
   releasePlanState,
 } from './tools/plan-mode'
 import type { PlanModeState } from './tools/plan-mode'
+import { createAgentTool, SUBAGENT_TYPES } from './tools/agent-tool'
 import type { TurnMessage, PermissionMode } from './types'
 import type { ToolDef } from './tools/workspace'
 import http from 'http'
@@ -706,6 +707,88 @@ async function main(): Promise<void> {
 
   try {
     fs.rmSync(planDir, { recursive: true })
+  } catch (_e) {
+    /* 忽略 */
+  }
+
+  // [19] 子 agent（Layer 8，§13）
+  console.log('\n[19] 子 agent（Layer 8）')
+  assert(Object.keys(SUBAGENT_TYPES).length === 3, '内置子 agent 三个')
+  assert(JSON.stringify(SUBAGENT_TYPES['explore'].tools) === JSON.stringify(['read_file', 'grep', 'glob']), 'explore 只读工具集')
+  assert(SUBAGENT_TYPES['verification'].tools === 'all' && SUBAGENT_TYPES['general-purpose'].tools === 'all', 'verification/general-purpose 全量工具')
+
+  const subResponses: string[] = []
+  const subServer = http.createServer((_req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+    res.write(subResponses.shift() || finalResp('EMPTY'))
+    res.end()
+  })
+  await new Promise<void>((r) => subServer.listen(0, '127.0.0.1', r))
+  const subUrl = `http://127.0.0.1:${(subServer.address() as { port: number }).port}`
+  const subWsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'moe-agent-ws-'))
+  const toolCallResp = (id: string, name: string, args: Record<string, unknown>) =>
+    'data: ' +
+    JSON.stringify({
+      choices: [
+        {
+          index: 0,
+          delta: { tool_calls: [{ index: 0, id, function: { name, arguments: JSON.stringify(args) } }] },
+          finish_reason: 'tool_calls',
+        },
+      ],
+    }) +
+    '\n\n'
+  const finalResp = (text: string) =>
+    'data: ' + JSON.stringify({ choices: [{ index: 0, delta: { content: text }, finish_reason: null }] }) + '\n\n' +
+    'data: ' + JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] }) + '\n\n'
+  const fakeTools: ToolDef[] = [
+    { name: 'read_file', description: 'r', parameters: {}, concurrent: true, invoke: (a) => `CONTENT-OF-${String((a as { path?: string }).path)}` },
+    { name: 'grep', description: 'g', parameters: {}, concurrent: true, invoke: () => 'GREP-HIT' },
+    { name: 'bash', description: 'b', parameters: {}, invoke: (a) => `EXEC:${String((a as { command?: string }).command)}` },
+  ]
+  const agentTool = createAgentTool({
+    llm: { provider: 'openai', base_url: subUrl, api_key: 'mock', model: 'mock-model', temperature: 0 },
+    tools: fakeTools,
+    workspace: subWsDir,
+  })
+
+  subResponses.push(toolCallResp('r1', 'read_file', { path: 'a.txt' }), finalResp('FOUND: moe-agent'))
+  let streamed = ''
+  const ar1 = String(await agentTool.invoke({ description: 'd', prompt: 'explore the code', subagent_type: 'explore' }, undefined, (chunk) => { streamed += chunk }))
+  assert(ar1.includes('[agent_start]') && ar1.includes('[agent_end]'), 'sidechain 以 agent_start/agent_end 包裹')
+  assert(ar1.includes('FOUND: moe-agent'), '子 agent 结论回传父循环')
+  assert(ar1.includes('read_file: ok'), '执行记录含工具结果')
+  assert(streamed.includes('FOUND'), '子 agent token 实时流转发')
+
+  subResponses.push(toolCallResp('b1', 'bash', { command: 'ls' }), finalResp('DONE-FILTERED'))
+  const ar2 = String(await agentTool.invoke({ description: 'd', prompt: 'run ls', subagent_type: 'explore' }))
+  assert(ar2.includes('bash: FAIL'), 'explore 不暴露 bash（Unknown tool）')
+  assert(ar2.includes('DONE-FILTERED'), '工具过滤后正常完成')
+
+  subResponses.push(toolCallResp('b2', 'bash', { command: 'rm -rf /tmp/x' }), finalResp('DONE-DENIED'))
+  const ar3 = String(await agentTool.invoke({ description: 'd', prompt: 'clean tmp', subagent_type: 'verification' }))
+  assert(ar3.includes('DONE-DENIED') && ar3.includes('bash: FAIL'), '危险命令在子 agent 内被 deny（fail-closed）')
+
+  const ar4 = String(await agentTool.invoke({ description: 'd', prompt: 'p', subagent_type: 'nope' }))
+  assert(ar4.includes('Unknown subagent_type'), '未知类型报错')
+
+  await new Promise<void>((r) => subServer.close(() => r()))
+  const agent5Server = http.createServer((_req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+    res.write('data: ' + JSON.stringify({ choices: [{ index: 0, delta: { content: 'ok' }, finish_reason: null }] }) + '\n\n')
+    res.write('data: ' + JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] }) + '\n\n')
+    res.end()
+  })
+  await new Promise<void>((r) => agent5Server.listen(0, '127.0.0.1', r))
+  const agent5Url = `http://127.0.0.1:${(agent5Server.address() as { port: number }).port}`
+  const agent5 = new TurnAgent(
+    agentOpts({ base_url: agent5Url, agentTool: true, planMode: true, permissions: new PermissionManager(permOpts({ requestTimeoutMs: 2000 })) })
+  )
+  const m5 = await agent5.prompt('hello')
+  assert(m5.length === 2 && m5[1].role === 'assistant', 'TurnAgent 注入 agent/plan 工具后正常一轮')
+  await new Promise<void>((r) => agent5Server.close(() => r()))
+  try {
+    fs.rmSync(subWsDir, { recursive: true })
   } catch (_e) {
     /* 忽略 */
   }
