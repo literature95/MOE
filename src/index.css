@@ -44,6 +44,10 @@ body,
   height: 100%;
   width: 100%;
   overflow: hidden;
+  margin: 0;
+  padding: 0;
+  border: none;
+  outline: none;
 }
 
 body {
@@ -51,7 +55,25 @@ body {
   color: var(--text);
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   -webkit-font-smoothing: antialiased;
+  user-select: none;
 }
+
+/* frameless 窗口: 所有可交互元素需要 no-drag 恢复可点击性 */
+button, input, textarea, select, a, [role="button"] {
+  -webkit-app-region: no-drag;
+  user-select: auto;
+}
+
+/* frameless 窗口边缘调整大小区域 */
+/* 这些透明区域提供调整大小的功能，替代 thickFrame */
+.resize-top { -webkit-app-region: drag; position: fixed; top: 0; left: 8px; right: 8px; height: 6px; cursor: n-resize; }
+.resize-bottom { -webkit-app-region: drag; position: fixed; bottom: 0; left: 8px; right: 8px; height: 6px; cursor: s-resize; }
+.resize-left { -webkit-app-region: drag; position: fixed; left: 0; top: 8px; bottom: 8px; width: 6px; cursor: w-resize; }
+.resize-right { -webkit-app-region: drag; position: fixed; right: 0; top: 8px; bottom: 8px; width: 6px; cursor: e-resize; }
+.resize-top-left { -webkit-app-region: drag; position: fixed; top: 0; left: 0; width: 12px; height: 12px; cursor: nw-resize; }
+.resize-top-right { -webkit-app-region: drag; position: fixed; top: 0; right: 0; width: 12px; height: 12px; cursor: ne-resize; }
+.resize-bottom-left { -webkit-app-region: drag; position: fixed; bottom: 0; left: 0; width: 12px; height: 12px; cursor: sw-resize; }
+.resize-bottom-right { -webkit-app-region: drag; position: fixed; bottom: 0; right: 0; width: 12px; height: 12px; cursor: se-resize; }
 
 ::-webkit-scrollbar {
   width: 6px;

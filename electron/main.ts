@@ -148,18 +148,16 @@ ipcMain.on('menu:popup', (_e, payload: { label: string; dx: number; dy: number }
 })
 
 function createWindow(): void {
-  Menu.setApplicationMenu(buildAppMenu())
+  Menu.setApplicationMenu(null)
   win = new BrowserWindow({
     title: 'MOE Agent',
     icon: path.join(__dirname, '..', '..', 'resources', 'icon.png'),
-    // 一体化自定义顶栏：隐藏系统标题栏，保留右上角系统窗口控制按钮（overlay）
+    // frameless: 彻底移除系统边框、菜单栏、分隔线；前端用 -webkit-app-region: drag 自定义拖动区
+    frame: false,
     titleBarStyle: 'hidden',
-    titleBarOverlay: {
-      color: '#fafafa',
-      symbolColor: '#666666',
-      height: 36,
-    },
     autoHideMenuBar: true,
+    // 移除 thickFrame 让窗口完全无边框
+    resizable: true,
     width: 1200,
     height: 800,
     minWidth: 800,
@@ -173,7 +171,20 @@ function createWindow(): void {
     backgroundColor: '#fafafa',
   })
 
-  win.once('ready-to-show', () => win!.show())
+  win.once('ready-to-show', () => {
+    win!.show()
+  })
+
+  // frameless 窗口控制 IPC
+  ipcMain.on('win:minimize', () => win!.minimize())
+  ipcMain.on('win:toggleMaximize', () => {
+    if (win!.isMaximized()) win!.unmaximize()
+    else win!.maximize()
+  })
+  ipcMain.on('win:close', () => win!.close())
+  // 同步最大化状态给前端（用于按钮图标切换）
+  win.on('maximize', () => win!.webContents.send('win:stateChange', true))
+  win.on('unmaximize', () => win!.webContents.send('win:stateChange', false))
 
   // 诊断：转发渲染进程 console / preload 错误 / 渲染进程崩溃到主进程 stdout
   win.webContents.on('console-message', (_e, _level, message) =>
@@ -192,7 +203,6 @@ function createWindow(): void {
         win!.loadFile(path.join(__dirname, '..', 'index.html'))
       })
     })
-    win.webContents.openDevTools()
   } else {
     win.loadFile(path.join(__dirname, '..', 'index.html'))
   }

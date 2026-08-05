@@ -11,6 +11,33 @@ import FileTree from '../FileTree'
 import { WebPreview } from '../chat/WebPreview'
 import { type AppConfig } from '../../store'
 
+/** 从 webkitRelativePath 列表（如 "MOE/src/index.tsx"）构建 TreeNode 树（浏览器模式 fallback） */
+function buildTreeFromRelativePaths(paths: string[]): TreeNode[] {
+  if (!paths.length) return []
+  const root: TreeNode = { name: '', type: 'dir', children: [] }
+  for (const rel of paths) {
+    const parts = rel.replace(/\\/g, '/').split('/').filter(Boolean)
+    if (parts.length === 0) continue
+    // 跳过首个根目录名（它就是选文件夹的名字，我们把它当根展示）
+    const fileParts = parts.slice(1)
+    if (fileParts.length === 0) continue
+    let node = root
+    for (let i = 0; i < fileParts.length; i++) {
+      const seg = fileParts[i]
+      const isLast = i === fileParts.length - 1
+      const isDir = !isLast
+      let child = node.children?.find((c) => c.name === seg && c.type === (isDir ? 'dir' : 'file'))
+      if (!child) {
+        child = { name: seg, type: isDir ? 'dir' : 'file', ...(isDir ? { children: [] } : {}) }
+        node.children = node.children || []
+        node.children.push(child)
+      }
+      node = child
+    }
+  }
+  return root.children || []
+}
+
 function filterTree(tree: TreeNode[], query: string): TreeNode[] {
   if (!query.trim()) return tree
   const q = query.toLowerCase()
@@ -71,30 +98,40 @@ export function EnvironmentPanel({
     canGoBack: boolean
     canGoForward: boolean
   } | null>(null)
-  const [workspaceTab, setWorkspaceTab] = useState<'folder' | 'web'>(
-    config.workspace?.startsWith('http://') || config.workspace?.startsWith('https://')
-      ? 'web'
-      : 'folder'
-  )
+  const [workspaceTab, setWorkspaceTab] = useState<'folder' | 'web'>('folder')
   const panelRef = useRef<HTMLDivElement>(null)
   const cleanupRef = useRef<(() => void) | null>(null)
   const webviewOpenedRef = useRef(false)
 
   const isWeb = config.workspace?.startsWith('http://') || config.workspace?.startsWith('https://')
+  const isElectron = !!window.electronAPI
 
   const loadTree = async () => {
-    if (!config.workspace || isWeb) return
+    const ws = config.folderWorkspace || config.workspace
+    if (!ws || isWeb) return
+    // 浏览器模式：用已上传的 webkitRelativePath 列表构建树（不依赖后端路径查询）
+    if (!isElectron && config.workspaceFiles?.length) {
+      setTree(buildTreeFromRelativePaths(config.workspaceFiles))
+      return
+    }
     setTreeLoading(true)
-    const t = await fetchFileTree(config.workspace)
-    setTree(t)
+    try {
+      const t = await fetchFileTree(ws)
+      setTree(t)
+    } catch (e) {
+      console.error('[env] loadTree failed:', e)
+      setTree([])
+    }
     setTreeLoading(false)
   }
 
   useEffect(() => {
-    if (!isWeb && config.workspace && tree.length === 0) loadTree()
-    // 仅在工作区变化时加载文件树；loadTree 未 useCallback，加入依赖会导致无限重渲染
+    const ws = config.folderWorkspace || config.workspace
+    if (!isWeb && ws) {
+      void loadTree()
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [config.workspace])
+  }, [config.folderWorkspace, config.workspace, config.workspaceFiles])
 
   useEffect(() => {
     try {
@@ -312,42 +349,20 @@ export function EnvironmentPanel({
     }
   }
 
-  // 切换 tab：不清空另一边状态，仅把生效工作区同步为该 tab 记忆的值
-  const switchTab = (tab: 'folder' | 'web') => {
-    if (tab === workspaceTab) return
-    setWorkspaceTab(tab)
-    if (tab === 'folder') {
-      // 离开网页 tab 时关闭 webview，避免遮挡；生效工作区切回文件夹
-      closeWebview()
-      if (config.folderWorkspace) {
-        setConfig({ workspace: config.folderWorkspace })
-      } else if (isWeb) {
-        // 文件夹尚未选择：清掉当前网页的生效工作区，露出选择入口
-        setConfig({ workspace: '' })
-      }
-    } else {
-      // 切到网页 tab：若有记忆的网址则重新打开
-      if (config.webWorkspace) {
-        webviewOpenedRef.current = true
-        openWebPage(config.webWorkspace)
-      } else if (!isWeb) {
-        setConfig({ workspace: '' })
-      }
-    }
-  }
-
   return (
     <div
-      className="shrink-0 w-72 border-r overflow-y-auto transition-theme"
+      className="shrink-0 w-[200px] border-r overflow-y-auto transition-theme"
       style={{
         background: 'var(--bg)',
         borderColor: 'var(--border)',
       }}
       ref={panelRef}
     >
-      <div className="p-4 space-y-4">
-        <div className="flex items-center justify-between">
-          <h2 className="font-semibold text-sm">环境</h2>
+      <div className="flex flex-col h-full p-3 gap-2">
+        <div className="flex items-center justify-between shrink-0">
+          <h2 className="font-semibold text-sm flex items-center gap-1.5">
+            <span>资源管理器</span>
+          </h2>
           <button
             onClick={() => {
               closeWebview()
@@ -360,33 +375,7 @@ export function EnvironmentPanel({
           </button>
         </div>
 
-        {/* 顶部常驻 tab：随时切换文件夹 / 网页工作空间，切换不清空另一边状态 */}
-        <div className="flex gap-1">
-          <button
-            onClick={() => switchTab('folder')}
-            className={`flex-1 py-1.5 rounded-lg text-xs transition-all ${workspaceTab === 'folder' ? 'text-white' : ''}`}
-            style={{
-              background: workspaceTab === 'folder' ? 'var(--accent)' : 'var(--card-bg)',
-              color: workspaceTab === 'folder' ? '#fff' : 'var(--text-tertiary)',
-              border: workspaceTab === 'folder' ? 'none' : '1px solid var(--border)',
-            }}
-          >
-            📁 文件夹
-          </button>
-          <button
-            onClick={() => switchTab('web')}
-            className={`flex-1 py-1.5 rounded-lg text-xs transition-all ${workspaceTab === 'web' ? 'text-white' : ''}`}
-            style={{
-              background: workspaceTab === 'web' ? 'var(--accent)' : 'var(--card-bg)',
-              color: workspaceTab === 'web' ? '#fff' : 'var(--text-tertiary)',
-              border: workspaceTab === 'web' ? 'none' : '1px solid var(--border)',
-            }}
-          >
-            🌐 网页
-          </button>
-        </div>
-
-        {/* 文件夹 tab 内容 */}
+        {/* 文件夹内容 */}
         {workspaceTab === 'folder' &&
           (!config.folderWorkspace ? (
             <div className="space-y-2">
@@ -402,232 +391,68 @@ export function EnvironmentPanel({
               </button>
             </div>
           ) : (
-            <div>
-              <div className="flex items-center justify-between mb-2">
+            <div className="flex flex-col gap-2">
+              {/* 路径 + 操作（扁平化） */}
+              <div className="flex items-center gap-1.5">
+                <span className="shrink-0 text-xs">📁</span>
                 <span
                   className="text-xs truncate flex-1"
                   style={{ color: 'var(--text-secondary)' }}
+                  title={config.folderWorkspace}
                 >
                   {config.folderWorkspace}
                 </span>
-                <div className="flex items-center gap-1 shrink-0">
-                  <button
-                    onClick={() => {
-                      setConfig({ workspace: '', folderWorkspace: '' })
-                      setTree([])
-                    }}
-                    className="text-xs px-1.5 py-0.5 rounded"
-                    style={{ background: 'var(--bg-secondary)', color: 'var(--text-tertiary)' }}
-                    title="关闭文件夹工作空间"
-                  >
-                    ✕
-                  </button>
-                  <button
-                    onClick={loadTree}
-                    disabled={treeLoading}
-                    className="text-xs px-2 py-0.5 rounded"
-                    style={{ background: 'var(--bg-secondary)', color: 'var(--text-tertiary)' }}
-                  >
-                    {treeLoading ? '...' : '刷新'}
-                  </button>
-                </div>
-              </div>
-              <div className="flex gap-1 mb-2">
                 <button
-                  onClick={() => setSearchMode('path')}
-                  className={`flex-1 py-1 rounded-lg text-[11px] ${searchMode === 'path' ? 'text-white' : ''}`}
-                  style={{
-                    background: searchMode === 'path' ? 'var(--accent)' : 'var(--bg-secondary)',
-                    color: searchMode === 'path' ? '#fff' : 'var(--text-tertiary)',
-                  }}
+                  onClick={loadTree}
+                  disabled={treeLoading}
+                  className="shrink-0 p-1 rounded hover:opacity-70 disabled:opacity-40"
+                  title="刷新"
+                  style={{ color: 'var(--text-tertiary)' }}
                 >
-                  路径
+                  <span className="text-xs">{treeLoading ? '⟳' : '⟲'}</span>
                 </button>
                 <button
-                  onClick={() => setSearchMode('content')}
-                  className={`flex-1 py-1 rounded-lg text-[11px] ${searchMode === 'content' ? 'text-white' : ''}`}
-                  style={{
-                    background: searchMode === 'content' ? 'var(--accent)' : 'var(--bg-secondary)',
-                    color: searchMode === 'content' ? '#fff' : 'var(--text-tertiary)',
+                  onClick={() => {
+                    setConfig({ workspace: '', folderWorkspace: '' })
+                    setTree([])
                   }}
+                  className="shrink-0 p-1 rounded hover:opacity-70"
+                  title="关闭工作区"
+                  style={{ color: 'var(--text-tertiary)' }}
                 >
-                  内容
+                  <span className="text-xs">✕</span>
                 </button>
               </div>
-              <div className="mb-2">
-                <input
-                  type="text"
-                  placeholder={searchMode === 'path' ? '搜索文件或路径...' : '搜索文件内容...'}
-                  value={fileSearch}
-                  onChange={(e) => handleSearch(e.target.value)}
-                  className="w-full px-2.5 py-1.5 rounded-lg border text-xs"
-                  style={{
-                    background: 'var(--bg)',
-                    color: 'var(--text)',
-                    borderColor: 'var(--border)',
-                  }}
+
+              {/* 文件树 */}
+              <div className="flex-1 min-h-0 overflow-y-auto">
+                <FileTree
+                  tree={tree}
+                  selected={selectedFiles}
+                  onSelect={handleOpenFile}
+                  onToggleSelect={toggleSelect}
+                  wsPath={config.folderWorkspace}
                 />
               </div>
-              <div className="text-[11px] mb-2" style={{ color: 'var(--text-tertiary)' }}>
-                {searchLoading
-                  ? '正在搜索...'
-                  : fileSearch.trim()
-                    ? `找到 ${searchResults.length} 条结果`
-                    : '输入关键词即可搜索文件和路径'}
-              </div>
-              <div className="max-h-[50vh] overflow-y-auto">
-                {fileSearch.trim() ? (
-                  <div className="space-y-1">
-                    {searchResults.length === 0 ? (
-                      <div className="text-xs" style={{ color: 'var(--text-tertiary)' }}>
-                        没有匹配结果
-                      </div>
-                    ) : (
-                      searchResults.map((item, idx: number) => (
-                        <button
-                          key={`${item.type}-${item.path}-${idx}`}
-                          onClick={() => handleOpenFile(item.path)}
-                          className="w-full text-left px-2 py-1.5 rounded-lg border text-xs transition-all hover:opacity-80"
-                          style={{
-                            background: 'var(--card-bg)',
-                            borderColor: 'var(--border)',
-                            color: 'var(--text)',
-                          }}
-                        >
-                          <div className="font-medium truncate">{item.name || item.path}</div>
-                          <div
-                            className="text-[10px] mt-0.5"
-                            style={{ color: 'var(--text-tertiary)' }}
-                          >
-                            {item.path}
-                          </div>
-                          {item.line != null && (
-                            <div
-                              className="text-[10px] mt-1 opacity-70"
-                              style={{ color: 'var(--text-secondary)' }}
-                            >
-                              第 {item.line} 行: {item.content}
-                            </div>
-                          )}
-                        </button>
-                      ))
-                    )}
-                  </div>
-                ) : (
-                  <div className="space-y-2">
-                    {recentFiles.length > 0 && (
-                      <div>
-                        <div
-                          className="text-[11px] font-medium mb-1"
-                          style={{ color: 'var(--text-tertiary)' }}
-                        >
-                          最近打开
-                        </div>
-                        <div className="space-y-1">
-                          {recentFiles.map((filePath) => (
-                            <button
-                              key={filePath}
-                              onClick={() => handleOpenFile(filePath)}
-                              className="w-full text-left px-2 py-1.5 rounded-lg border text-xs transition-all hover:opacity-80"
-                              style={{
-                                background: 'var(--card-bg)',
-                                borderColor: 'var(--border)',
-                                color: 'var(--text)',
-                              }}
-                            >
-                              {filePath}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-                    <FileTree
-                      tree={filterTree(tree, fileSearch)}
-                      selected={selectedFiles}
-                      onSelect={handleOpenFile}
-                      onToggleSelect={toggleSelect}
-                      wsPath={config.folderWorkspace}
-                    />
-                  </div>
-                )}
-              </div>
+
+              {/* 底部操作区 */}
               {selectedFiles.size > 0 && (
-                <button
-                  onClick={onSelectedToContext}
-                  className="w-full mt-2 py-1.5 rounded-lg text-xs text-white"
-                  style={{ background: 'var(--accent)' }}
-                >
-                  已选 {selectedFiles.size} 个 → 加入上下文
-                </button>
+                <div className="flex flex-col gap-1 shrink-0">
+                  <button
+                    onClick={onSelectedToContext}
+                    className="w-full py-1.5 rounded-lg text-xs text-white"
+                    style={{ background: 'var(--accent)' }}
+                  >
+                    已选 {selectedFiles.size} 个 → 加入上下文
+                  </button>
+                </div>
               )}
-              <button
-                onClick={() => {
-                  setConfig({ workspace: '', folderWorkspace: '' })
-                  setTree([])
-                }}
-                className="w-full mt-2 py-1 rounded-lg text-xs"
-                style={{ background: 'var(--bg-secondary)', color: 'var(--text-tertiary)' }}
-              >
-                更换文件夹
-              </button>
             </div>
           ))}
 
         {/* 网页 tab 内容 */}
         {workspaceTab === 'web' &&
-          (!config.webWorkspace ? (
-            <div className="space-y-2">
-              <div className="text-xs font-medium" style={{ color: 'var(--text-tertiary)' }}>
-                选择网页工作空间
-              </div>
-              <div className="flex gap-2">
-                <input
-                  value={webUrlInput}
-                  onChange={(e) => {
-                    setWebUrlInput(e.target.value)
-                    setWebError('')
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') setWebWorkspace()
-                  }}
-                  placeholder="输入网址或域名..."
-                  className="flex-1 px-2.5 py-1.5 rounded-lg border text-xs"
-                  style={{
-                    background: 'var(--bg)',
-                    color: 'var(--text)',
-                    borderColor: 'var(--border)',
-                  }}
-                />
-                <button
-                  onClick={setWebWorkspace}
-                  className="px-3 py-1.5 rounded-lg text-xs text-white"
-                  style={{ background: 'var(--accent)' }}
-                >
-                  打开网页
-                </button>
-              </div>
-              <div className="flex flex-wrap gap-1">
-                {[
-                  'https://www.google.com',
-                  'https://developer.mozilla.org',
-                  'https://github.com',
-                  'https://www.bing.com',
-                ].map((item) => (
-                  <button
-                    key={item}
-                    onClick={() => {
-                      setWebUrlInput(item)
-                      setWebWorkspace()
-                    }}
-                    className="px-2 py-1 rounded-full text-[10px]"
-                    style={{ background: 'var(--bg-secondary)', color: 'var(--text-tertiary)' }}
-                  >
-                    {item.replace('https://', '')}
-                  </button>
-                ))}
-              </div>
-            </div>
-          ) : (
+          (!config.webWorkspace ? null : (
             <div className="space-y-3">
               <div
                 className="rounded-lg border p-2 text-[11px] space-y-1"

@@ -22,7 +22,7 @@
 | 后端     | Node.js 原生 `http` + `net` + `fetch`/undici                | **零框架**（无 Express/Fastify/LangChain），全部 TypeScript，`tsc -b` 编译到 `dist/`                                                          |
 | 桌面     | Electron 33                                                 | 主进程 spawn 后端 daemon 子进程 + named pipe IPC；一体化自定义顶栏（logo+标题+菜单同一行，`titleBarStyle:hidden` + overlay 保留系统窗口按钮） |
 | 序列化   | CBOR（vendor pi 项目严格 RFC 8949 子集，MIT，零依赖）       | 仅用于 IPC 二进制协议；HTTP 走 JSON                                                                                                           |
-| 依赖管理 | npm                                                         |                                                                                                                                               |
+| 依赖管理 | npm（**精确锁定**：`.npmrc` `save-exact=true`，直接依赖无 `^`/`~`，`package-lock.json` 为准） |                                                                                                                                               |
 
 ### 2.2 依赖关系（架构）
 
@@ -84,7 +84,9 @@ Layer 9  store/session.ts    turn 级 save point + 崩溃恢复（resume）
 
 ### 2.3 模型兼容性
 
-内置 **62 个提供商**（[backend/models/providers.ts](backend/models/providers.ts)），按 `api_format` 分两种调用协议：
+内置 **62 个提供商**（数据源 [backend/models/providers.seed.json](backend/models/providers.seed.json)），按 `api_format` 分两种调用协议：
+
+> **提供商目录生成化**（对齐 Pi 的 `generate-models.ts` 模式）：运行时数据唯一来源是 [providers.generated.ts](backend/models/providers.generated.ts)（**禁止手改**），由 [scripts/generate-providers.mjs](scripts/generate-providers.mjs) 生成。改提供商编辑 seed JSON 后运行 `npm run generate:providers`；联网刷新易漂移字段（default_model / context_window / capabilities，从 models.dev 实时目录合并，支持 `HTTP_PROXY`/`HTTPS_PROXY` 透传）用 `npm run refresh:providers`；pre-commit 内置 `npm run check:providers` 校验 seed 与生成产物一致性，杜绝手写漂移。
 
 | `api_format`  | 协议                                                           | 代表提供商                                                                |
 | ------------- | -------------------------------------------------------------- | ------------------------------------------------------------------------- |
@@ -322,9 +324,12 @@ function configureDispatcher(config?: { proxy?; connectTimeout?; headersTimeout?
 
 **使用守则**：①浏览器/standalone 模式下不要用 `bypass`；②工作区根目录不要设为 `$HOME` 或系统盘根；③不要把 daemon 暴露到公网。详见 [TURN-BASED-LOOP.md §10](TURN-BASED-LOOP.md) 权限子系统。
 
-### 6.5 提交校验（pre-commit hook）
+### 6.5 供应链纪律与提交校验（pre-commit hook）
 
-- 仓库已配置版本化 pre-commit 钩子（`scripts/hooks/pre-commit`），提交前自动执行 `build:backend` + 全量测试套件（`test.js` 225 断言 + `verify-tools.js` 236 断言，共 461）
+- **供应链硬化**（对齐 Pi 工程纪律）：直接依赖全部精确锁定（`.npmrc` `save-exact=true`，无 `^`/`~`）；`package-lock.json` 是依赖事实基准；`.npmrc` 另设 `min-release-age=2` 拒绝解析"同日发布"的依赖（npm 11 会提示 Unknown config 属正常，行为仍生效）
+- **lockfile 闸门**：暂存 `package-lock.json` 提交时若无 `MOE_ALLOW_LOCKFILE_CHANGE=1` 环境变量则直接拒绝，依赖变更必须有意识提交
+- **hooks 换行**：`.gitattributes` 强制钩子脚本 LF（`eol=lf`），防止 Windows 检出 CRLF 破坏 `/bin/sh`
+- 仓库已配置版本化 pre-commit 钩子（`scripts/hooks/pre-commit`），提交前自动执行 `check:lockfile` + `check:providers`（seed 与生成产物一致性）+ `build:backend` + 全量测试套件（`test.js` 225 断言 + `verify-tools.js` 236 断言，共 461）
 - 启用方式（克隆后执行一次）：`git config core.hooksPath scripts/hooks`
 - 目的：杜绝修订记录"全绿"声明与实际测试结果脱节（历史教训见 TURN-BASED-LOOP.md §20 "修复"行）
 
@@ -450,7 +455,9 @@ MOE/
 │   │   └── http.ts         # http.Server + JSON + SSE（standalone 模式）
 │   ├── models/
 │   │   ├── llm.ts          # LLM 工厂（OpenAI/Anthropic 流式）+ undici 全局 Dispatcher
-│   │   ├── providers.ts    # 62 个提供商配置
+│   │   ├── providers.ts    # 提供商查询层（类型契约 + getProviderInfo/listProviders，无手写数据）
+│   │   ├── providers.seed.json    # 提供商数据源（62 家专有元数据，手改入口）
+│   │   ├── providers.generated.ts # 生成产物（由 scripts/generate-providers.mjs 生成，禁止手改）
 │   │   └── usage.ts        # Token 用量统计
 │   ├── skills/manager.ts   # 技能加载（YAML frontmatter + markdown）+ 触发匹配
 │   ├── tools/                  # 内置工具集（31 个：28 registry + agent + plan×2，见 §11）
@@ -487,12 +494,16 @@ MOE/
 │       ├── options.ts
 │       └── LICENSE
 ├── dist/                   # 编译产物（gitignore）：dist/backend/ + dist/electron/（tsc -b，含 .js + .d.ts）+ index.html + assets/（vite build）
+├── scripts/                # 生成/钩子脚本：generate-providers.mjs（提供商目录生成器，--refresh 拉 models.dev / --check 校验）+ hooks/pre-commit
 ├── resources/              # 应用资源（icon.png 应用图标，BrowserWindow icon 引用）
 ├── skills/                 # 用户技能目录（每个子目录含 SKILL.md）
 ├── eslint.config.mjs       # ESLint 9 flat config
 ├── .prettierrc.json        # Prettier 配置（单引号、无分号、2 空格、行宽 100）
 ├── tsconfig.json           # 前端 TS 配置（lib ES2022，include src）
-├── package.json            # 脚本：dev / dev:electron / build:backend / build:electron / start-backend / build / lint / format
+├── .gitignore             # 忽略 node_modules/dist/tsbuildinfo 等
+├── .gitattributes         # 钩子脚本强制 LF（防 CRLF 破坏 /bin/sh）
+├── .npmrc                 # save-exact=true + min-release-age=2（供应链硬化）
+├── package.json            # 脚本：dev / dev:electron / build:backend / build:electron / start-backend / build / generate:providers / refresh:providers / check:providers / lint / format
 ├── start-backend.js        # 独立启动后端（spawn daemon --port，HTTP 模式）
 └── README.md
 ```
@@ -510,6 +521,7 @@ MOE/
   - electron：`npx tsc --noEmit -p electron/tsconfig.json`
   - lint：`npm run lint`
   - 格式：`npm run format:check`
+  - 提供商目录：`npm run check:providers`（改动 `providers.seed.json` 后须 `npm run generate:providers` 并提交生成产物）
 - **提交规范**：Conventional Commits（`feat:` / `fix:` / `docs:` / `refactor:` 等）
 - **后续计划**：
   - `@` 提及补全（文件路径 / 技能名）

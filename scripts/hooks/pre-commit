@@ -1,8 +1,19 @@
 #!/bin/sh
-# MOE pre-commit：后端编译 + 测试套件，任一失败即阻止提交。
+# MOE pre-commit：lockfile 闸门 + 后端编译 + 测试套件，任一失败即阻止提交。
 # 启用方式（仓库根目录执行一次）：git config core.hooksPath scripts/hooks
 # 目的：TURN-BASED-LOOP.md 修订记录的"全绿"必须由本钩子背书，不可伪造。
 set -e
+echo "[pre-commit] check lockfile..."
+if git diff --cached --name-only --diff-filter=ACMR | grep -q '^package-lock.json$'; then
+  if [ -z "$MOE_ALLOW_LOCKFILE_CHANGE" ]; then
+    echo "[pre-commit] 拒绝：package-lock.json 被暂存（依赖变更须显式授权）。"
+    echo "[pre-commit] 核对 lockfile 后设置 MOE_ALLOW_LOCKFILE_CHANGE=1 再提交；无意的 lockfile 改动请 git restore --staged package-lock.json"
+    exit 1
+  fi
+  echo "[pre-commit] package-lock.json 变更已获 MOE_ALLOW_LOCKFILE_CHANGE 授权"
+fi
+echo "[pre-commit] check providers generated..."
+npm run check:providers --silent
 echo "[pre-commit] build backend..."
 npm run build:backend --silent
 echo "[pre-commit] run backend tests..."

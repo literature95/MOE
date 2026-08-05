@@ -27,7 +27,7 @@ const FILE_ICONS: Record<string, string> = {
   '.gz': '📦',
 }
 
-function getFileIcon(name: string): string {
+export function getFileIcon(name: string): string {
   const ext = name.match(/\.[^.]+$/)?.[0]?.toLowerCase()
   return ext ? FILE_ICONS[ext] || '📄' : '📄'
 }
@@ -54,7 +54,7 @@ export default function FileTree({
   wsPath?: string
 }) {
   return (
-    <div className="text-xs space-y-0.5">
+    <div className="text-xs">
       {tree.map((node) => (
         <TreeNodeRow
           key={node.name}
@@ -110,13 +110,15 @@ function TreeNodeRow({
     return (
       <div>
         <div
-          className="flex items-center gap-1 px-1 py-0.5 rounded cursor-pointer hover:opacity-70"
+          className="flex items-center gap-0.5 px-1 h-6 rounded cursor-pointer hover:opacity-70"
           style={{ color: 'var(--text-secondary)' }}
           onClick={handleToggle}
         >
-          <span>{loading ? '⟳' : open ? '▼' : '▶'}</span>
-          <span className="shrink-0 text-xs">📁</span>
-          <span className="font-medium">{node.name}</span>
+          <span className="w-3 text-center text-[10px]">
+            {loading ? '⟳' : open ? '▾' : '▸'}
+          </span>
+          <span className="shrink-0">📁</span>
+          <span className="truncate font-medium flex-1">{node.name}</span>
         </div>
         {open && children.length > 0 && (
           <div className="ml-3">
@@ -139,14 +141,20 @@ function TreeNodeRow({
 
   return (
     <div
-      className="flex items-center gap-1 px-1 py-0.5 rounded cursor-pointer hover:opacity-70"
+      className="flex items-center gap-0.5 px-1 h-6 rounded cursor-pointer"
       style={{
         color: 'var(--text)',
         background: isSelected ? 'var(--accent)' : 'transparent',
       }}
+      onMouseEnter={(e) => {
+        if (!isSelected) (e.currentTarget as HTMLElement).style.background = 'var(--card-bg)'
+      }}
+      onMouseLeave={(e) => {
+        if (!isSelected) (e.currentTarget as HTMLElement).style.background = 'transparent'
+      }}
     >
       <span
-        className="shrink-0 w-3 text-center cursor-pointer"
+        className="shrink-0 w-3 text-center cursor-pointer text-[10px]"
         onClick={(e) => {
           e.stopPropagation()
           onToggleSelect(path)
@@ -155,12 +163,15 @@ function TreeNodeRow({
       >
         {isSelected ? '◉' : '○'}
       </span>
-      <span className="shrink-0 text-xs">{getFileIcon(node.name)}</span>
+      <span className="shrink-0">{getFileIcon(node.name)}</span>
       <span className="truncate flex-1" onClick={() => onSelect(path)}>
         {node.name}
       </span>
       {node.size != null && (
-        <span style={{ color: 'var(--text-tertiary)' }}>
+        <span
+          className="text-[10px] shrink-0"
+          style={{ color: 'var(--text-tertiary)' }}
+        >
           {node.size > 1024 ? `${(node.size / 1024).toFixed(1)}k` : `${node.size}B`}
         </span>
       )}

@@ -35,6 +35,17 @@ interface ChatStreamBody {
 contextBridge.exposeInMainWorld('electronAPI', {
   openDir: () => ipcRenderer.invoke('dialog:openDir'),
   openExternal: (url: string) => ipcRenderer.invoke('shell:openExternal', url),
+  // ===== 窗口控制（frameless 顶栏自定义按钮）=====
+  window: {
+    minimize: () => ipcRenderer.send('win:minimize'),
+    toggleMaximize: () => ipcRenderer.send('win:toggleMaximize'),
+    close: () => ipcRenderer.send('win:close'),
+    onStateChange: (cb: (isMaximized: boolean) => void) => {
+      const handler = (_e: Electron.IpcRendererEvent, isMaximized: boolean) => cb(isMaximized)
+      ipcRenderer.on('win:stateChange', handler)
+      return () => ipcRenderer.removeListener('win:stateChange', handler)
+    },
+  },
   // ===== 自定义顶栏菜单弹出 =====
   menu: {
     popup: (label: string, delta: { dx: number; dy: number }) =>

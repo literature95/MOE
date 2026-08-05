@@ -9,7 +9,8 @@ import {
   type Skill,
 } from '../api'
 
-import { Zap, Settings } from 'lucide-react'
+import { Zap, Settings, Globe } from 'lucide-react'
+import WindowChrome from '../components/WindowChrome'
 import FileEditor from '../components/FileEditor'
 import { InputArea } from '../components/chat/InputArea'
 import { MessageBubble } from '../components/chat/MessageBubble'
@@ -36,6 +37,7 @@ export default function ChatPage() {
 
   const [leftOpen, setLeftOpen] = useState(false)
   const [rightOpen, setRightOpen] = useState(false)
+  const [workOpen, setWorkOpen] = useState(false)
   const [skills, setSkills] = useState<Skill[]>([])
   const [inputText, setInputText] = useState('')
   const [showModelPicker, setShowModelPicker] = useState(false)
@@ -290,6 +292,8 @@ export default function ChatPage() {
 
   return (
     <div className="h-full flex flex-col">
+      {/* frameless 自定义标题栏（仅在 Electron 中显示） */}
+      <WindowChrome />
       {/* §10.4 权限弹窗：流式循环被后端 await 阻塞期间仍可交互 */}
       {permission && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
@@ -422,14 +426,23 @@ export default function ChatPage() {
               + 新对话
             </button>
           </div>
-          {/* 右上角：设置 */}
-          <button
-            onClick={() => setRightOpen(true)}
-            className="absolute top-2 right-2 z-20 p-2 rounded-xl transition-all hover:opacity-70"
-            style={{ background: 'var(--bg-secondary)', color: 'var(--text-tertiary)' }}
-          >
-            <Settings size={18} />
-          </button>
+          {/* 右上角：网页 + 设置 */}
+          <div className="absolute top-2 right-2 z-20 flex items-center gap-1">
+            <button
+              onClick={() => setWorkOpen(true)}
+              className="p-2 rounded-xl transition-all hover:opacity-70"
+              style={{ background: 'var(--bg-secondary)', color: 'var(--text-tertiary)' }}
+            >
+              <Globe size={18} />
+            </button>
+            <button
+              onClick={() => setRightOpen(true)}
+              className="p-2 rounded-xl transition-all hover:opacity-70"
+              style={{ background: 'var(--bg-secondary)', color: 'var(--text-tertiary)' }}
+            >
+              <Settings size={18} />
+            </button>
+          </div>
           {!hasMessages ? (
             <div className="flex-1 flex items-center justify-center px-4">
               <div className="w-full max-w-2xl mx-auto text-center space-y-6">
@@ -515,6 +528,35 @@ export default function ChatPage() {
             skills={skills}
             onClose={() => setRightOpen(false)}
           />
+        )}
+        {workOpen && (
+          <aside
+            className="shrink-0 border-l flex flex-col"
+            style={{ width: '400px' }}
+          >
+            <div
+              className="flex items-center justify-between px-4 py-3 border-b shrink-0"
+              style={{ borderColor: 'var(--border)', background: 'var(--bg-secondary)' }}
+            >
+              <span className="text-sm font-semibold" style={{ color: 'var(--text)' }}>
+                工作区
+              </span>
+              <button
+                onClick={() => setWorkOpen(false)}
+                className="p-1 rounded hover:opacity-60"
+                title="关闭"
+                style={{ color: 'var(--text-tertiary)' }}
+              >
+                ✕
+              </button>
+            </div>
+            <div
+              className="flex-1 overflow-auto p-4 text-xs"
+              style={{ background: 'var(--bg)', color: 'var(--text-tertiary)' }}
+            >
+              工作区内容
+            </div>
+          </aside>
         )}
       </div>
     </div>

@@ -28,7 +28,6 @@ export default function TitleBar() {
       style={{
         ...dragStyle,
         background: 'var(--bg)',
-        borderBottom: '1px solid var(--border)',
       }}
     >
       {/* logo：inline SVG，蓝紫渐变 M 字母 */}

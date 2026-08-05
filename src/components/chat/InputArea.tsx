@@ -137,40 +137,16 @@ export function InputArea({
       <div className="flex items-center justify-between px-3 py-2 mt-2">
         <div className="flex items-center gap-2">
           <button
-            onClick={() => {
-              // 在文件夹 / 网页工作空间之间切换
-              const ws = config.workspace || ''
-              const isWeb = ws.startsWith('http://') || ws.startsWith('https://')
-              if (isWeb && config.folderWorkspace) {
-                setConfig({ workspace: config.folderWorkspace })
-              } else if (!isWeb && config.webWorkspace) {
-                setConfig({ workspace: config.webWorkspace })
-              } else {
-                // 只有一个或没有,打开环境面板设置
-                onOpenEnvironment()
-              }
-            }}
+            onClick={onOpenEnvironment}
             className="shrink-0 px-3 py-1.5 rounded-lg text-xs transition-all hover:opacity-70 flex items-center gap-1.5 max-w-[200px]"
             style={{ background: 'var(--bg-secondary)', color: 'var(--text-tertiary)' }}
-            title={config.workspace || '选择工作空间'}
+            title={config.folderWorkspace || '选择工作空间'}
           >
-            {(config.workspace || '').startsWith('http') ? (
-              <Globe size={14} />
-            ) : (
-              <Folder size={14} />
-            )}
+            <Folder size={14} />
             <span className="truncate">
               {(() => {
-                const ws = config.workspace || config.folderWorkspace || config.webWorkspace || ''
+                const ws = config.folderWorkspace || ''
                 if (!ws) return '选择工作空间'
-                // URL: 提取域名
-                if (ws.startsWith('http://') || ws.startsWith('https://')) {
-                  try {
-                    return new URL(ws).hostname
-                  } catch {
-                    return ws
-                  }
-                }
                 // 文件路径: 取最后一段作为名称
                 const parts = ws.split(/[\\/]/)
                 return parts[parts.length - 1] || ws

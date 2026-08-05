@@ -12,7 +12,6 @@ import {
 
 import { loadRoles, bootstrapRoles, type Role } from './roles'
 import ChatPage from './pages/ChatPage'
-import TitleBar from './components/TitleBar'
 
 export default function App() {
   const { dark, backendReady, setBackendReady, config, setConfig, bootstrapped, bootstrapConfig } =
@@ -67,7 +66,6 @@ export default function App() {
 
   return (
     <div className="h-full w-full flex flex-col" style={{ background: 'var(--bg)' }}>
-      <TitleBar />
       <div className="flex-1 min-h-0 overflow-hidden">
         <ChatPage />
       </div>
