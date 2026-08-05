@@ -64,20 +64,21 @@
 后端核心为分层 turn-based 循环，依赖严格向下、各层独立可测：
 
 ```text
-Layer 0  types.ts            事件/类型契约（AgentEvent / ChatEvent / ToolDef）
+Layer 0  types.ts            事件/类型契约（AgentEvent / ChatEvent / ToolDef + 6 元数据字段 + 4 分类标记）
 Layer 1  models/llm.ts       astream 流式 + stopReason + AbortSignal（fetch/读循环双重中止）
-Layer 2  tools/pipeline.ts   prepare → execute → finalize 三阶段管道（校验/并行/截断/失败当数据）
+Layer 2  tools/pipeline.ts   prepare → execute → finalize 三阶段管道（校验/并行/截断/大输出落盘/失败当数据）
 Layer 3  chat.ts             turn-based 双层循环 + length 三级恢复 + 循环顶部压缩
 Layer 4  agent.ts            runTurn 纯函数 + TurnAgent（steering/followUp 队列 + retry 退避 + continue）
-Layer 5  permissions.ts      权限决策链（危险命令硬规则 / 规则持久化 / 弹窗 / auto classifier）
+Layer 5  permissions.ts      权限决策链（危险命令硬规则 / 元数据推导 / getPath 精确越界 / isReadOnly 自动放行 / 弹窗 / auto classifier）
 Layer 6  tools/plan-mode.ts  plan mode（enter/exit 两工具：只读探索 + 计划写盘回注）
 Layer 7  store/compaction.ts 上下文压缩（固定五段摘要 + 熔断 + 反应式 413 重试）
-Layer 8  tools/agent-tool.ts 子 agent（递归 runTurn + explore/verification/general-purpose 内置）
+Layer 8  tools/agent-tool.ts 子 agent（递归 runTurn + explore/verification/general-purpose 内置 + 后台化 + 状态/取消）
 Layer 9  store/session.ts    turn 级 save point + 崩溃恢复（resume）
 ```
 
 - 循环引擎：`streamChat`（HTTP/IPC 共用）与 `runTurn`（子 agent / continue / SDK 复用）双入口
 - 事件协议：`turn_start/end`、`permission_request`（弹窗）、`tool_start/update/end`、`compact`、`agent_start/end`
+- 工具注册表：[tools/registry.ts](backend/tools/registry.ts) `registerTool()` 动态注册（内置/MCP 共用）+ `getAllTools()` 按 `isEnabled`/`needsWorkspace` 门控装配；元数据（`isReadOnly`/`planSafe`/`category`/`getPath`）驱动权限放行与 plan 模式只读集，`getReadonlyTools()`/`getPlanSafeTools()` 派生
 - 权限：`permission_mode = default / auto / bypass / plan`，危险命令任何模式不可绕过；`POST /api/permission` 响应弹窗
 - 持久化：turn 级 save point 独立于 memoryMode 始终写入，`GET /api/sessions/resume` 暴露崩溃现场，`resume=true` 续跑不走 LLM 重放
 
@@ -186,7 +187,7 @@ npm run dev:electron        # 自动 build:backend + build:electron → spawn da
 
 ### 5.1 HTTP 端点（standalone 模式）
 
-daemon 在两种传输层下暴露**同一套路由**（[backend/router.ts](backend/router.ts) 单一数据源，21 个非流式 + 1 个流式）：
+daemon 在两种传输层下暴露**同一套路由**（[backend/router.ts](backend/router.ts) 单一数据源，28 个非流式 + 1 个流式）：
 
 | 方法  | 路径                            | 入参                                                           | 出参                                                   |
 | ----- | ------------------------------- | -------------------------------------------------------------- | ------------------------------------------------------ |
@@ -194,6 +195,7 @@ daemon 在两种传输层下暴露**同一套路由**（[backend/router.ts](back
 | GET   | `/api/models/providers`         | —                                                              | `{ providers: Record<id, ProviderInfo> }`              |
 | GET   | `/api/skills`                   | —                                                              | `{ skills: Skill[] }`                                  |
 | GET   | `/api/models/usage`             | —                                                              | `UsageInfo`（by_model/by_provider/total_tokens...）    |
+| GET   | `/api/mcp/status`               | —                                                              | MCP 服务器连接状态 + 动态工具快照（见 §11.3）          |
 | GET   | `/api/config`                   | —                                                              | `ConfigData`                                           |
 | PUT   | `/api/config`                   | body: `ConfigData`                                             | `{ ok: true }`                                         |
 | PATCH | `/api/config`                   | body: partial `ConfigData`                                     | `{ ok: true, config: ConfigData }`                     |
@@ -201,6 +203,10 @@ daemon 在两种传输层下暴露**同一套路由**（[backend/router.ts](back
 | PUT   | `/api/roles`                    | body: `{ roles: RoleData[] }`                                  | `{ ok: true }`                                         |
 | GET   | `/api/messages`                 | query: `session_id`                                            | `{ messages: ChatMessage[] }`                          |
 | GET   | `/api/sessions`                 | —                                                              | `{ sessions: SessionInfo[] }`                          |
+| DELETE| `/api/sessions`                 | body: `{ session_id }`                                         | `{ ok: true }`                                         |
+| GET   | `/api/sessions/resume`          | —                                                              | `{ sessions, last_session_id? }`（崩溃现场）           |
+| DELETE| `/api/sessions/resume`          | body: `{ session_id }`                                         | `{ ok: true }`                                         |
+| POST  | `/api/sessions/import`          | body: `{ session }`                                            | `{ ok, session_id }`                                   |
 | GET   | `/api/memory/usage`             | query: `session_id?`                                           | `{ used_bytes, capacity_bytes, percent, turn_count? }` |
 | POST  | `/api/memory/compress`          | body: `{ session_id, provider?, base_url?, api_key?, model? }` | `{ ok, summary? }`                                     |
 | POST  | `/api/test`                     | body: `{ provider, base_url, api_key, model }`                 | `{ ok, latency_ms?, model?, error? }`                  |
@@ -211,6 +217,8 @@ daemon 在两种传输层下暴露**同一套路由**（[backend/router.ts](back
 | GET   | `/api/workspace/read`           | query: `ws_path, file_path`                                    | `{ content, error }`                                   |
 | POST  | `/api/workspace/write`          | body: `{ ws_path, file_path, content }`                        | `{ ok, error }`                                        |
 | GET   | `/api/web/fetch`                | query: `url`                                                   | `{ title, content, blocks, error }`                    |
+| POST  | `/api/permission`               | body: `{ request_id, permission }`                             | 响应工具调用权限弹窗（allow/ask/deny）                 |
+| GET   | `/api/permissions`              | —                                                              | `{ rules, mode }`（持久化权限规则）                    |
 | POST  | `/api/chat`                     | body: `{ message, session_id, config }`                        | SSE 流（见 5.3）                                       |
 
 > IPC 模式下：非流式走 `call` → `response`；`/api/chat` 走 `stream:start` + `event`+ + `stream:end`。
@@ -299,6 +307,26 @@ function configureDispatcher(config?: { proxy?; connectTimeout?; headersTimeout?
 - **`shell:openExternal`**：仅允许 `http(s)://`，阻止 `file://` 等协议
 - **数据流**：所有数据本地存储；API key 明文存于 `~/.moe-agent/config.json`；**仅与用户配置的 LLM 提供商通信**，无任何遥测/上报
 - **CORS**：HTTP 传输层对 loopback 开放必要头，仅本机访问
+
+### 6.4 威胁模型（必读）
+
+> MOE Agent 是**单机个人工具**，安全设计以"本机用户可信"为前提，不是面向公网/多租户的服务。下列风险边界需使用者知晓：
+
+| 风险面                         | 现状                                                                 | 说明                                                                                                                                                                 |
+| ------------------------------ | -------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **HTTP 端口无鉴权**            | daemon 监听 `127.0.0.1:8720`，无 token 校验                          | 本机任意进程/网页均可调 `/api/chat` 驱动其执行 bash/写文件。浏览器场景务必保持 loopback 绑定；公网部署前须自加鉴权反代                                               |
+| **bypass 权限模式**            | `permissionMode='bypass'` 时所有工具放行（含硬规则危险命令除外）     | 等同于将 shell 完全交给 LLM，仅在隔离环境/可信任务时启用；配合 HTTP 无鉴权时是**远程命令执行通道**                                                                   |
+| **prompt 注入 → 本地文件外泄** | `@file:` 引用、`web_fetch` 结果可被模型读入上下文                    | 已对 `@file:` 做工作区 containment 校验（`compaction.collectFileAttachments`）、sessionId 路径穿越净化（`store/io.sanitizeSessionId`）；但仍建议敏感目录单独开工作区 |
+| **API key 明文存储**           | `~/.moe-agent/config.json`                                           | 依赖本机文件权限保护，不进 git；多用户机器自行 `chmod 600`                                                                                                           |
+| **危险命令权限**               | `rm`/`del`/`format`/`git reset --hard` 等硬规则任何模式弹窗（§10.1） | 弹窗 60s 超时 → `default` 模式回退 `deny` 安全默认                                                                                                                   |
+
+**使用守则**：①浏览器/standalone 模式下不要用 `bypass`；②工作区根目录不要设为 `$HOME` 或系统盘根；③不要把 daemon 暴露到公网。详见 [TURN-BASED-LOOP.md §10](TURN-BASED-LOOP.md) 权限子系统。
+
+### 6.5 提交校验（pre-commit hook）
+
+- 仓库已配置版本化 pre-commit 钩子（`scripts/hooks/pre-commit`），提交前自动执行 `build:backend` + 全量测试套件（`test.js` 225 断言 + `verify-tools.js` 236 断言，共 461）
+- 启用方式（克隆后执行一次）：`git config core.hooksPath scripts/hooks`
+- 目的：杜绝修订记录"全绿"声明与实际测试结果脱节（历史教训见 TURN-BASED-LOOP.md §20 "修复"行）
 
 ---
 
@@ -414,8 +442,8 @@ MOE/
 │   ├── tsconfig.json       # 后端 TS 编译配置（include backend/**/*.ts，含 vendor/cbor/）
 │   ├── daemon.ts           # 统一入口：--pipe / --port 分发到传输层
 │   ├── protocol.ts         # 协议 v2 帧编解码 + CBOR + 消息工厂
-│   ├── router.ts           # 共享 dispatcher（21 个非流式路由，pipe/http 共用）
-│   ├── chat.ts             # streamChat 流式核心（上下文解析 + 工具调用 + 记忆）
+│   ├── router.ts           # 共享 dispatcher（28 个非流式路由，pipe/http 共用）
+│   ├── chat.ts             # streamChat 流式核心（上下文解析 + 工具调用 + 记忆 + cron executor 装配）
 │   ├── paths.ts            # 项目路径解析（向上查 package.json 定位根，解析 skills/ 目录）
 │   ├── transports/
 │   │   ├── pipe.ts         # named pipe + CBOR（Electron 模式）
@@ -425,12 +453,34 @@ MOE/
 │   │   ├── providers.ts    # 62 个提供商配置
 │   │   └── usage.ts        # Token 用量统计
 │   ├── skills/manager.ts   # 技能加载（YAML frontmatter + markdown）+ 触发匹配
-│   ├── tools/workspace.ts  # 工作区工具（路径校验防越界）
+│   ├── tools/                  # 内置工具集（31 个：28 registry + agent + plan×2，见 §11）
+│   │   ├── registry.ts         # 工具注册表（registerTool 动态注册 + getAllTools 门控装配）
+│   │   ├── pipeline.ts         # prepare→execute→finalize 管道 + 大输出落盘
+│   │   ├── workspace.ts        # write_file / edit_file（路径校验 + mtime 陈旧拒绝 + diff）
+│   │   ├── read-file.ts        # 多模态 read_file（图片/PDF/ipynb + offset/limit/pages）
+│   │   ├── grep.ts             # rg 驱动 grep（JS 兜底 + 全参数透传）
+│   │   ├── glob.ts             # 递归 glob
+│   │   ├── bash.ts             # bash（只读命令自动放行 + 后台 job + runShell 共享）
+│   │   ├── powershell.ts       # powershell（仅 Windows isEnabled）
+│   │   ├── web-fetch.ts        # web_fetch（prompt 必填）
+│   │   ├── web-search.ts       # web_search（allowed/blocked_domains 过滤）
+│   │   ├── git-tools.ts        # git_status / git_diff / git_log / git_commit
+│   │   ├── notebook-edit.ts    # .ipynb 编辑（replace/insert/delete）
+│   │   ├── screenshot.ts       # 截屏（主屏 / headless url）
+│   │   ├── tasks.ts            # task_create/get/list/update/stop（~/.moe-agent/tasks.json）
+│   │   ├── cron.ts             # cron_create/list/delete + 调度器
+│   │   ├── ask-user.ts         # ask_user（复用权限弹窗通道）
+│   │   ├── agent-tool.ts       # agent（递归子代理 + 后台化）+ agent_get_status / agent_cancel
+│   │   ├── plan-mode.ts        # enter/exit_plan_mode
+│   │   ├── diff.ts             # LCS 行级 diff（write_file/edit_file 输出侧）
+│   │   ├── mcp.ts              # MCP 静态工具 + 动态注册 mcp__server__tool
+│   │   └── mcp-client.ts       # MCP JSON-RPC 2.0 over stdio 客户端
 │   ├── store/
-│   │   ├── io.ts           # 原子 JSON 读写（临时文件 + rename）
+│   │   ├── io.ts           # 原子 JSON 读写（临时文件 + rename）+ sessionId 净化
 │   │   ├── config.ts       # 配置存储 + 字段级合并（models 按 id upsert）
 │   │   └── memory.ts       # 会话记忆 + 摘要压缩
-│   ├── test.ts             # 后端冒烟测试脚本
+│   ├── test.ts             # 后端冒烟测试脚本（225 断言）
+│   ├── verify-tools.ts     # 工具适配验证脚本（236 断言：元数据一致性 + 动态注册 + 落盘 + MCP 端到端）
 │   └── vendor/cbor/        # CBOR 编解码（pi 项目严格 RFC 8949 子集，MIT，零依赖）
 │       ├── encoder.ts
 │       ├── decoder.ts
@@ -467,4 +517,54 @@ MOE/
   - 文件编辑器语法高亮
   - 多会话管理（重命名、删除、导出）
   - 技能市场与插件体系
-  - 代理环境变量透传（`HTTP_PROXY` → undici Dispatcher）
+  - LSP 集成 / Worktree 隔离（暂缓，见 §11.4）
+- **已完成里程碑**：内置工具集扩展（12 → 31 工具 + MCP 动态工具，分 5 阶段，详见 [plan.md](plan.md) 与 §11）；代理环境变量透传（`HTTP_PROXY`/`HTTPS_PROXY` → undici Dispatcher，见 §8.1）
+
+---
+
+## 11. 内置工具集（31 静态 + MCP 动态）
+
+> 设计范式对齐 Claude Code：每个工具带 6 项元数据（`validateInput`/`isReadOnly`/`isDestructive`/`getPath`/`isEnabled`/`maxResultSizeChars`）+ 4 项分类标记（`category`/`planSafe`/`needsWorkspace`/`visualInput`），权限与 plan 放行由元数据推导，不再硬编码字符串集合。注册表 [tools/registry.ts](backend/tools/registry.ts) `getAllTools()` 按 `isEnabled`/`needsWorkspace` 门控装配。
+
+### 11.1 工具清单
+
+| 类别 | 工具 | 说明 |
+| --- | --- | --- |
+| 文件 | `read_file` `write_file` `edit_file` `notebook_edit` | 多模态读（图片/PDF/ipynb）；写/编辑输出侧行级 diff；edit 必须先 read + mtime 陈旧拒绝 + `replace_all` |
+| 搜索 | `grep` `glob` | rg 驱动 + JS 兜底，全参数透传（`-A/-B/-C/-i/-n/type/glob/output_mode/head_limit/offset`） |
+| Shell | `bash` `powershell` | 共享 `runShell`；只读命令（git status/ls/pwd）自动放行；后台 job（上限 3）+ 大输出落盘；powershell 仅 Windows `isEnabled` |
+| 执行 | `git_status` `git_diff` `git_log` `git_commit` | git 四件套，`git_commit` spawn 参数数组防注入 |
+| Web | `web_fetch` `web_search` | `web_fetch` 的 `prompt` 必填；`web_search` 支持 `allowed_domains`/`blocked_domains` |
+| 任务 | `task_create` `task_get` `task_list` `task_update` `task_stop` | 落盘 `~/.moe-agent/tasks.json` |
+| 自动化 | `cron_create` `cron_list` `cron_delete` | 5 段 cron 解析 + 调度器，executor 由 `chat.ts` 注入后台 `runTurn` |
+| 编排 | `agent` `agent_get_status` `agent_cancel` | 递归子代理（explore/verification/general-purpose）+ 后台化（并发 3）+ 状态/取消 |
+| 提问 | `ask_user` | 复用权限弹窗 `wait/respond` 通道，questions 1-4 项，60s 超时回退 |
+| Plan | `enter_plan_mode` `exit_plan_mode` | 只读探索 + 计划写盘回注（exit 须权限链 allow） |
+| GUI | `screenshot` | 无 url=主屏 CopyFromScreen PNG；有 url=headless Edge/Chrome；默认 ask |
+| MCP | `mcp_list_resources` `mcp_read_resource` `mcp__*`（动态） | 见 §11.3 |
+
+### 11.2 权限矩阵
+
+权限级别由元数据 + [permissions.ts](backend/permissions.ts) `decide()` 决策链推导（显式覆盖 ∪ 元数据合并）：
+
+| 级别 | 工具 |
+| --- | --- |
+| readonly + planSafe + 子代理可见 | `read_file` `grep` `glob` `web_fetch` `web_search` `git_status` `git_diff` `git_log` `task_get` `task_list` `agent_get_status` |
+| 工作区内 allow（写） | `write_file` `edit_file` `notebook_edit` `task_create` `task_update` |
+| 默认 ask | `git_commit` `task_stop` `agent_cancel` `screenshot` `cron_create` `cron_delete` `exit_plan_mode` 全部 `mcp__*` |
+| 无条件 allow | `enter_plan_mode` `ask_user` |
+| 现有决策链（危险命令硬规则 + ask） | `bash` `powershell` `agent`（含后台） |
+
+> `getPath` 元数据提供精确路径判定，取代旧版 `hasPathEscape` 猜参数；`isReadOnly` 命中时权限引擎自动放行（bash 的 git status/ls 等）。plan 模式仅放行 `planSafe` 集，写/执行类一律要求批准。
+
+### 11.3 MCP 动态工具（stdio）
+
+- **协议**：[mcp-client.ts](backend/tools/mcp-client.ts) 实现 JSON-RPC 2.0 over stdio（newline 帧），完成 `initialize` 握手 + 请求超时 + stderr 尾巴 + 断连 `rejectAll`
+- **配置**：优先 `.moe/mcp.json`（项目级），回退 `~/.moe-agent/mcp.json`（用户级）；参考 `.moe/mcp.json.example`
+- **动态注册**：[mcp.ts](backend/tools/mcp.ts) `ensureMcp()` 幂等异步装配，`registerServerTools()` 把服务器 `listTools` 结果注册为 `mcp__<服务器>__<工具>`（inputSchema → parameters 直映射）；MCP 工具**一律默认 ask**（不入安全集），**子代理不可见**（`category:'mcp'` 过滤）
+- **管理 UI**：设置面板 MCP tab（[McpTab.tsx](src/components/settings/McpTab.tsx)）显示配置路径 / 连接状态 / 动态工具；后端 `GET /api/mcp/status` 快照
+- **端到端测试**：[scripts/mock-mcp-server.js](backend/scripts/mock-mcp-server.js) 提供 echo/add 工具 + resources，`verify-tools.js` [18] 段覆盖
+
+### 11.4 明确不做（暂缓）
+
+LSP 集成、Worktree 隔离、伪终端、TodoWrite（由 task 工具覆盖）、ToolSearch（工具少无收益）、Sleep/Proactive/Brief、ConfigTool、SendMessage/Team/swarm、图片处理全套、REPL。

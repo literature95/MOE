@@ -1,5 +1,9 @@
 // Layer 2 工具管道：prepare → execute → finalize 三阶段（见 TURN-BASED-LOOP.md §7）
 // 失败当数据：任何异常都转成 isError 结果文本，不让异常打断循环
+import fs from 'fs'
+import os from 'os'
+import path from 'path'
+import { randomBytes } from 'crypto'
 import type {
   ToolDef,
   TurnMessage,
@@ -11,6 +15,26 @@ import type {
   AfterToolCallResult,
 } from '../types'
 import { truncateHead, truncateTail } from '../truncate'
+
+// 大输出落盘（阶段 0）：maxResultSizeChars 超限 → 写入 os.tmpdir()/moe-persisted，返回预览+路径
+function persistLargeOutput(toolName: string, result: string): string {
+  const dir = path.join(os.tmpdir(), 'moe-persisted')
+  try {
+    fs.mkdirSync(dir, { recursive: true })
+    const file = path.join(
+      dir,
+      `${toolName}-${Date.now()}-${randomBytes(4).toString('hex')}.txt`
+    )
+    fs.writeFileSync(file, result, 'utf-8')
+    const preview = result.slice(0, 800)
+    return (
+      `[output persisted] ${file} (${result.length} chars)\n` +
+      `<preview>\n${preview}${result.length > 800 ? '\n...[preview truncated]' : ''}\n</preview>`
+    )
+  } catch (_e) {
+    return result // 落盘失败回退原结果（由 truncate 接管）
+  }
+}
 
 export type PreparedToolCall =
   | { kind: 'prepared'; tool: ToolDef; args: Record<string, unknown> }
@@ -140,6 +164,10 @@ export async function finalizeExecutedToolCall(
       if (r.content !== undefined) out.result = r.content
       if (r.terminate !== undefined) out.terminate = r.terminate
     }
+  }
+  // 大输出落盘优先于截断（落盘成功后返回预览短文本，截断逻辑对其无影响）
+  if (toolDef?.maxResultSizeChars && !out.isError && out.result.length > toolDef.maxResultSizeChars) {
+    out.result = persistLargeOutput(toolDef.name, out.result)
   }
   if (toolDef && toolDef.truncate && toolDef.truncate !== 'none' && !out.isError && out.result.length > 0) {
     out.result = toolDef.truncate === 'head' ? truncateHead(out.result) : truncateTail(out.result)

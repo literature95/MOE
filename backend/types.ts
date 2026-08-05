@@ -53,6 +53,17 @@ export type ChatEvent =
   | { type: 'permission_request'; request_id: string; name: string; args: Record<string, unknown>; reason: string }
   | { type: 'compact'; summary: string; replaced: number }
 
+export type ToolCategory =
+  | 'file'
+  | 'search'
+  | 'shell'
+  | 'exec'
+  | 'web'
+  | 'agent'
+  | 'task'
+  | 'system'
+  | 'mcp'
+
 export interface ToolDef {
   name: string
   description: string
@@ -66,6 +77,27 @@ export interface ToolDef {
   truncate?: 'head' | 'tail' | 'none'
   checkPermissions?: (args: Record<string, unknown>) => 'allow' | 'ask' | 'deny'
   prepareArguments?: (args: Record<string, unknown>) => Record<string, unknown>
+  // ===== 阶段 0 扩展：元数据化（全部可选，向后兼容）=====
+  /** 参数校验：返回错误信息（非 null 即拒绝调用） */
+  validateInput?: (args: Record<string, unknown>) => string | null
+  /** 只读判定：权限引擎消费，命中时自动放行（bash 的 git status/ls 等） */
+  isReadOnly?: (args: Record<string, unknown>) => boolean
+  /** 不可逆操作标记（删除/覆盖/发送） */
+  isDestructive?: boolean
+  /** 权限引擎精确路径判定：取代 hasPathEscape 猜参数 */
+  getPath?: (args: Record<string, unknown>) => string | null
+  /** 门控：平台/env/依赖不满足时从装配集剔除 */
+  isEnabled?: () => boolean
+  /** 输出超过该字符数时落盘为 persisted-output，返回预览+路径 */
+  maxResultSizeChars?: number
+  /** 工具分类（UI 分组/权限推导用） */
+  category?: ToolCategory
+  /** plan 模式放行（只读工具应置 true） */
+  planSafe?: boolean
+  /** 需要工作区：无工作区时从装配集剔除 */
+  needsWorkspace?: boolean
+  /** 多模态输入标记（图片/PDF/ipynb） */
+  visualInput?: boolean
 }
 
 export type PermissionMode = 'default' | 'auto' | 'bypass' | 'plan'

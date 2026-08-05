@@ -22,7 +22,7 @@ import { loadSkillsFromDir } from './skills/manager'
 import { getSkillsDir } from './paths'
 import { respondPermission, getPermissionManager } from './permissions'
 import { releasePlanState } from './tools/plan-mode'
-import { getResumeStatus } from './store/session'
+import { getResumeStatus, clearActiveTurn } from './store/session'
 
 // ===== workspace 目录树辅助 =====
 
@@ -213,6 +213,13 @@ async function dispatch(req: DispatchRequest): Promise<DispatchResult> {
     return { status: 200, data: getUsage() }
   }
 
+  // ===== MCP 状态（阶段 4）=====
+  if (p === '/api/mcp/status' && method === 'GET') {
+    const { getMcpStatus } = require('./tools/mcp') as typeof import('./tools/mcp')
+    const cfg = loadConfig() as { workspace?: string }
+    return { status: 200, data: getMcpStatus(cfg.workspace || undefined) }
+  }
+
   // ===== 配置 =====
   if (p === '/api/config' && method === 'GET') {
     return { status: 200, data: loadConfig() }
@@ -273,6 +280,14 @@ async function dispatch(req: DispatchRequest): Promise<DispatchResult> {
         last_message: status.lastMessage,
       },
     }
+  }
+
+  // 用户选择放弃恢复 → 清理 activeTurn，避免下次仍提示
+  if (p === '/api/sessions/resume' && method === 'DELETE') {
+    const sid = q.session_id || ''
+    if (!sid) return { status: 200, data: { ok: false, error: 'missing session_id' } }
+    clearActiveTurn(sid)
+    return { status: 200, data: { ok: true } }
   }
 
   // 导入记忆：body 为消息数组，生成新 sessionId 落盘，避免覆盖既有会话

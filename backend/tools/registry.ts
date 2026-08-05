@@ -1,18 +1,28 @@
 // 工具注册表:统一汇编所有内置工具
 // - 新 grep(rg 驱动)替换旧 grep
 // - 新 glob(递归)替换旧 list_files
-// - 保留 read_file/write_file/edit_file(原有,已验证可用)
+// - 新 read_file(多模态)替换旧 read_file
+// - write_file/edit_file 在 workspace.ts 升级为异步版
 // - 新增 web_fetch/web_search/bash/powershell
-import { WORKSPACE_TOOLS, setWorkspace, _resolve, type ToolDef } from './workspace'
+import { WORKSPACE_TOOLS, setWorkspace, getWorkspace, _resolve, type ToolDef } from './workspace'
 import { grepTool } from './grep'
 import { globTool } from './glob'
+import { readFileTool } from './read-file'
 import { webFetchTool } from './web-fetch'
 import { webSearchTool } from './web-search'
 import { bashTool } from './bash'
 import { powershellTool } from './powershell'
+import { GIT_TOOLS } from './git-tools'
+import { notebookEditTool } from './notebook-edit'
+import { screenshotTool } from './screenshot'
+import { createTaskTools } from './tasks'
+import { createCronTools } from './cron'
+import { askUserTool } from './ask-user'
+import { agentGetStatusTool, agentCancelTool } from './agent-tool'
+import { MCP_STATIC_TOOLS } from './mcp'
 
-// 旧 grep/list_files 被新版同名替换,从旧数组剔除避免重复
-const REPLACED_NAMES = new Set(['grep', 'list_files'])
+// 旧 grep/list_files/read_file 被新版同名替换,从旧数组剔除避免重复
+const REPLACED_NAMES = new Set(['grep', 'list_files', 'read_file'])
 const keptOldTools = WORKSPACE_TOOLS.filter((t) => !REPLACED_NAMES.has(t.name))
 
 // Layer 2 并发/截断标志（见 TURN-BASED-LOOP.md §7.3）
@@ -29,21 +39,74 @@ const FLAGS: Record<string, { concurrent?: boolean; truncate?: 'head' | 'tail' |
 }
 
 const baseTools: ToolDef[] = [
+  readFileTool, // 多模态 + 分页
   grepTool, // rg 驱动,JS 兜底
   globTool, // 递归 glob + {ts,tsx}
-  ...keptOldTools, // read_file, write_file, edit_file
+  ...keptOldTools, // write_file, edit_file
   webFetchTool,
   webSearchTool,
   bashTool,
   powershellTool,
+  ...GIT_TOOLS, // git_status/git_diff/git_log/git_commit（阶段 2）
+  notebookEditTool, // .ipynb 编辑（阶段 2）
+  screenshotTool, // 截屏（阶段 2）
+  ...createTaskTools(), // task_create/get/list/update/stop（阶段 3）
+  ...createCronTools(), // cron_create/list/delete（阶段 3）
+  askUserTool, // 提问（阶段 3）
+  agentGetStatusTool, // 后台 agent 状态（阶段 3）
+  agentCancelTool, // 取消后台 agent（阶段 3）
+  ...MCP_STATIC_TOOLS, // mcp_list_resources/mcp_read_resource（阶段 4）
 ]
 
-export const ALL_TOOLS: ToolDef[] = baseTools.map((t) => ({ ...t, ...FLAGS[t.name] }))
+// ===== 注册表（阶段 0）：动态注册 + 门控装配 =====
+
+const registered = new Map<string, ToolDef>()
+
+/** 动态注册工具（内置/MCP/插件共用入口） */
+export function registerTool(tool: ToolDef): void {
+  registered.set(tool.name, tool)
+}
+
+/** 反注册工具（MCP 断开/测试清理用） */
+export function unregisterTool(name: string): void {
+  registered.delete(name)
+}
+
+for (const t of baseTools) {
+  registerTool({ ...t, ...FLAGS[t.name] })
+}
+
+/**
+ * 实时装配：isEnabled 门控 + needsWorkspace 过滤。
+ * workspace 缺省时取全局工作区（setWorkspace 设置）。
+ * 动态注册（MCP）后调用即反映最新工具集。
+ */
+export function getAllTools(workspace?: string): ToolDef[] {
+  const ws = workspace ?? getWorkspace() ?? undefined
+  return [...registered.values()].filter(
+    (t) => (t.isEnabled?.() ?? true) && (!t.needsWorkspace || !!ws)
+  )
+}
+
+/** 兼容旧引用：模块加载时的注册表快照（无门控过滤） */
+export const ALL_TOOLS: ToolDef[] = [...registered.values()]
+
+/** 静态只读集推导：planSafe 或搜索类（供权限引擎合并） */
+export function getReadonlyTools(tools: ToolDef[] = getAllTools()): Set<string> {
+  return new Set(
+    tools.filter((t) => t.planSafe || t.category === 'search').map((t) => t.name)
+  )
+}
+
+/** plan 模式放行集推导 */
+export function getPlanSafeTools(tools: ToolDef[] = getAllTools()): Set<string> {
+  return new Set(tools.filter((t) => t.planSafe).map((t) => t.name))
+}
 
 /**
  * 生成工具描述文本(注入 system prompt 用)
  */
-export function getToolDescriptions(tools: ToolDef[] = ALL_TOOLS): string {
+export function getToolDescriptions(tools: ToolDef[] = getAllTools()): string {
   return tools.map((t) => `- \`${t.name}\`: ${t.description}`).join('\n')
 }
 
@@ -57,7 +120,7 @@ export async function executeToolCall(tc: {
 }): Promise<[string, boolean]> {
   const name = tc.name || ''
   const args = tc.args || {}
-  for (const t of ALL_TOOLS) {
+  for (const t of getAllTools()) {
     if (t.name === name) {
       try {
         const result = await t.invoke(args)

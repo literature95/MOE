@@ -1,7 +1,10 @@
-// 工作区文件工具：照搬 backend/tools/workspace.py
+// 工作区文件工具：read_file 独立于 read-file.ts（多模态），write_file/edit_file 就地升级
 // @tool 装饰器 → 普通函数 + JSON Schema parameters（供 OpenAI tools 字段使用）
 import fs from 'fs'
 import path from 'path'
+import { lineDiff, createdSummary, unchangedSummary } from './diff'
+import { markRead, lastReadStamp } from './read-file'
+import type { ToolDef } from '../types'
 
 let _workspaceRoot: string | null = null
 
@@ -10,6 +13,11 @@ function setWorkspace(p: string): void {
   if (!fs.existsSync(_workspaceRoot)) {
     fs.mkdirSync(_workspaceRoot, { recursive: true })
   }
+}
+
+/** 当前工作区（registry 门控与权限判定用；未设置时返回 null） */
+function getWorkspace(): string | null {
+  return _workspaceRoot
 }
 
 /**
@@ -28,25 +36,53 @@ function _resolve(relPath: string): string {
 
 // ===== 工具实现 =====
 
-function readFile(args: { path: string }): string {
-  return fs.readFileSync(_resolve(args.path), 'utf-8')
-}
-
-function writeFile(args: { path: string; content: string }): string {
+async function writeFile(args: { path: string; content: string }): Promise<string> {
   const full = _resolve(args.path)
+  let oldText: string | null = null
+  try {
+    oldText = fs.readFileSync(full, 'utf-8')
+  } catch (_e) {
+    /* 文件不存在 */
+  }
   fs.mkdirSync(path.dirname(full), { recursive: true })
   fs.writeFileSync(full, args.content, 'utf-8')
-  return 'ok'
+  markRead(full)
+  if (oldText === null) return 'ok\n' + createdSummary(args.path).diff
+  if (oldText === args.content) return 'ok\n' + unchangedSummary().diff
+  const diff = lineDiff(oldText, args.content)
+  return `ok\n[diff]\n${diff}`
 }
 
-function editFile(args: { path: string; old: string; new: string }): string {
+async function editFile(args: {
+  path: string
+  old: string
+  new: string
+  replace_all?: boolean
+}): Promise<string> {
   const full = _resolve(args.path)
-  const content = fs.readFileSync(full, 'utf-8')
-  if (!content.includes(args.old)) {
-    throw new Error(`Pattern not found in ${args.path}`)
+  if (!fs.existsSync(full)) throw new Error(`File not found: ${args.path} (must read before edit)`)
+  const stat = fs.statSync(full)
+  // 必须先 read + mtime/size 双指纹校验拒绝陈旧编辑
+  const lastRead = lastReadStamp(full)
+  if (lastRead === undefined) {
+    throw new Error(`File not read: ${args.path} — must call read_file first`)
   }
-  fs.writeFileSync(full, content.replace(args.old, args.new), 'utf-8')
-  return 'ok'
+  if (lastRead.mtimeMs !== stat.mtimeMs || lastRead.size !== stat.size) {
+    throw new Error(`File changed since read: ${args.path} — re-read before editing`)
+  }
+  const content = fs.readFileSync(full, 'utf-8')
+  let replaced: string
+  if (args.replace_all) {
+    if (!content.includes(args.old)) throw new Error(`Pattern not found in ${args.path}`)
+    replaced = content.split(args.old).join(args.new)
+  } else {
+    if (!content.includes(args.old)) throw new Error(`Pattern not found in ${args.path}`)
+    replaced = content.replace(args.old, args.new)
+  }
+  fs.writeFileSync(full, replaced, 'utf-8')
+  markRead(full)
+  const diff = lineDiff(content, replaced)
+  return `ok\n[diff]\n${diff}`
 }
 
 function listFiles(args: { pattern?: string }): string {
@@ -89,68 +125,23 @@ function _matchGlob(name: string, pattern: string): boolean {
   return re.test(name)
 }
 
-function grep(args: { pattern: string; include?: string }): string {
-  const include = args.include || '*.py'
-  if (_workspaceRoot === null) return '[]'
-  const results: Array<{ file: string; line: number; content: string }> = []
-  const files: string[] = []
-  _rglob(_workspaceRoot, include, files)
-  for (const f of files) {
-    let content: string
-    try {
-      content = fs.readFileSync(f, 'utf-8')
-    } catch (_e) {
-      continue
-    }
-    const lines = content.split(/\r?\n/)
-    for (let i = 0; i < lines.length; i++) {
-      if (lines[i].includes(args.pattern)) {
-        results.push({
-          file: path.relative(_workspaceRoot, f).replace(/\\/g, '/'),
-          line: i + 1,
-          content: lines[i].trim(),
-        })
-      }
-    }
-  }
-  return JSON.stringify(results)
-}
-
 // ===== 工具定义 =====
+// 注意：read_file 由 read-file.ts 提供（多模态），write_file/edit_file 升级为异步版在此定义，
+// list_files 保留（同步向后兼容，registry 中由 glob 取代）
 
-interface ToolDef {
-  name: string
-  description: string
-  parameters: Record<string, unknown>
-  // 支持 async 工具(rg/shell/fetch);同步工具返回 string 仍兼容(await 非 Promise 无副作用)
-  invoke: (
-    args: Record<string, unknown>,
-    signal?: AbortSignal,
-    onPartial?: (chunk: string) => void
-  ) => string | Promise<string>
-  // Layer 2 扩展字段（全部可选，旧工具不改也能跑，见 TURN-BASED-LOOP.md §7）
-  concurrent?: boolean
-  truncate?: 'head' | 'tail' | 'none'
-  checkPermissions?: (args: Record<string, unknown>) => 'allow' | 'ask' | 'deny'
-  prepareArguments?: (args: Record<string, unknown>) => Record<string, unknown>
+function _getPath(args: Record<string, unknown>): string | null {
+  try {
+    return _resolve(String(args.path || ''))
+  } catch (_e) {
+    return null
+  }
 }
 
 const WORKSPACE_TOOLS: ToolDef[] = [
   {
-    name: 'read_file',
-    description: 'Read a file from the workspace. path is relative to workspace root.',
-    parameters: {
-      type: 'object',
-      properties: {
-        path: { type: 'string', description: 'Relative path to the file' },
-      },
-      required: ['path'],
-    },
-    invoke: readFile as (args: Record<string, unknown>) => string,
-  },
-  {
     name: 'write_file',
-    description: 'Write content to a file in the workspace. Creates parent directories if needed.',
+    description:
+      'Write content to a file in the workspace. Creates parent directories if needed. Returns line-level diff when the file existed.',
     parameters: {
       type: 'object',
       properties: {
@@ -159,21 +150,35 @@ const WORKSPACE_TOOLS: ToolDef[] = [
       },
       required: ['path', 'content'],
     },
-    invoke: writeFile as (args: Record<string, unknown>) => string,
+    category: 'file',
+    needsWorkspace: true,
+    truncate: 'none',
+    getPath: _getPath,
+    invoke: writeFile as (args: Record<string, unknown>) => string | Promise<string>,
   },
   {
     name: 'edit_file',
-    description: "Replace 'old' text with 'new' text in a file in the workspace.",
+    description:
+      "Replace 'old' text with 'new' text in a workspace file. Requires read_file first (stale-edit guard by mtime); replace_all replaces every occurrence. Returns line-level diff.",
     parameters: {
       type: 'object',
       properties: {
         path: { type: 'string', description: 'Relative path to the file' },
         old: { type: 'string', description: 'Text to find' },
         new: { type: 'string', description: 'Replacement text' },
+        replace_all: {
+          type: 'boolean',
+          description: 'Replace all occurrences (default: first only)',
+          default: false,
+        },
       },
       required: ['path', 'old', 'new'],
     },
-    invoke: editFile as (args: Record<string, unknown>) => string,
+    category: 'file',
+    needsWorkspace: true,
+    truncate: 'none',
+    getPath: _getPath,
+    invoke: editFile as (args: Record<string, unknown>) => string | Promise<string>,
   },
   {
     name: 'list_files',
@@ -186,24 +191,10 @@ const WORKSPACE_TOOLS: ToolDef[] = [
     },
     invoke: listFiles as (args: Record<string, unknown>) => string,
   },
-  {
-    name: 'grep',
-    description: 'Search for a pattern in workspace files matching include glob. Returns JSON array.',
-    parameters: {
-      type: 'object',
-      properties: {
-        pattern: { type: 'string', description: 'Text pattern to search' },
-        include: { type: 'string', description: 'File glob (default *.py)', default: '*.py' },
-      },
-      required: ['pattern'],
-    },
-    invoke: grep as (args: Record<string, unknown>) => string,
-  },
 ]
 
-// 同步版:仅迭代旧 5 个同步工具(read_file/write_file/edit_file/list_files/grep)。
-// 异步工具(grep-rg/web/bash)走 registry.ts 的 async executeToolCall。
-// 保留此函数供 test.ts 等同步测试使用,向后兼容。
+// 同步版:仅迭代旧 list_files(向后兼容旧调用方)。
+// 异步工具(read_file/write_file/edit_file/grep/glob/web/bash...)走 registry.ts 的 async executeToolCall。
 function executeToolCall(tc: { name: string; args?: Record<string, unknown> }): [string, boolean] {
   const name = tc.name || ''
   const args = tc.args || {}
@@ -220,5 +211,5 @@ function executeToolCall(tc: { name: string; args?: Record<string, unknown> }): 
   return [`Unknown tool: ${name}`, false]
 }
 
-export { setWorkspace, WORKSPACE_TOOLS, executeToolCall, _resolve }
-export type { ToolDef }
+export { setWorkspace, getWorkspace, WORKSPACE_TOOLS, executeToolCall, _resolve }
+export type { ToolDef } from '../types'

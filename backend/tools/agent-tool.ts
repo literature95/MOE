@@ -1,9 +1,45 @@
 // Layer 8 子 Agent（见 TURN-BASED-LOOP.md §13）：前台递归调用 runTurn，sidechain 以 agent_start/agent_end 包裹记录
+// 阶段 1：model/name 参数 + run_in_background 后台化（并发上限 3，立即返回 agent_id）
 import type { AgentEvent, AgentLoopConfig, ToolDef, TurnMessage } from '../types'
 import { runTurn } from '../agent'
 import { isDangerousCommand, hasPathEscape, commandOf } from '../permissions'
 
 export const AGENT_TOOL_NAME = 'agent'
+const MAX_BG_AGENTS = 3
+
+export interface BgAgentRecord {
+  id: string
+  type: string
+  name?: string
+  status: 'running' | 'done' | 'error'
+  startedAt: number
+  finishedAt?: number
+  result?: string
+}
+
+// 后台 agent 管理器（agent_get_status/agent_cancel 等阶段 3 工具消费）
+const bgAgents = new Map<string, BgAgentRecord>()
+
+export function listBgAgents(): BgAgentRecord[] {
+  return [...bgAgents.values()]
+}
+
+export function getBgAgent(id: string): BgAgentRecord | undefined {
+  return bgAgents.get(id)
+}
+
+export function cancelBgAgent(id: string): boolean {
+  const rec = bgAgents.get(id)
+  if (!rec || rec.status !== 'running') return false
+  rec.status = 'error'
+  rec.finishedAt = Date.now()
+  rec.result = '[agent cancelled]'
+  return true
+}
+
+function newBgId(): string {
+  return `agent-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
+}
 
 export interface SubAgentDef {
   name: string
@@ -17,7 +53,7 @@ export const SUBAGENT_TYPES: Record<string, SubAgentDef> = {
   explore: {
     name: 'explore',
     description: '代码库探索（只读）',
-    tools: ['read_file', 'grep', 'glob'],
+    tools: ['read_file', 'grep', 'glob', 'git_status', 'git_diff', 'git_log'],
     systemPrompt:
       'You are an explore agent. Thoroughly explore the codebase using read_file, grep and glob only. ' +
       'Identify relevant files, patterns and architectural approaches. ' +
@@ -83,7 +119,13 @@ export function createAgentTool(opts: AgentToolOptions): ToolDef {
         description: { type: 'string', description: 'Subtasks summary (brief context, no prompt)' },
         prompt: { type: 'string', description: 'Full instructions for the subagent' },
         subagent_type: { type: 'string', enum: ['explore', 'verification', 'general-purpose'] },
-        run_in_background: { type: 'boolean', description: 'Reserved: run in background (v1 runs foreground)' },
+        model: { type: 'string', description: '覆盖默认模型(可选)' },
+        name: { type: 'string', description: '子任务显示名(可选,记录用)' },
+        run_in_background: {
+          type: 'boolean',
+          description: '后台运行不阻塞主循环,立即返回 agent_id(并发上限 3)',
+          default: false,
+        },
       },
       required: ['description', 'prompt', 'subagent_type'],
     },
@@ -92,11 +134,14 @@ export function createAgentTool(opts: AgentToolOptions): ToolDef {
     invoke: async (args, signal, onPartial) => {
       const def = SUBAGENT_TYPES[String(args.subagent_type || 'general-purpose')]
       if (!def) return `Unknown subagent_type: ${args.subagent_type}. Use: explore, verification, general-purpose`
-      // §13.1 工具过滤：只暴露定义声明的工具集
+      // §13.1 工具过滤：只暴露定义声明的工具集；mcp__* 一律对子代理隐藏
       const subTools =
-        def.tools === 'all' ? opts.tools : opts.tools.filter((t) => def.tools.includes(t.name))
+        def.tools === 'all'
+          ? opts.tools.filter((t) => t.category !== 'mcp')
+          : opts.tools.filter((t) => def.tools.includes(t.name) && t.category !== 'mcp')
       const messages: TurnMessage[] = [{ role: 'user', content: String(args.prompt || '') }]
       const transcript: AgentEvent[] = []
+      const model = args.model ? String(args.model) : opts.llm.model
       const subConfig: AgentLoopConfig = {
         systemPrompt: def.systemPrompt,
         messages,
@@ -104,7 +149,7 @@ export function createAgentTool(opts: AgentToolOptions): ToolDef {
         provider: opts.llm.provider,
         base_url: opts.llm.base_url || '',
         api_key: opts.llm.api_key || '',
-        model: opts.llm.model,
+        model,
         temperature: opts.llm.temperature ?? 0.7,
         max_tokens: opts.llm.max_tokens,
         maxTurns: opts.maxTurns ?? 200,
@@ -117,8 +162,44 @@ export function createAgentTool(opts: AgentToolOptions): ToolDef {
           onPartial?.(event.message.content)
         }
       }
+
+      // ===== 后台模式：立即返回 agent_id =====
+      if (args.run_in_background === true) {
+        if (bgAgents.size >= MAX_BG_AGENTS) {
+          return `too many background agents (max ${MAX_BG_AGENTS}): ${[...bgAgents.values()]
+            .filter((b) => b.status === 'running')
+            .map((b) => b.id)
+            .join(', ')}`
+        }
+        const id = newBgId()
+        const rec: BgAgentRecord = {
+          id,
+          type: def.name,
+          name: args.name ? String(args.name) : undefined,
+          status: 'running',
+          startedAt: Date.now(),
+        }
+        bgAgents.set(id, rec)
+        const bgSignal = new AbortController().signal
+        void (async () => {
+          try {
+            const newMessages = await runTurn(subConfig, bgSignal, () => {})
+            rec.result = formatSubAgentResult(def.name, newMessages, transcript)
+            rec.status = 'done'
+          } catch (e) {
+            rec.result = `Subagent failed: ${(e as Error).message}`
+            rec.status = 'error'
+          }
+          rec.finishedAt = Date.now()
+        })()
+        return `[background agent started] id=${id} type=${def.name}${rec.name ? ` name=${rec.name}` : ''}\n(status via agent_get_status in a later phase; concurrent max ${MAX_BG_AGENTS})`
+      }
+
       try {
-        await runTurn(subConfig, signal || new AbortController().signal, emit)
+        // runTurn 内部 [...config.messages] 拷贝（agent.ts），必须用返回值取会话增量，
+        // 否则闭包里的 messages 永远只有初始 prompt，结论回传为空（§13.1）
+        const newMessages = await runTurn(subConfig, signal || new AbortController().signal, emit)
+        return formatSubAgentResult(def.name, newMessages, transcript)
       } catch (e) {
         transcript.push({
           type: 'agent_end',
@@ -127,9 +208,61 @@ export function createAgentTool(opts: AgentToolOptions): ToolDef {
         const err = e as Error
         return `Subagent failed: ${err.message}`
       }
-      return formatSubAgentResult(def.name, messages, transcript)
     },
   }
+}
+
+export const agentGetStatusTool: ToolDef = {
+  name: 'agent_get_status',
+  description: '查看后台 agent 状态(running/done/error)与结果。只读。',
+  parameters: {
+    type: 'object',
+    properties: {
+      agent_id: { type: 'string', description: '后台 agent id(agent run_in_background 返回)' },
+    },
+    required: ['agent_id'],
+  },
+  category: 'agent',
+  planSafe: true,
+  concurrent: true,
+  truncate: 'head',
+  invoke(args) {
+    const id = String(args.agent_id || '')
+    const rec = getBgAgent(id)
+    if (!rec) return `agent not found: ${id}`
+    return JSON.stringify(
+      {
+        id: rec.id,
+        type: rec.type,
+        name: rec.name,
+        status: rec.status,
+        startedAt: rec.startedAt,
+        finishedAt: rec.finishedAt ?? null,
+        result: rec.result ?? null,
+      },
+      null,
+      2
+    )
+  },
+}
+
+export const agentCancelTool: ToolDef = {
+  name: 'agent_cancel',
+  description: '取消运行中的后台 agent。需用户批准。',
+  parameters: {
+    type: 'object',
+    properties: {
+      agent_id: { type: 'string', description: '后台 agent id' },
+    },
+    required: ['agent_id'],
+  },
+  category: 'agent',
+  truncate: 'none',
+  invoke(args) {
+    const id = String(args.agent_id || '')
+    if (!cancelBgAgent(id)) return `agent not found or not running: ${id}`
+    return `[agent cancelled] ${id}`
+  },
 }
 
 // sidechain 记录：摘要 + 关键结论 + 执行记录，agent_start/agent_end 包裹（§13.1）

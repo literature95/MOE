@@ -41,7 +41,17 @@
     "tools/registry.ts",
     "tools/pipeline.ts",
     "tools/plan-mode.ts",
-    "tools/agent-tool.ts"
+    "tools/agent-tool.ts",
+    "tools/read-file.ts",
+    "tools/diff.ts",
+    "tools/git-tools.ts",
+    "tools/notebook-edit.ts",
+    "tools/screenshot.ts",
+    "tools/tasks.ts",
+    "tools/cron.ts",
+    "tools/ask-user.ts",
+    "tools/mcp-client.ts",
+    "tools/mcp.ts"
   ],
   "exclude": []
 }

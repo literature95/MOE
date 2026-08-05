@@ -3,6 +3,7 @@
 // SSE 解析复用前端 api.ts 的 fetch + ReadableStream reader + 'data: ' 行解析模式
 import { getProviderInfo } from './providers'
 import type { ApiFormat } from './providers'
+import type { ToolDef } from '../types'
 
 // ===== 类型定义 =====
 
@@ -22,12 +23,6 @@ interface ToolCall {
   id: string
   name: string
   args: Record<string, unknown>
-}
-
-interface ToolDef {
-  name: string
-  description: string
-  parameters: Record<string, unknown>
 }
 
 type StopReason = 'stop' | 'length' | 'tool_calls' | 'error' | 'aborted'

@@ -5,6 +5,10 @@ dist/
 *.log
 .dbg/
 
+# verify-tools 测试夹具（运行后由 cleanPath 自动清理，此处兜底防崩溃残留入 git）
+_verify_*
+.verify/
+
 # TS 编译产物（统一输出到 dist/，源码目录只有 .ts）
 dist/
 *.tsbuildinfo

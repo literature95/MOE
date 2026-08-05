@@ -15,6 +15,9 @@ import { setWorkspace, ALL_TOOLS, getToolDescriptions } from './tools/registry'
 import { prepareToolBatch, executePreparedToolBatch } from './tools/pipeline'
 import { createPlanModeTools, defaultPlanAdapter, getSessionPlanState, EXIT_PLAN_MODE_TOOL_NAME } from './tools/plan-mode'
 import { createAgentTool } from './tools/agent-tool'
+import { setCronExecutor } from './tools/cron'
+import { runTurn } from './agent'
+import type { AgentLoopConfig } from './types'
 import { getSkillsDir } from './paths'
 import { estimateTokens } from './models/tokens'
 import { CONTEXT_RESERVE_TOKENS, isContextLengthError } from './store/compaction'
@@ -189,6 +192,9 @@ async function* streamChat(
     setWorkspace(workspace)
     workspaceTools = ALL_TOOLS
     workspaceToolDesc = getToolDescriptions(workspaceTools)
+    // 阶段 4 MCP：异步连接 .moe/mcp.json 配置的服务器（幂等,失败仅告警）
+    const { ensureMcp } = await import('./tools/mcp')
+    void ensureMcp(workspace).catch((e) => console.warn(`[mcp] 初始化失败: ${(e as Error).message}`))
   }
 
   const memoryMode = config.memory_mode || 'off'
@@ -245,6 +251,18 @@ async function* streamChat(
             }),
         })
       : undefined
+  // ask_user 工具内发起的请求复用同一弹窗通道（仅生产路径：单例 manager）
+  if (!config.permissions) {
+    getPermissionManager().setExternalOnRequest((req) =>
+      permissionQueue.push({
+        type: 'permission_request',
+        request_id: req.requestId,
+        name: req.toolName,
+        args: (req.args || {}) as Record<string, unknown>,
+        reason: req.reason,
+      })
+    )
+  }
   // §11 exit_plan_mode 批准标记：仅当权限链 allow 时才允许写盘退出（未启用权限系统时安全降级）
   const permissionHook = basePermissionHook
     ? async (ctx: { toolCall: { id: string; name: string; args: unknown }; messages: unknown[] }, sig?: AbortSignal) => {
@@ -255,6 +273,24 @@ async function* streamChat(
         return d
       }
     : undefined
+  // cron 到期执行器：后台 runTurn 独立跑（复用当前 llm 配置与权限链）
+  setCronExecutor((job) => {
+    const subConfig: AgentLoopConfig = {
+      systemPrompt:
+        'You are a scheduled automation agent. Execute the scheduled prompt, then report the outcome concisely.',
+      messages: [{ role: 'user', content: job.prompt }],
+      tools: batchTools,
+      provider: llmConfig.provider,
+      base_url: llmConfig.base_url || '',
+      api_key: llmConfig.api_key || '',
+      model: llmConfig.model,
+      maxTurns: 50,
+      beforeToolCall: permissionHook,
+    }
+    void runTurn(subConfig, new AbortController().signal, () => {}).catch((e) => {
+      console.warn('[cron] job failed:', (e as Error).message)
+    })
+  })
 
   let assistantReply = ''
   let runError = ''

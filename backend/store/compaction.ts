@@ -135,6 +135,9 @@ export async function collectFileAttachments(
     let found = ''
     for (const root of roots) {
       const full = path.resolve(root, relPath)
+      // 防路径穿越：@file: 引用可能来自不可信内容（如 web_fetch 结果），
+      // 解析后必须仍在 root 内，否则可读取任意本地文件并注入 LLM 上下文（外泄风险）
+      if (full !== root && !full.startsWith(root + path.sep)) continue
       if (fs.existsSync(full) && fs.statSync(full).isFile()) {
         try {
           const content = fs.readFileSync(full, 'utf-8')

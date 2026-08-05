@@ -1,0 +1,10 @@
+#!/bin/sh
+# MOE pre-commit：后端编译 + 测试套件，任一失败即阻止提交。
+# 启用方式（仓库根目录执行一次）：git config core.hooksPath scripts/hooks
+# 目的：TURN-BASED-LOOP.md 修订记录的"全绿"必须由本钩子背书，不可伪造。
+set -e
+echo "[pre-commit] build backend..."
+npm run build:backend --silent
+echo "[pre-commit] run backend tests..."
+node dist/backend/test.js
+echo "[pre-commit] OK"

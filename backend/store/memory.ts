@@ -3,7 +3,7 @@
 import fs from 'fs'
 import path from 'path'
 import os from 'os'
-import { readJson, writeJson } from './io'
+import { readJson, writeJson, sanitizeSessionId } from './io'
 
 const _MAX_BYTES = 1_048_576 // 1MB
 const _SESSIONS_DIR = path.join(os.homedir(), '.moe-agent', 'sessions')
@@ -31,7 +31,7 @@ interface MemoryUsage {
 function _sessionPath(sessionId: string, dir?: string): string {
   const d = dir || _SESSIONS_DIR
   fs.mkdirSync(d, { recursive: true })
-  return path.join(d, `${sessionId}.json`)
+  return path.join(d, `${sanitizeSessionId(sessionId)}.json`)
 }
 
 // 格式感知归一化：Layer 9 结构化文件（{turns, activeTurn, summary}）→ 当前上下文消息

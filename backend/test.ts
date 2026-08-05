@@ -3,7 +3,7 @@
 import fs from 'fs'
 import path from 'path'
 import os from 'os'
-import { readJson, writeJson } from './store/io'
+import { readJson, writeJson, sanitizeSessionId } from './store/io'
 import { mergeConfig } from './store/config'
 import {
   saveMessages,
@@ -17,19 +17,39 @@ import {
   matchTriggers,
   _parseSimpleYaml,
 } from './skills/manager'
-import { setWorkspace, executeToolCall } from './tools/workspace'
+import { setWorkspace, executeToolCall as syncExec } from './tools/workspace'
+import {
+  executeToolCall as registryExec,
+  getAllTools,
+  registerTool,
+  getReadonlyTools,
+  getPlanSafeTools,
+  executeToolCall,
+} from './tools/registry'
 import { listProviders, getProviderInfo } from './models/providers'
 import { recordUsage, getUsage } from './models/usage'
 import { getLLM } from './models/llm'
 import { extractChoices } from './chat'
 import { truncateHead, truncateTail } from './truncate'
-import { executeToolBatch, validateToolArguments } from './tools/pipeline'
+import {
+  executeToolBatch,
+  validateToolArguments,
+  finalizeExecutedToolCall,
+} from './tools/pipeline'
+import { isReadOnlyCommand } from './tools/bash'
+import { TaskStore, createTaskTools } from './tools/tasks'
+import { CronStore, createCronTools, cronMatches, scanDueJobs, setCronExecutor } from './tools/cron'
+import { askUserTool } from './tools/ask-user'
+import { agentGetStatusTool, agentCancelTool, getBgAgent } from './tools/agent-tool'
+import { McpClient } from './tools/mcp-client'
+import { registerExternalServer, resetMcpForTest, isMcpTool, parseMcpToolName, waitForMcpTools } from './tools/mcp'
 import { TurnAgent, withRetry, retryBackoffMs, isRetryableError } from './agent'
 import {
   createCompactor,
   findCutPoint,
   resolveContextWindow,
   isContextLengthError,
+  collectFileAttachments,
 } from './store/compaction'
 import {
   PermissionManager,
@@ -55,9 +75,9 @@ import {
   clearActiveTurn,
   getResumeStatus,
   readSessionFile,
+  sessionPath,
 } from './store/session'
-import type { TurnMessage, PermissionMode } from './types'
-import type { ToolDef } from './tools/workspace'
+import type { TurnMessage, PermissionMode, ToolDef } from './types'
 import http from 'http'
 
 let pass = 0
@@ -168,17 +188,17 @@ async function main(): Promise<void> {
   fs.mkdirSync(wsDir, { recursive: true })
   fs.writeFileSync(path.join(wsDir, 'hello.txt'), 'Hello World')
   setWorkspace(wsDir)
-  const [readResult, readOk] = executeToolCall({ name: 'read_file', args: { path: 'hello.txt' } })
+  const [readResult, readOk] = await registryExec({ name: 'read_file', args: { path: 'hello.txt' } })
   assert(readOk && readResult === 'Hello World', 'read_file 读取工作区文件')
-  const [, writeOk] = executeToolCall({
+  const [, writeOk] = await registryExec({
     name: 'write_file',
     args: { path: 'new.txt', content: '写入内容' },
   })
   assert(writeOk && fs.readFileSync(path.join(wsDir, 'new.txt'), 'utf-8') === '写入内容', 'write_file 写入工作区文件')
-  const [listResult, listOk] = executeToolCall({ name: 'list_files', args: { pattern: '*' } })
+  const [listResult, listOk] = syncExec({ name: 'list_files', args: { pattern: '*' } })
   const listArr = JSON.parse(listResult)
   assert(listOk && listArr.length === 2, 'list_files 列出文件')
-  const [, denyOk] = executeToolCall({ name: 'read_file', args: { path: '../secret.txt' } })
+  const [, denyOk] = await registryExec({ name: 'read_file', args: { path: '../secret.txt' } })
   assert(!denyOk, '越界路径被拒绝')
 
   // 7. providers
@@ -516,8 +536,9 @@ async function main(): Promise<void> {
   const compResult = await compactor.maybeCompact({ messages: compMsgs, tokens: 5000 }, undefined)
   assert(compResult !== undefined, '超阈值触发压缩')
   if (compResult) {
-    assert(compResult.replaced === 3 && compResult.messages[0].role === 'user', 'boundary 消息 + replaced 计数')
-    assert(compResult.messages[0].content.startsWith('[Context compressed: 3 messages'), 'boundary 文案格式')
+    // keepTokens=700、每条 filler ≈168 tokens → 尾部保留 5 条，前 14 条被摘要（findCutPoint 实测语义）
+    assert(compResult.replaced === 14 && compResult.messages[0].role === 'user', 'boundary 消息 + replaced 计数')
+    assert(compResult.messages[0].content.startsWith('[Context compressed: 14 messages'), 'boundary 文案格式')
     assert(compResult.messages[0].content.includes('## Key Decisions'), '摘要为固定五段结构')
     assert(compResult.messages[compResult.messages.length - 1].content.includes('attachment content line 1'), '@file 附件重新读取注入')
   }
@@ -722,7 +743,7 @@ async function main(): Promise<void> {
   // [19] 子 agent（Layer 8，§13）
   console.log('\n[19] 子 agent（Layer 8）')
   assert(Object.keys(SUBAGENT_TYPES).length === 3, '内置子 agent 三个')
-  assert(JSON.stringify(SUBAGENT_TYPES['explore'].tools) === JSON.stringify(['read_file', 'grep', 'glob']), 'explore 只读工具集')
+  assert(JSON.stringify(SUBAGENT_TYPES['explore'].tools) === JSON.stringify(['read_file', 'grep', 'glob', 'git_status', 'git_diff', 'git_log']), 'explore 只读工具集')
   assert(SUBAGENT_TYPES['verification'].tools === 'all' && SUBAGENT_TYPES['general-purpose'].tools === 'all', 'verification/general-purpose 全量工具')
 
   const subResponses: string[] = []
@@ -827,13 +848,14 @@ async function main(): Promise<void> {
   assert(f4.turns.length === 1 && f4.turns[0].messages.length === 2, '旧版纯数组归一化为单条 turn')
   // memory.ts 格式感知（loadMessages 读结构化文件 → activeTurn 优先；saveMessages 保持结构）
   saveActiveTurn('mem-s1', 2, [slog('q2')], sessDir)
+  saveSummary('mem-s1', '## Goal\nkept across saveMessages', sessDir)
   const l1 = loadMessages('mem-s1', sessDir)
   assert(l1.length === 1 && l1[0].content === 'q2', 'loadMessages 读 activeTurn 现场')
   saveMessages('mem-s1', [{ role: 'user', content: 'n1' }], sessDir)
   const l2 = loadMessages('mem-s1', sessDir)
   assert(l2.length === 1 && l2[0].content === 'n1', 'saveMessages 后仍可读回')
   const f5 = readSessionFile('mem-s1', sessDir)
-  assert(f5.summary !== null, 'saveMessages 保留结构化格式（summary 不丢）')
+  assert(f5.summary !== null && f5.summary.text.includes('kept across saveMessages'), 'saveMessages 保留结构化格式（summary 不丢）')
   saveMessages('legacy-2', [{ role: 'user', content: 'x' }], sessDir)
   const l3 = loadMessages('legacy-2', sessDir)
   assert(l3.length === 1 && l3[0].content === 'x', '纯数组文件读写保持旧格式兼容')
@@ -847,6 +869,159 @@ async function main(): Promise<void> {
   } catch (_e) {
     /* 忽略 */
   }
+
+  // [21] 安全回归：sessionId 路径穿越 + @file 附件越界读取
+  console.log('\n[21] 安全回归（路径穿越防护）')
+  const sanitized = sanitizeSessionId('../../etc/passwd')
+  assert(!sanitized.includes('/') && !sanitized.includes('\\'), 'sessionId 净化去除路径分隔符')
+  const evilPath = sessionPath('../../evil', sessDir)
+  assert(evilPath.startsWith(path.resolve(sessDir) + path.sep), 'sessionPath 不会逃逸 sessions 目录')
+  assert(path.basename(evilPath) !== 'evil.json', '恶意 sessionId 被改写')
+  // @file: 附件恢复不得读取 root 之外的文件
+  const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'moe-outside-'))
+  fs.writeFileSync(path.join(outsideDir, 'secret.txt'), 'TOP SECRET', 'utf-8')
+  const insideDir = path.join(outsideDir, 'ws')
+  fs.mkdirSync(insideDir, { recursive: true })
+  const leakMsgs: TurnMessage[] = [{ role: 'user', content: 'read @file:../secret.txt' }]
+  const leaked = await collectFileAttachments(leakMsgs, insideDir)
+  assert(!leaked.includes('TOP SECRET'), '@file:../ 越界引用被拒绝')
+  const okMsgs: TurnMessage[] = [{ role: 'user', content: 'read @file:inner.txt' }]
+  fs.writeFileSync(path.join(insideDir, 'inner.txt'), 'INNER OK', 'utf-8')
+  const okAttach = await collectFileAttachments(okMsgs, insideDir)
+  assert(okAttach.includes('INNER OK'), '工作区内 @file 引用正常读取')
+  try {
+    fs.rmSync(outsideDir, { recursive: true })
+  } catch (_e) {
+    /* 忽略 */
+  }
+
+  // [22] 阶段 0：注册表元数据 + 门控 + 大输出落盘
+  console.log('\n[22] 工具注册表元数据（阶段 0）')
+  const probeT: ToolDef = { name: '_t_probe', description: 'probe', parameters: {}, invoke: () => 'ok' }
+  registerTool(probeT)
+  assert(getAllTools().some((t) => t.name === '_t_probe'), 'registerTool 动态注册后可见')
+  const gatedT: ToolDef = { name: '_t_gated', description: 'g', parameters: {}, invoke: () => 'x', isEnabled: () => false }
+  registerTool(gatedT)
+  assert(!getAllTools().some((t) => t.name === '_t_gated'), 'isEnabled=false 被门控剔除')
+  const wsT: ToolDef = { name: '_t_ws', description: 'w', parameters: {}, invoke: () => 'x', needsWorkspace: true }
+  registerTool(wsT)
+  assert(
+    !getAllTools('').some((t) => t.name === '_t_ws') && getAllTools(tmpDir).some((t) => t.name === '_t_ws'),
+    'needsWorkspace 工具依赖工作区是否存在（显式空串=无工作区）'
+  )
+  assert(getReadonlyTools() instanceof Set && getPlanSafeTools() instanceof Set, '元数据派生函数返回 Set')
+  const bigT: ToolDef = { name: '_t_big', description: 'b', parameters: {}, invoke: () => 'x'.repeat(2000), maxResultSizeChars: 500 }
+  const bigFinal = await finalizeExecutedToolCall(
+    { kind: 'executed', result: 'y'.repeat(2000), isError: false, terminate: false },
+    { id: 'p1', name: '_t_big', args: {} },
+    { messages: [] },
+    { tools: [bigT] },
+    bigT,
+    new AbortController().signal
+  )
+  assert(bigFinal.result.includes('[output persisted]'), 'maxResultSizeChars 超限结果落盘为预览+路径')
+
+  // [23] 阶段 1：工具升级（只读判定 / 分片 / mtime 陈旧拒绝 / replace_all）
+  console.log('\n[23] 阶段 1 工具升级')
+  assert(isReadOnlyCommand('git status') && isReadOnlyCommand('ls -la'), 'bash 只读命令判定')
+  assert(!isReadOnlyCommand('rm -rf /') && !isReadOnlyCommand('git push origin main') && !isReadOnlyCommand('cat a > b'), '破坏性/重定向非只读')
+  fs.writeFileSync(path.join(wsDir, 'l1.txt'), Array.from({ length: 10 }, (_, i) => `r${i + 1}`).join('\n'))
+  const [sliceR, sliceOk] = await registryExec({ name: 'read_file', args: { path: 'l1.txt', offset: 3, limit: 2 } })
+  assert(sliceOk && sliceR.includes('r3') && sliceR.includes('r4') && !sliceR.includes('r5'), 'read_file offset/limit 分片')
+  const [editL1, editOk1] = await registryExec({ name: 'edit_file', args: { path: 'l1.txt', old: 'r3', new: 'R3' } })
+  assert(editOk1 && fs.readFileSync(path.join(wsDir, 'l1.txt'), 'utf-8').includes('R3'), 'read 后 edit 成功')
+  fs.writeFileSync(path.join(wsDir, 'l1.txt'), 'outside-change', 'utf-8')
+  const [editL2, editOk2] = await registryExec({ name: 'edit_file', args: { path: 'l1.txt', old: 'outside-change', new: 'x' } })
+  assert(!editOk2 && editL2.includes('changed since read'), '外部修改后陈旧编辑被 mtime 拒绝')
+  await registryExec({ name: 'read_file', args: { path: 'l1.txt' } })
+  const [repR, repOk] = await registryExec({ name: 'edit_file', args: { path: 'l1.txt', old: 's', new: 'S', replace_all: true } })
+  assert(repOk && fs.readFileSync(path.join(wsDir, 'l1.txt'), 'utf-8') === 'outSide-change', 'replace_all 全量替换')
+  fs.rmSync(path.join(wsDir, 'l1.txt'), { force: true })
+
+  // [24] 阶段 2：git 工具（临时仓库）+ notebook_edit
+  console.log('\n[24] 阶段 2 新增工具')
+  const gitDir = fs.mkdtempSync(path.join(os.tmpdir(), 'moe-git-'))
+  setWorkspace(gitDir)
+  const initR = await registryExec({ name: 'bash', args: { command: 'git init -q && git config user.email t@t.co && git config user.name t' } })
+  assert(initR[1], '临时 git 仓库初始化')
+  await registryExec({ name: 'write_file', args: { path: 'x.txt', content: 'one\ntwo\n' } })
+  const [gst, gstOk] = await registryExec({ name: 'git_status', args: {} })
+  assert(gstOk && gst.includes('No commits yet'), 'git_status 未提交状态')
+  const [gcm, gcmOk] = await registryExec({ name: 'git_commit', args: { message: 'init', paths: ['x.txt'] } })
+  assert(gcmOk && gcm.includes('init'), 'git_commit 路径暂存提交')
+  const [glg, glgOk] = await registryExec({ name: 'git_log', args: { limit: 50 } })
+  assert(glgOk && glg.includes('init'), 'git_log 历史')
+  const [gdf, gdfOk] = await registryExec({ name: 'git_diff', args: { staged: true } })
+  assert(gdfOk, 'git_diff --cached 可调用')
+  const nbPath2 = path.join(gitDir, 'n2.ipynb')
+  fs.writeFileSync(nbPath2, JSON.stringify({ cells: [{ id: 'c1', cell_type: 'markdown', source: ['old'] }] }))
+  const [nbe, nbeOk] = await registryExec({ name: 'notebook_edit', args: { notebook_path: 'n2.ipynb', cell_id: 'c1', edit_mode: 'replace', new_source: 'new', cell_type: 'markdown' } })
+  const nbCells = JSON.parse(fs.readFileSync(nbPath2, 'utf-8')).cells
+  assert(nbeOk && nbCells[0].source.join('\n') === 'new', 'notebook_edit replace')
+  const [nbd, nbdOk] = await registryExec({ name: 'notebook_edit', args: { notebook_path: 'n2.ipynb', cell_id: 1, edit_mode: 'delete' } })
+  assert(nbdOk && JSON.parse(fs.readFileSync(nbPath2, 'utf-8')).cells.length === 0, 'notebook_edit delete')
+  setWorkspace(wsDir)
+  fs.rmSync(gitDir, { recursive: true, force: true })
+
+  // [25] 阶段 3：任务 / cron / ask_user / agent 状态
+  console.log('\n[25] 阶段 3 工作流工具')
+  const tStore = new TaskStore(path.join(tmpDir, 'tasks.json'))
+  const cStore = new CronStore(path.join(tmpDir, 'cron.json'))
+  const tTools = createTaskTools(tStore)
+  const cTools = createCronTools(cStore)
+  const tcall = async (t: ToolDef, args: Record<string, unknown>): Promise<[string, boolean]> => {
+    try {
+      return [String(await t.invoke(args)), true]
+    } catch (e) {
+      return [`Error: ${(e as Error).message}`, false]
+    }
+  }
+  const [tc1] = await tcall(tTools[0], { subject: 't1' })
+  const tid = tc1.match(/id=([0-9a-f]+)/)![1]
+  const [tl1] = await tcall(tTools[2], { status: 'todo' })
+  assert(tl1.includes(tid), 'task_create + task_list 过滤')
+  const [tu1] = await tcall(tTools[3], { task_id: tid, status: 'done' })
+  assert(tStore.get(tid)?.status === 'done', 'task_update')
+  const [ts1] = await tcall(tTools[4], { task_id: tid })
+  assert(ts1.includes('cancelled'), 'task_stop')
+  assert(cronMatches('* * * * *', new Date()) && !cronMatches('0 0 * * *', new Date(2026, 0, 1, 12, 0, 0)), 'cron 解析')
+  const [cc1] = await tcall(cTools[0], { cron: '@once', prompt: 'p1' })
+  const cid = cc1.match(/id=(cron-[0-9a-f]+)/)![1]
+  let ran: string[] = []
+  setCronExecutor((j) => ran.push(j.prompt))
+  assert(scanDueJobs().length === 1 && ran.length === 1, 'cron @once 触发')
+  assert(scanDueJobs().length === 0, 'cron @once 只触发一次')
+  setCronExecutor(null)
+  const [cd1] = await tcall(cTools[2], { job_id: cid })
+  assert(cd1.includes('deleted') && cStore.get(cid) === undefined, 'cron_delete')
+  const [au1, au1Ok] = await tcall(askUserTool, { questions: [{ question: 'q' }, { question: 'a' }, { question: 'b' }, { question: 'c' }, { question: 'd' }] })
+  assert(!au1Ok && au1.includes('1-4'), 'ask_user 超过 4 项被拒绝')
+  const [ag1] = await tcall(agentGetStatusTool, { agent_id: 'missing' })
+  assert(ag1.includes('not found') && getBgAgent('missing') === undefined, 'agent_get_status 未知名')
+  const [ac1] = await tcall(agentCancelTool, { agent_id: 'missing' })
+  assert(ac1.includes('not found'), 'agent_cancel 未知名')
+
+  // [26] 阶段 4：MCP 端到端（mock server）
+  console.log('\n[26] 阶段 4 MCP')
+  const MOCK_SERVER = path.resolve(__dirname, '../../backend/scripts/mock-mcp-server.js')
+  const mc2 = new McpClient('mock', { command: process.execPath, args: [MOCK_SERVER] })
+  await mc2.start()
+  const mtools = await mc2.listTools()
+  assert(mtools.length === 2 && mtools[0].name === 'echo', 'mock tools/list')
+  registerExternalServer('mock', mc2)
+  await waitForMcpTools('mock', 2)
+  const [me1, me1Ok] = await executeToolCall({ name: 'mcp__mock__echo', args: { text: 't1' } })
+  assert(me1Ok && me1.includes('echo:t1'), 'mcp__mock__echo')
+  const [ma1, ma1Ok] = await executeToolCall({ name: 'mcp__mock__add', args: { a: 1, b: 4 } })
+  assert(ma1Ok && ma1.includes('sum:5'), 'mcp__mock__add')
+  const [ml1, ml1Ok] = await executeToolCall({ name: 'mcp_list_resources', args: { server: 'mock' } })
+  assert(ml1Ok && ml1.includes('memory://greeting'), 'mcp_list_resources server 过滤')
+  const [mr1, mr1Ok] = await executeToolCall({ name: 'mcp_read_resource', args: { server: 'mock', uri: 'memory://greeting' } })
+  assert(mr1Ok && mr1.includes('hello from mock mcp'), 'mcp_read_resource')
+  const [mr2, mr2Ok] = await executeToolCall({ name: 'mcp_read_resource', args: { uri: 'x' } })
+  assert(!mr2Ok && mr2.includes('server 必填'), 'mcp_read_resource 缺 server 拒绝')
+  assert(isMcpTool('mcp__a__b') && !isMcpTool('bash'), 'isMcpTool')
+  resetMcpForTest()
 
   // 清理
   try {

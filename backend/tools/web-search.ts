@@ -15,21 +15,51 @@ function _clean(fragment: string): string {
     .trim()
 }
 
+function _hostOf(rawUrl: string): string {
+  try {
+    return new URL(rawUrl).hostname.replace(/^www\./, '')
+  } catch (_e) {
+    return ''
+  }
+}
+
 export const webSearchTool: ToolDef = {
   name: 'web_search',
-  description: '用 DuckDuckGo 搜索关键词(无需 API key),返回前 N 条结果(标题/URL/摘要)。',
+  description:
+    '用 DuckDuckGo 搜索关键词(无需 API key),返回前 N 条结果(标题/URL/摘要)。可用 allowed_domains/blocked_domains 过滤来源域名。',
   parameters: {
     type: 'object',
     properties: {
       query: { type: 'string', description: '搜索关键词' },
       count: { type: 'number', description: '返回结果数,默认 5,最多 10', default: 5 },
+      allowed_domains: {
+        type: 'array',
+        items: { type: 'string' },
+        description: '仅保留这些域名(不含 www 前缀)的结果,如 ["github.com"]',
+      },
+      blocked_domains: {
+        type: 'array',
+        items: { type: 'string' },
+        description: '排除这些域名的结果',
+      },
     },
     required: ['query'],
   },
+  category: 'web',
+  planSafe: true,
   async invoke(args) {
     const query = String(args.query || '')
     if (!query) throw new Error('query is required')
     const count = Math.min(Math.max((args.count as number) ?? 5, 1), 10)
+    const allowed: string[] = Array.isArray(args.allowed_domains) ? args.allowed_domains.map(String) : []
+    const blocked: string[] = Array.isArray(args.blocked_domains) ? args.blocked_domains.map(String) : []
+    const keep = (rawUrl: string): boolean => {
+      const host = _hostOf(rawUrl)
+      if (!host) return allowed.length === 0
+      if (allowed.length > 0 && !allowed.some((d) => host === d || host.endsWith(`.${d}`))) return false
+      if (blocked.some((d) => host === d || host.endsWith(`.${d}`))) return false
+      return true
+    }
 
     const url = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`
     const resp = await fetch(url, {
@@ -63,12 +93,14 @@ export const webSearchTool: ToolDef = {
       snippets.push(_clean(m[1]))
     }
 
-    for (let i = 0; i < Math.min(links.length, count); i++) {
+    for (const link of links) {
+      if (!keep(link.url)) continue
       results.push({
-        title: links[i].title,
-        url: links[i].url,
-        snippet: snippets[i] || '',
+        title: link.title,
+        url: link.url,
+        snippet: snippets[results.length] || '',
       })
+      if (results.length >= count) break
     }
 
     if (!results.length) return `No results for: ${query}`

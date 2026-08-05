@@ -7,6 +7,7 @@ import path from 'path'
 import { randomUUID } from 'crypto'
 import { readJson, writeJson } from './store/io'
 import { getLLM } from './models/llm'
+import { getReadonlyTools, getPlanSafeTools } from './tools/registry'
 import type { BeforeToolCallResult, PermissionMode, ToolDef } from './types'
 
 export type Decision = 'allow' | 'ask' | 'deny'
@@ -83,6 +84,10 @@ const SAFE_FILE_TOOLS = new Set([
   'web_fetch',
   'web_search',
   'fetch_url',
+  'notebook_edit',
+  'task_create',
+  'task_update',
+  'ask_user',
 ])
 const SAFE_COMMANDS = [
   'git status',
@@ -104,7 +109,8 @@ const SAFE_COMMANDS = [
   'clear',
 ]
 
-// plan 模式只读集（§10.1 ③）
+// plan 模式只读集（§10.1 ③）——显式覆盖，运行时与工具元数据推导合并
+// ask_user 无条件 allow（§4.3），纳入使 plan 模式同样放行
 const READONLY_TOOLS = new Set([
   'read_file',
   'list_files',
@@ -114,7 +120,27 @@ const READONLY_TOOLS = new Set([
   'web_search',
   'fetch_url',
   'search_web',
+  'ask_user',
 ])
+
+// 阶段 0：元数据推导合并 = 显式覆盖 ∪ 工具元数据（planSafe / 搜索类）
+function mergedReadonlyTools(): Set<string> {
+  const s = new Set(READONLY_TOOLS)
+  for (const n of getReadonlyTools()) s.add(n)
+  return s
+}
+
+function mergedSafeFileTools(): Set<string> {
+  const s = new Set(SAFE_FILE_TOOLS)
+  for (const n of getReadonlyTools()) s.add(n)
+  return s
+}
+
+function mergedPlanSafeTools(): Set<string> {
+  const s = new Set(READONLY_TOOLS)
+  for (const n of getPlanSafeTools()) s.add(n)
+  return s
+}
 
 export function commandOf(toolName: string, args: Record<string, unknown>): string {
   if (toolName === 'bash' || toolName === 'powershell' || toolName === 'shell') {
@@ -127,10 +153,12 @@ export function commandOf(toolName: string, args: Record<string, unknown>): stri
 // §10.3 缓存/规则 pattern：命令取前两个词 + *，其余工具名 + *
 export function patternForTool(toolName: string, args: Record<string, unknown>): string {
   const command = commandOf(toolName, args).trim()
+  // 非命令工具（read_file/write_file 等）commandOf 返回空串，
+  // ''.split(/\s+/) 会得到 ['']，必须显式回退到工具名，否则 pattern 变成 '*' 匹配一切
+  if (!command) return toolName + '*'
   const words = command.split(/\s+/)
   if (words.length >= 2) return words.slice(0, 2).join(' ') + '*'
-  if (words.length === 1) return words[0] + '*'
-  return toolName + '*'
+  return words[0] + '*'
 }
 
 function ruleMatches(rule: Rule, toolName: string, args: Record<string, unknown>): boolean {
@@ -245,6 +273,17 @@ export class PermissionManager {
     }
     if (isDangerousCommand(command)) return { decision: 'ask', reason: 'dangerous operation detected' }
     if (hasPathEscape(args, workspace || '')) return { decision: 'ask', reason: 'path escapes workspace' }
+    // 阶段 0：工具级 getPath 精确路径判定（取代猜参数；缺省回落 hasPathEscape）
+    if (toolDef.getPath) {
+      const p = toolDef.getPath(args)
+      if (p && workspace) {
+        const base = path.resolve(workspace)
+        const full = path.resolve(base, p)
+        if (full !== base && !full.startsWith(base + path.sep)) {
+          return { decision: 'ask', reason: 'path escapes workspace' }
+        }
+      }
+    }
 
     // ② 规则引擎 + 缓存
     const cached = this.cacheHit(name, args)
@@ -255,11 +294,16 @@ export class PermissionManager {
       this.cacheSet(name, args, 'allow')
       return { decision: 'allow', reason: 'safe operation within workspace' }
     }
+    // ②.5 只读判定自动放行（bash 的 git status/ls/pwd 等，CC bashToolHasPermission 同款）
+    if (toolDef.isReadOnly?.(args)) {
+      this.cacheSet(name, args, 'allow')
+      return { decision: 'allow', reason: 'read-only operation' }
+    }
 
     // ③ 模式分支
     if (mode === 'bypass') return { decision: 'allow', reason: 'bypass mode' }
     if (mode === 'plan') {
-      return READONLY_TOOLS.has(name)
+      return mergedPlanSafeTools().has(name)
         ? { decision: 'allow', reason: 'plan mode read-only' }
         : { decision: 'ask', reason: 'plan mode requires approval for write/execute' }
     }
@@ -269,7 +313,7 @@ export class PermissionManager {
 
   // 工作区内读写 + 白名单命令 → 安全
   private isSafeOperation(name: string, args: Record<string, unknown>, workspace?: string): boolean {
-    if (SAFE_FILE_TOOLS.has(name)) return true
+    if (mergedSafeFileTools().has(name)) return true
     if (workspace && hasPathEscape(args, workspace)) return false
     const command = commandOf(name, args)
     if (!command) return false
@@ -330,6 +374,18 @@ export class PermissionManager {
   }
 
   private pendingCtx = new Map<string, { toolName: string; pattern: string }>()
+
+  // ask_user 等工具内发起请求时的广播通道（chat.ts 装配时注册，转发到 permission_request 事件）
+  private externalOnRequest: ((req: PermissionRequest) => void) | null = null
+
+  setExternalOnRequest(cb: ((req: PermissionRequest) => void) | null): void {
+    this.externalOnRequest = cb
+  }
+
+  /** ask_user 工具用：注册请求 + 广播弹窗（无广播通道时 wait 会自然超时回退） */
+  broadcastRequest(req: PermissionRequest): void {
+    this.externalOnRequest?.(req)
+  }
 
   // 发射请求前登记上下文（tool/pattern 用于 remember）
   registerRequest(requestId: string, toolName: string, args: Record<string, unknown>): void {

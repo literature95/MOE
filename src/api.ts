@@ -72,6 +72,16 @@ export interface UsageInfo {
   capacity_bytes?: number
 }
 
+// MCP 服务器状态（阶段 4）
+export interface McpStatusInfo {
+  config_path: string | null
+  servers: Array<{
+    name: string
+    connected: boolean
+    tools: string[]
+  }>
+}
+
 // 网页内容块（/api/web/fetch 返回的语义化块）
 export interface WebBlock {
   tag: string
@@ -109,6 +119,32 @@ export async function respondPermission(
   await request('POST', '/api/permission', {
     body: { request_id: requestId, allow, remember },
   })
+}
+
+// ============ 崩溃恢复（§14.2）============
+
+export interface ResumeStatus {
+  resume_available: boolean
+  turn_n: number
+  last_message?: { role: string; content: string } | null
+}
+
+// 查询会话是否有未完成的 turn（进程崩溃遗留）；返回最后一条消息供前端提示
+export async function getResumeStatus(sessionId: string): Promise<ResumeStatus | null> {
+  try {
+    return await request<ResumeStatus>('GET', '/api/sessions/resume', {
+      query: { session_id: sessionId },
+    })
+  } catch {
+    return null
+  }
+}
+
+// 用户选择放弃恢复 → 清理 activeTurn（避免下次仍提示）
+export async function discardResume(sessionId: string): Promise<void> {
+  await request('DELETE', '/api/sessions/resume', {
+    query: { session_id: sessionId },
+  }).catch(() => {})
 }
 
 // ============ HTTP 通道：fetch 重试 ============
@@ -276,6 +312,12 @@ export async function fetchProviders(): Promise<Record<string, ProviderInfo>> {
 
 export async function fetchUsage(): Promise<UsageInfo> {
   return request('GET', '/api/models/usage')
+}
+
+// ============ MCP（阶段 4）============
+
+export async function fetchMcpStatus(): Promise<McpStatusInfo> {
+  return request('GET', '/api/mcp/status')
 }
 
 // ============ 会话与记忆 ============

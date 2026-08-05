@@ -2,7 +2,7 @@
 // 文件结构：{ id, turns[], activeTurn|null, summary|null }；旧版纯数组格式读取时归一化兼容
 import path from 'path'
 import os from 'os'
-import { readJson, writeJson } from './io'
+import { readJson, writeJson, sanitizeSessionId } from './io'
 import type { TurnMessage } from '../types'
 
 export interface SessionTurn {
@@ -30,7 +30,7 @@ export function sessionsDir(dir?: string): string {
 }
 
 export function sessionPath(sessionId: string, dir?: string): string {
-  return path.join(sessionsDir(dir), `${sessionId}.json`)
+  return path.join(sessionsDir(dir), `${sanitizeSessionId(sessionId)}.json`)
 }
 
 export function emptySession(id: string): SessionFile {

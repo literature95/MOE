@@ -20,18 +20,27 @@ function _cleanHtml(fragment: string): string {
 
 export const webFetchTool: ToolDef = {
   name: 'web_fetch',
-  description: '抓取网页 URL,返回标题和正文文本块(已去 HTML 标签)。适合读取文档/文章。',
+  description:
+    '抓取网页 URL,返回标题和正文文本块(已去 HTML 标签)。prompt 描述要提取/关注的内容,便于后续加工。',
   parameters: {
     type: 'object',
     properties: {
       url: { type: 'string', description: '完整 URL(含 http(s)://)' },
+      prompt: {
+        type: 'string',
+        description: '抓取意图/关注内容(必填):说明要获取什么,如"提取安装步骤"',
+      },
       max_blocks: { type: 'number', description: '返回文本块上限,默认 80', default: 80 },
     },
-    required: ['url'],
+    required: ['url', 'prompt'],
   },
+  category: 'web',
+  planSafe: true,
   async invoke(args) {
     const url = String(args.url || '')
     if (!url) throw new Error('url is required')
+    const prompt = String(args.prompt || '').trim()
+    if (!prompt) throw new Error('prompt is required: describe what to extract from the page')
     const maxBlocks = Math.min((args.max_blocks as number) ?? MAX_BLOCKS, 200)
 
     const resp = await fetch(url, {
@@ -63,6 +72,6 @@ export const webFetchTool: ToolDef = {
 
     let body = blocks.join('\n\n')
     if (body.length > MAX_TOTAL) body = body.slice(0, MAX_TOTAL) + '\n\n[truncated]'
-    return `Title: ${title || '(none)'}\n\n${body || '(no extractable content)'}`
+    return `Title: ${title || '(none)'}\nIntent: ${prompt}\n\n${body || '(no extractable content)'}`
   },
 }

@@ -4,6 +4,7 @@ import fs from 'fs'
 import path from 'path'
 import os from 'os'
 import type { PermissionMode, ToolDef } from '../types'
+import { sanitizeSessionId } from '../store/io'
 
 export const ENTER_PLAN_MODE_TOOL_NAME = 'enter_plan_mode'
 export const EXIT_PLAN_MODE_TOOL_NAME = 'exit_plan_mode'
@@ -104,7 +105,7 @@ export function savePlanFile(plan: string, sessionId: string, state: PlanModeSta
   const plansDir = dir || getPlansDir()
   fs.mkdirSync(plansDir, { recursive: true })
   state.planCount += 1
-  const filePath = path.join(plansDir, `${sessionId}-${state.planCount}.md`)
+  const filePath = path.join(plansDir, `${sanitizeSessionId(sessionId)}-${state.planCount}.md`)
   fs.writeFileSync(filePath, plan, 'utf-8')
   return filePath
 }

@@ -36,4 +36,14 @@ function writeJson(filePath: string, data: unknown): void {
   }
 }
 
-export { readJson, writeJson }
+/**
+ * 会话 ID 净化：sessionId 会拼进文件路径（sessions/<id>.json、plans/<id>-n.md），
+ * 而其来源包含 HTTP 请求参数（用户可控），必须防止路径穿越（../../etc）。
+ * 仅保留 [A-Za-z0-9._-]，且去掉路径分隔符与开头点（防隐藏文件/相对段）。
+ */
+function sanitizeSessionId(sessionId: string): string {
+  const cleaned = String(sessionId).replace(/[^A-Za-z0-9._-]/g, '_').replace(/^\.+/, '')
+  return cleaned || 'unknown'
+}
+
+export { readJson, writeJson, sanitizeSessionId }

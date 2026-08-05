@@ -24,11 +24,31 @@ function json(res: ServerResponse, data: unknown, status = 200): void {
   res.end(body)
 }
 
+const MAX_BODY_SIZE = 10 * 1024 * 1024
+const BODY_TIMEOUT_MS = 60000
+
+class BodyTooLargeError extends Error {
+  constructor() {
+    super('request body too large')
+  }
+}
+
 function readBody(req: IncomingMessage): Promise<unknown> {
   return new Promise((resolve, reject) => {
     let s = ''
-    req.on('data', (c) => (s += c))
+    const timer = setTimeout(() => {
+      req.destroy(new Error('request body timeout'))
+    }, BODY_TIMEOUT_MS)
+    req.on('data', (c) => {
+      s += c
+      if (s.length > MAX_BODY_SIZE) {
+        clearTimeout(timer)
+        req.destroy(new BodyTooLargeError())
+        reject(new BodyTooLargeError())
+      }
+    })
     req.on('end', () => {
+      clearTimeout(timer)
       try {
         resolve(s ? JSON.parse(s) : {})
       } catch (e) {
@@ -100,7 +120,12 @@ function startHttpTransport(port = 8720): http.Server {
         const r = await dispatch({ method, path: p, query: q, body })
         json(res, r.data, r.status)
       } catch (e) {
-        json(res, { error: String((e as Error).message || e) }, 500)
+        const err = e as Error
+        if (err instanceof BodyTooLargeError) {
+          json(res, { error: 'request body too large (max 10MB)' }, 413)
+        } else {
+          json(res, { error: String(err.message || e) }, 500)
+        }
       }
     }
   )

@@ -3,6 +3,7 @@ import { ModelTab } from './ModelTab'
 import { RoleTab } from './RoleTab'
 import { MemoryTab } from './MemoryTab'
 import { SkillTab } from './SkillTab'
+import { McpTab } from './McpTab'
 import { type AppConfig } from '../../store'
 import { type Skill } from '../../api'
 
@@ -14,7 +15,7 @@ export interface SettingsPanelProps {
 }
 
 export function SettingsPanel({ config, setConfig, skills, onClose }: SettingsPanelProps) {
-  const [activeTab, setActiveTab] = useState<'model' | 'role' | 'memory' | 'skill'>('model')
+  const [activeTab, setActiveTab] = useState<'model' | 'role' | 'memory' | 'skill' | 'mcp'>('model')
 
   return (
     <div
@@ -37,7 +38,7 @@ export function SettingsPanel({ config, setConfig, skills, onClose }: SettingsPa
         </div>
 
         <div className="flex gap-1 rounded-xl p-1" style={{ background: 'var(--bg-secondary)' }}>
-          {(['model', 'role', 'memory', 'skill'] as const).map((tab) => (
+          {(['model', 'role', 'memory', 'skill', 'mcp'] as const).map((tab) => (
             <button
               key={tab}
               onClick={() => setActiveTab(tab)}
@@ -47,7 +48,7 @@ export function SettingsPanel({ config, setConfig, skills, onClose }: SettingsPa
                 color: activeTab === tab ? '#fff' : 'var(--text)',
               }}
             >
-              {{ model: '模型', role: '角色', memory: '记忆', skill: '技能' }[tab]}
+              {{ model: '模型', role: '角色', memory: '记忆', skill: '技能', mcp: 'MCP' }[tab]}
             </button>
           ))}
         </div>
@@ -58,6 +59,7 @@ export function SettingsPanel({ config, setConfig, skills, onClose }: SettingsPa
         {activeTab === 'skill' && (
           <SkillTab config={config} setConfig={setConfig} skills={skills} />
         )}
+        {activeTab === 'mcp' && <McpTab />}
       </div>
     </div>
   )
