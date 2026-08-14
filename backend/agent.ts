@@ -16,6 +16,8 @@ import { isContextLengthError } from './store/compaction'
 import { saveActiveTurn, saveTurn } from './store/session'
 import { createPermissionHook } from './permissions'
 import type { PermissionManager } from './permissions'
+import { runPostSamplingHooks } from './hooks/postSamplingHooks'
+import { setSkillLLMConfig } from './tools/skill-tool'
 import type {
   TurnMessage,
   ToolCallArg,
@@ -126,6 +128,12 @@ type StreamYield = { content: string }
  */
 export const runTurn: RunTurn = async (config, signal, emit) => {
   const messages: TurnMessage[] = [...config.messages]
+  // T1.6 修复：systemPrompt 前置注入（此前 TurnAgent/子代理链路从未携带 system 消息）
+  // 已有 system 消息（chat 链路）不重复注入
+  const sysRole = 'system' as unknown as TurnMessage['role']
+  if (config.systemPrompt && !messages.some((m) => m.role === sysRole)) {
+    messages.unshift({ role: sysRole, content: config.systemPrompt } as TurnMessage)
+  }
   const maxTurns = config.maxTurns ?? DEFAULT_MAX_TURNS
   const maxRetries = config.maxRetries ?? DEFAULT_MAX_RETRIES
   let llm = buildLlm(config)
@@ -166,6 +174,23 @@ export const runTurn: RunTurn = async (config, signal, emit) => {
             fullContent = event.content || fullContent
             wireCalls = toWireCalls(event.tool_calls || [])
             reason = event.stopReason
+            // T1.3：每次采样完成触发 post-sampling hooks（子代理/cron 链路同样生效；
+            // ctx 无 sessionId，hook 按需自行区分链路）
+            await runPostSamplingHooks(
+              {
+                model: config.model,
+                messages: msgs,
+                assistantMessage: {
+                  role: 'assistant',
+                  content: fullContent,
+                  tool_calls: wireCalls.length ? (wireCalls as unknown as TurnMessage['tool_calls']) : undefined,
+                } as TurnMessage,
+                stopReason: reason,
+                usage: event.usage,
+                turnCount: turnCount + 1,
+              },
+              signal
+            )
           }
         }
         break
@@ -258,15 +283,13 @@ export const runTurn: RunTurn = async (config, signal, emit) => {
       }
 
       // ② 循环顶部压缩检查（Layer 7 挂载点）
+      // T2.2a 移除外层门限：三层决策集中在 maybeCompact 内部（50% micro / 80% auto）
       if (config.maybeCompact) {
         const tokens = estimateTokens(messages, config.lastUsage)
-        const window = config.contextWindow ?? 0
-        if (window > 0 && tokens > window - 16384) {
-          const result = await config.maybeCompact({ messages, tokens }, signal)
-          if (result) {
-            messages.splice(0, messages.length, ...result.messages)
-            emitEvent({ type: 'compact_boundary', summary: result.summary, replaced: result.replaced })
-          }
+        const result = await config.maybeCompact({ messages, tokens }, signal)
+        if (result) {
+          messages.splice(0, messages.length, ...result.messages)
+          emitEvent({ type: 'compact_boundary', summary: result.summary, replaced: result.replaced, tier: result.tier })
         }
       }
 
@@ -425,6 +448,15 @@ export class TurnAgent {
   private sessionId: string | null
 
   constructor(options: TurnAgentOptions) {
+    // T1.6 技能工具：本代理（含 cron/daemon 链路）复用当前 LLM 配置
+    setSkillLLMConfig({
+      provider: options.provider,
+      base_url: options.base_url,
+      api_key: options.api_key,
+      model: options.model,
+      temperature: options.temperature,
+      max_tokens: options.max_tokens,
+    })
     this.steeringMode = options.steeringMode ?? 'all'
     this.sessionId = options.sessionId || null
     // §11 plan mode：注入两工具 + 会话内 plan 状态（权限模式随 state.currentMode 动态切换）
@@ -446,7 +478,7 @@ export class TurnAgent {
       tools = [...tools, planTools.enterPlanModeTool, planTools.exitPlanModeTool]
     }
     if (options.agentTool) {
-      // §13 子 agent：父工具集（当前列表不含 agent 自身）+ 父 LLM 配置
+      // §13 子 agent：父工具集（当前列表不含 agent 自身）+ 父 LLM 配置 + 压缩器透传
       const agentTool = createAgentTool({
         llm: {
           provider: options.provider,
@@ -458,6 +490,8 @@ export class TurnAgent {
         },
         tools,
         workspace: options.workspace,
+        maybeCompact: options.maybeCompact,
+        contextWindow: options.contextWindow,
       })
       tools = [...tools, agentTool]
     }

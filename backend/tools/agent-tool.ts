@@ -1,8 +1,9 @@
 // Layer 8 子 Agent（见 TURN-BASED-LOOP.md §13）：前台递归调用 runTurn，sidechain 以 agent_start/agent_end 包裹记录
 // 阶段 1：model/name 参数 + run_in_background 后台化（并发上限 3，立即返回 agent_id）
+// T2.4：子代理走统一 runForkedAgent 底座——工具集全量透传不裁剪（cache-safe），
+// 类型白名单 + mcp-* 隐藏 + 危险命令/越界 改为运行时拒绝（beforeToolCall）
 import type { AgentEvent, AgentLoopConfig, ToolDef, TurnMessage } from '../types'
-import { runTurn } from '../agent'
-import { isDangerousCommand, hasPathEscape, commandOf } from '../permissions'
+import { runForkedAgent } from '../forked-agent'
 
 export const AGENT_TOOL_NAME = 'agent'
 const MAX_BG_AGENTS = 3
@@ -89,26 +90,15 @@ export interface AgentToolOptions {
   tools: ToolDef[]
   workspace?: string
   maxTurns?: number
+  /** §12.3 上下文压缩透传：子代理长循环复用父 compactor（循环顶部挂载点在 agent.ts §②） */
+  maybeCompact?: AgentLoopConfig['maybeCompact']
+  contextWindow?: number
 }
 
-// 子循环 fail-closed 权限钩子：危险命令/路径越界直接 deny（无弹窗，避免嵌套死锁）
+// T2.4 子循环权限由 runForkedAgent 内置 fail-closed 钩子承担（危险命令/越界/白名单/前缀拒绝）
 // 信任边界：父级工具已过 Layer 5 权限，子循环内其余放行（§13 说明）
-function buildSubAgentHook(workspace?: string) {
-  return async (ctx: { toolCall: { id: string; name: string; args: unknown }; messages: unknown[] }) => {
-    const args = (ctx.toolCall.args || {}) as Record<string, unknown>
-    const command = commandOf(ctx.toolCall.name, args)
-    if (command && isDangerousCommand(command)) {
-      return { permission: 'deny' as const, reason: 'dangerous command blocked in subagent' }
-    }
-    if (workspace && hasPathEscape(args, workspace)) {
-      return { permission: 'deny' as const, reason: 'path escapes workspace' }
-    }
-    return undefined
-  }
-}
 
 export function createAgentTool(opts: AgentToolOptions): ToolDef {
-  const subHook = buildSubAgentHook(opts.workspace)
   return {
     name: AGENT_TOOL_NAME,
     description:
@@ -134,33 +124,29 @@ export function createAgentTool(opts: AgentToolOptions): ToolDef {
     invoke: async (args, signal, onPartial) => {
       const def = SUBAGENT_TYPES[String(args.subagent_type || 'general-purpose')]
       if (!def) return `Unknown subagent_type: ${args.subagent_type}. Use: explore, verification, general-purpose`
-      // §13.1 工具过滤：只暴露定义声明的工具集；mcp__* 一律对子代理隐藏
-      const subTools =
-        def.tools === 'all'
-          ? opts.tools.filter((t) => t.category !== 'mcp')
-          : opts.tools.filter((t) => def.tools.includes(t.name) && t.category !== 'mcp')
+      // T2.4 cache-safe：父工具集全量透传（不裁剪 schema），类型白名单/mcp 隐藏运行时拒绝
+      const allowedToolNames = def.tools === 'all' ? undefined : def.tools
       const messages: TurnMessage[] = [{ role: 'user', content: String(args.prompt || '') }]
       const transcript: AgentEvent[] = []
       const model = args.model ? String(args.model) : opts.llm.model
-      const subConfig: AgentLoopConfig = {
-        systemPrompt: def.systemPrompt,
-        messages,
-        tools: subTools,
-        provider: opts.llm.provider,
-        base_url: opts.llm.base_url || '',
-        api_key: opts.llm.api_key || '',
-        model,
-        temperature: opts.llm.temperature ?? 0.7,
-        max_tokens: opts.llm.max_tokens,
-        maxTurns: opts.maxTurns ?? 200,
-        beforeToolCall: subHook,
-      }
       const emit = (event: AgentEvent): void => {
         transcript.push(event)
         // 子 agent token 实时转发给父循环（tool_update 流式展示）
         if (event.type === 'message_update' && event.message && event.message.content) {
           onPartial?.(event.message.content)
         }
+      }
+      const forkedOpts = {
+        systemPrompt: def.systemPrompt,
+        llm: { ...opts.llm, model },
+        tools: opts.tools,
+        allowedToolNames,
+        excludedToolPrefixes: ['mcp-'],
+        workspace: opts.workspace,
+        maxTurns: opts.maxTurns ?? 200,
+        maybeCompact: opts.maybeCompact,
+        contextWindow: opts.contextWindow,
+        onEvent: emit,
       }
 
       // ===== 后台模式：立即返回 agent_id =====
@@ -183,7 +169,7 @@ export function createAgentTool(opts: AgentToolOptions): ToolDef {
         const bgSignal = new AbortController().signal
         void (async () => {
           try {
-            const newMessages = await runTurn(subConfig, bgSignal, () => {})
+            const newMessages = await runForkedAgent(forkedOpts, String(args.prompt || ''), bgSignal)
             rec.result = formatSubAgentResult(def.name, newMessages, transcript)
             rec.status = 'done'
           } catch (e) {
@@ -196,9 +182,9 @@ export function createAgentTool(opts: AgentToolOptions): ToolDef {
       }
 
       try {
-        // runTurn 内部 [...config.messages] 拷贝（agent.ts），必须用返回值取会话增量，
+        // runForkedAgent 内部 runTurn [...config.messages] 拷贝，必须用返回值取会话增量，
         // 否则闭包里的 messages 永远只有初始 prompt，结论回传为空（§13.1）
-        const newMessages = await runTurn(subConfig, signal || new AbortController().signal, emit)
+        const newMessages = await runForkedAgent(forkedOpts, String(args.prompt || ''), signal || new AbortController().signal)
         return formatSubAgentResult(def.name, newMessages, transcript)
       } catch (e) {
         transcript.push({

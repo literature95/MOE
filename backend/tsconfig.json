@@ -16,6 +16,7 @@
   },
   "include": [
     "chat.ts",
+    "chat-config.ts",
     "types.ts",
     "truncate.ts",
     "agent.ts",
@@ -27,6 +28,7 @@
     "test.ts",
     "verify-tools.ts",
     "models/**/*.ts",
+    "hooks/**/*.ts",
     "skills/**/*.ts",
     "store/**/*.ts",
     "transports/**/*.ts",
@@ -51,7 +53,11 @@
     "tools/cron.ts",
     "tools/ask-user.ts",
     "tools/mcp-client.ts",
-    "tools/mcp.ts"
+    "tools/mcp.ts",
+    "tools/skill-tool.ts",
+    "tools/memdir-tools.ts",
+    "store/memdir.ts",
+    "forked-agent.ts"
   ],
   "exclude": []
 }

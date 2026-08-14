@@ -20,6 +20,8 @@ import { createCronTools } from './cron'
 import { askUserTool } from './ask-user'
 import { agentGetStatusTool, agentCancelTool } from './agent-tool'
 import { MCP_STATIC_TOOLS } from './mcp'
+import { syncSkillTools } from './skill-tool'
+import { MEMDIR_TOOLS } from './memdir-tools'
 
 // 旧 grep/list_files/read_file 被新版同名替换,从旧数组剔除避免重复
 const REPLACED_NAMES = new Set(['grep', 'list_files', 'read_file'])
@@ -56,6 +58,7 @@ const baseTools: ToolDef[] = [
   agentGetStatusTool, // 后台 agent 状态（阶段 3）
   agentCancelTool, // 取消后台 agent（阶段 3）
   ...MCP_STATIC_TOOLS, // mcp_list_resources/mcp_read_resource（阶段 4）
+  ...MEMDIR_TOOLS, // remember/forget/memories（T2.1 持久记忆库）
 ]
 
 // ===== 注册表（阶段 0）：动态注册 + 门控装配 =====
@@ -82,6 +85,8 @@ for (const t of baseTools) {
  * 动态注册（MCP）后调用即反映最新工具集。
  */
 export function getAllTools(workspace?: string): ToolDef[] {
+  // T1.6 技能工具懒同步：技能目录 mtime 变更自动注册/卸载 skill_<name> 工具
+  syncSkillTools()
   const ws = workspace ?? getWorkspace() ?? undefined
   return [...registered.values()].filter(
     (t) => (t.isEnabled?.() ?? true) && (!t.needsWorkspace || !!ws)

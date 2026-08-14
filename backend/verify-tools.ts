@@ -84,7 +84,7 @@ async function main(): Promise<void> {
   console.log('[1] registry 工具注册表')
   const names = ALL_TOOLS.map((t) => t.name)
   console.log(`    注册工具(${names.length}): ${names.join(', ')}`)
-  assert(names.length === 28, `应注册 28 个工具(实际 ${names.length})`)
+  assert(names.length === 31, `应注册 31 个工具(实际 ${names.length})`)
   for (const expected of [
     'grep', 'glob', 'read_file', 'write_file', 'edit_file', 'web_fetch', 'web_search', 'bash', 'powershell',
     'git_status', 'git_diff', 'git_log', 'git_commit', 'notebook_edit', 'screenshot',
@@ -92,6 +92,7 @@ async function main(): Promise<void> {
     'cron_create', 'cron_list', 'cron_delete',
     'ask_user', 'agent_get_status', 'agent_cancel',
     'mcp_list_resources', 'mcp_read_resource',
+    'remember', 'forget', 'memories',
   ]) {
     assert(names.includes(expected), `包含 ${expected}`)
   }
@@ -100,12 +101,15 @@ async function main(): Promise<void> {
   console.log('\n[2] getToolDescriptions 生成工具描述')
   const desc = getToolDescriptions()
   const descLines = desc.split('\n').filter(Boolean)
-  console.log(`    生成 ${descLines.length} 行描述`)
-  assert(descLines.length === 28, `描述应有 28 行(实际 ${descLines.length})`)
+  // T1.6：技能目录技能会注册 skill_<name> 工具并入描述（数量随目录动态）
+  const skillCount = getAllTools().filter((t) => t.category === 'skill').length
+  console.log(`    生成 ${descLines.length} 行描述（其中技能工具 ${skillCount} 行）`)
+  assert(descLines.length === 31 + skillCount, `描述应为 31+技能行(实际 ${descLines.length}, 技能 ${skillCount})`)
   assert(desc.includes('`grep`'), '描述含 grep')
   assert(desc.includes('`git_commit`'), '描述含 git_commit')
   assert(desc.includes('`ask_user`'), '描述含 ask_user')
   assert(desc.includes('`mcp_read_resource`'), '描述含 mcp_read_resource')
+  assert(desc.includes('`remember`'), '描述含 remember（T2.1 记忆库）')
 
   // 4. 文件工具调用:read_file
   console.log('\n[4] 文件工具 read_file')
@@ -273,7 +277,7 @@ async function main(): Promise<void> {
     bigTool,
     new AbortController().signal
   )
-  assert(bigExec.result.includes('[output persisted]'), 'maxResultSizeChars 超限结果落盘为预览+路径')
+  assert(bigExec.result.includes('<persisted-output>'), 'maxResultSizeChars 超限结果落盘为预览+路径')
 
   // 15. 阶段 1：工具升级行为（分片/多模态/diff/mtime/replace_all/grep 上下文/只读判定/prompt 校验）
   console.log('\n[15] 阶段 1 工具升级行为')
@@ -452,11 +456,11 @@ async function main(): Promise<void> {
   await waitForMcpTools('mock', 2)
   // 动态注册生效
   const mcpNames = getAllTools().filter((t) => isMcpTool(t.name)).map((t) => t.name)
-  assert(mcpNames.includes('mcp__mock__echo') && mcpNames.includes('mcp__mock__add'), `动态注册 mcp 工具(${mcpNames.join(',')})`)
-  const [e1, e1Ok] = await executeToolCall({ name: 'mcp__mock__echo', args: { text: 'hi' } })
-  assert(e1Ok && e1.includes('echo:hi'), 'mcp__mock__echo 调用')
-  const [a1, a1Ok] = await executeToolCall({ name: 'mcp__mock__add', args: { a: 2, b: 3 } })
-  assert(a1Ok && a1.includes('sum:5'), 'mcp__mock__add 调用')
+  assert(mcpNames.includes('mcp-mock-echo') && mcpNames.includes('mcp-mock-add'), `动态注册 mcp 工具(${mcpNames.join(',')})`)
+  const [e1, e1Ok] = await executeToolCall({ name: 'mcp-mock-echo', args: { text: 'hi' } })
+  assert(e1Ok && e1.includes('echo:hi'), 'mcp-mock-echo 调用')
+  const [a1, a1Ok] = await executeToolCall({ name: 'mcp-mock-add', args: { a: 2, b: 3 } })
+  assert(a1Ok && a1.includes('sum:5'), 'mcp-mock-add 调用')
   const [lr1, lr1Ok] = await executeToolCall({ name: 'mcp_list_resources', args: {} })
   assert(lr1Ok && lr1.includes('memory://greeting'), 'mcp_list_resources')
   const [rr1, rr1Ok] = await executeToolCall({ name: 'mcp_read_resource', args: { server: 'mock', uri: 'memory://greeting' } })
@@ -465,11 +469,11 @@ async function main(): Promise<void> {
   assert(!rr2Ok && rr2.includes('no resource'), 'mcp_read_resource 错误透传')
   const [nm, nmOk] = await executeToolCall({ name: 'mcp_list_resources', args: { server: 'ghost' } })
   assert(nmOk && nm.includes('未连接'), 'mcp_list_resources 未知服务器')
-  const parsed = parseMcpToolName('mcp__mock__echo')
+  const parsed = parseMcpToolName('mcp-mock-echo')
   assert(parsed !== null && parsed.server === 'mock' && parsed.tool === 'echo', 'parseMcpToolName')
   assert(parseMcpToolName('bash') === null, 'parseMcpToolName 非 mcp 拒绝')
   resetMcpForTest()
-  assert(getMcpServerNames().length === 0 && !getAllTools().some((t) => t.name === 'mcp__mock__echo'), 'resetMcpForTest 清理')
+  assert(getMcpServerNames().length === 0 && !getAllTools().some((t) => t.name === 'mcp-mock-echo'), 'resetMcpForTest 清理')
 
   // 终态清理：删除所有验证夹具，确保项目根不残留测试产物
   for (const f of ['_verify_test.txt', '_verify_l1.txt', '_verify_px.png', '_verify_nb.ipynb']) {

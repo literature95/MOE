@@ -15,6 +15,16 @@ export const MAX_COMPACTION_FAILURES = 3
 const PER_MESSAGE_CAP = 4_000
 const ATTACHMENT_LINE_CAP = 200
 const ATTACHMENT_TOTAL_CAP = 32_768
+// T2.2 三层压缩阈值：micro 50% 余量触发，auto 80% 余量触发（即 20% 余量才强制 LLM 压缩）
+// 余量 = contextWindow - tokens；tokens 越大、余量越小
+export const MICRO_COMPACT_THRESHOLD_RATIO = 0.5 // tokens > contextWindow * 0.5 → 触发 micro
+export const AUTO_COMPACT_THRESHOLD_RATIO = 0.8 // tokens > contextWindow * 0.8 → 触发 auto
+// T2.2 microCompact 保留最近 N 组 tool_result（按 tool_call_id 分组）
+export const MICRO_KEEP_TOOL_GROUPS = 4
+// T2.2 重注入 token 预算（plan 4K / recentFiles 8K / skills 2K / 总计 ≤14K，留 2K 给边界）
+export const INJECTION_PLAN_BUDGET = 4_096
+export const INJECTION_FILES_BUDGET = 8_192
+export const INJECTION_SKILLS_BUDGET = 2_048
 
 // §12.2 摘要格式：固定五段结构（参照 pi SUMMARIZATION_PROMPT）
 export const SUMMARIZATION_PROMPT = `Summarize the conversation below into a concise, information-dense recap for continuing the work. Keep exact file paths, function signatures and identifiers. The recap MUST use exactly this format:
@@ -89,6 +99,56 @@ export function findCutPoint(messages: TurnMessage[], keepTokens: number = KEEP_
   if (cut >= len) cut = len - 1
   if (cut <= 0) return 0
   return cut
+}
+
+/**
+ * T2.2 microCompact：无 LLM 轻量压缩。
+ * 扫描 messages，对 role='tool' 按 tool_call_id 分组，保留最近 N 组（默认 4），
+ * 更早的 tool_result 体替换为 `[Truncated: tool <name> result, <chars> chars]` 占位。
+ * 不删除 user/assistant，不调用 LLM；返回新数组（不修改原数组）。
+ *
+ * 与 autoCompact 的关系：autoCompact 调 LLM 把前 N 条压成摘要；
+ * microCompact 只丢工具结果体，保留对话文本结构。两者可叠加——
+ * 循环顶部先 micro 再 auto，让 auto 摘要时已被 micro 减负。
+ */
+export function microCompact(
+  messages: TurnMessage[],
+  keepGroups: number = MICRO_KEEP_TOOL_GROUPS
+): { messages: TurnMessage[]; replaced: number } {
+  if (messages.length === 0) return { messages: [...messages], replaced: 0 }
+  // 收集所有 tool_call_id（按出现顺序），取最近 N 个作为保留集
+  const toolIds: string[] = []
+  for (const m of messages) {
+    if (m.role === 'tool' && m.tool_call_id) toolIds.push(m.tool_call_id)
+  }
+  if (toolIds.length <= keepGroups) {
+    return { messages: [...messages], replaced: 0 }
+  }
+  const keepSet = new Set(toolIds.slice(-keepGroups))
+  // 扫描替换：对 role='tool' 且 tool_call_id 不在保留集的消息，content 换占位
+  let replaced = 0
+  // 同步查 tool_call_id → 工具名映射（从对应 assistant tool_calls 里反查）
+  const idToName = new Map<string, string>()
+  for (const m of messages) {
+    if (m.role === 'assistant' && m.tool_calls) {
+      for (const tc of m.tool_calls) {
+        if (tc.id) idToName.set(tc.id, tc.name)
+      }
+    }
+  }
+  const out: TurnMessage[] = messages.map((m) => {
+    if (m.role === 'tool' && m.tool_call_id && !keepSet.has(m.tool_call_id)) {
+      const origLen = (m.content || '').length
+      const name = idToName.get(m.tool_call_id) || 'unknown'
+      replaced++
+      return {
+        ...m,
+        content: `[Truncated: tool ${name} result, ${origLen} chars]`,
+      }
+    }
+    return m
+  })
+  return { messages: out, replaced }
 }
 
 // 序列化消息供摘要 LLM 阅读（每条截断到 PER_MESSAGE_CAP 字符）
@@ -171,16 +231,95 @@ export interface CompactorOptions {
   maxFailures?: number
   onError?: (message: string) => void
   collectAttachments?: (summarized: TurnMessage[], workspace: string) => Promise<string>
+  /** T2.6 压缩后计划重注入：返回当前会话活动 plan（content + file），无 plan 返回 null/undefined */
+  getActivePlan?: () => { content: string; file: string } | null
+  /** T2.2 压缩后最近文件重注入：返回最近被引用的文件路径（workspace 内相对路径） */
+  getRecentFiles?: () => string[]
+  /** T2.2 压缩后激活技能摘要重注入：返回激活技能（name + description） */
+  getActiveSkills?: () => Array<{ name: string; description: string }>
 }
 
 export interface Compactor {
   isDisabled(): boolean
   shouldCompact(tokens: number): boolean
+  /** T2.2 是否应触发 microCompact（50% 余量阈值，无 LLM） */
+  shouldMicroCompact(tokens: number): boolean
+  /** T2.2 是否应触发 autoCompact（80% 余量阈值，LLM 摘要） */
+  shouldAutoCompact(tokens: number): boolean
   maybeCompact(
     ctx: { messages: TurnMessage[]; tokens: number },
     signal?: AbortSignal
   ): Promise<CompactionResult | undefined>
   reset(): void
+}
+
+/**
+ * T2.2 拼装压缩后重注入段（plan + 最近文件 + 激活技能）。
+ * 各段独立 token 预算（plan 4K / files 8K / skills 2K），总计 ≤14K。
+ * 返回最终 user 消息内容字符串；无任何重注入内容时返回空串。
+ */
+export function buildInjection(opts: {
+  attachments?: string
+  getActivePlan?: () => { content: string; file: string } | null
+  getRecentFiles?: () => string[]
+  getActiveSkills?: () => Array<{ name: string; description: string }>
+  /** T2.2c 文件解析基准目录，缺省 process.cwd() */
+  workspace?: string
+}): string {
+  const parts: string[] = []
+  if (opts.attachments) parts.push(opts.attachments)
+  // plan 段（T2.6 已有，T2.2 加 4K 预算）
+  if (opts.getActivePlan) {
+    const plan = opts.getActivePlan()
+    if (plan && plan.content) {
+      const capped = plan.content.slice(0, INJECTION_PLAN_BUDGET * 4) // 4 chars/token 估算
+      parts.push(`## Active plan (re-injected after compaction)\nSource: ${plan.file}\n\n${capped}`)
+    }
+  }
+  // 最近文件段（T2.2 新增）：从 workspace 读最近文件前 N 行
+  if (opts.getRecentFiles) {
+    const files = opts.getRecentFiles()
+    if (files.length > 0) {
+      const fileParts: string[] = []
+      let total = 0
+      for (const relPath of files) {
+        if (total >= INJECTION_FILES_BUDGET) break
+        try {
+          const full = path.resolve(opts.workspace || process.cwd(), relPath)
+          if (fs.existsSync(full) && fs.statSync(full).isFile()) {
+            const content = fs.readFileSync(full, 'utf-8')
+            const lines = content.split('\n').slice(0, 200)
+            const body = lines.join('\n').slice(0, INJECTION_FILES_BUDGET - total)
+            fileParts.push(`[${relPath}]\n${body}`)
+            total += body.length
+          }
+        } catch (_e) {
+          /* 跳过读不到的文件 */
+        }
+      }
+      if (fileParts.length > 0) {
+        parts.push(`## Recent files (re-injected after compaction)\n\n${fileParts.join('\n\n')}`)
+      }
+    }
+  }
+  // 激活技能段（T2.2 新增）：name + description，提醒模型当前激活的技能
+  if (opts.getActiveSkills) {
+    const skills = opts.getActiveSkills()
+    if (skills.length > 0) {
+      const lines: string[] = []
+      let total = 0
+      for (const s of skills) {
+        const line = `- **${s.name}**: ${s.description || '(no description)'}`
+        if (total + line.length > INJECTION_SKILLS_BUDGET) break
+        lines.push(line)
+        total += line.length
+      }
+      if (lines.length > 0) {
+        parts.push(`## Active skills (re-injected after compaction)\n\n${lines.join('\n')}`)
+      }
+    }
+  }
+  return parts.length ? parts.join('\n\n') : ''
 }
 
 /**
@@ -223,38 +362,80 @@ export function createCompactor(opts: CompactorOptions): Compactor {
   return {
     isDisabled: () => disabled,
     shouldCompact: (tokens: number) => tokens > opts.contextWindow - CONTEXT_RESERVE_TOKENS,
+    // T2.2 三层阈值：50% micro / 80% auto（与 maybeCompact 内部决策一致）
+    shouldMicroCompact: (tokens: number) =>
+      tokens > opts.contextWindow * MICRO_COMPACT_THRESHOLD_RATIO,
+    shouldAutoCompact: (tokens: number) =>
+      tokens > opts.contextWindow * AUTO_COMPACT_THRESHOLD_RATIO,
 
     async maybeCompact(ctx, signal): Promise<CompactionResult | undefined> {
+      // T2.2b 熔断短路：已禁用直接返回（failures++ 时同步置 disabled，无需等下次入口）
       if (disabled) return undefined
-      if (failures >= maxFailures) {
-        disabled = true
-        opts.onError?.('auto-compaction disabled: 3 consecutive failures')
-        return undefined
-      }
-      const cutPoint = findCutPoint(ctx.messages, keepTokens)
-      if (cutPoint <= 0) return undefined
-      const toSummarize = ctx.messages.slice(0, cutPoint)
-      const summary = await summarize(toSummarize, signal)
-      if (summary === null) {
-        failures++
-        return undefined
-      }
-      failures = 0
-      lastSummary = summary
+      // T2.2 三层编排：先判断 auto（LLM 摘要），不达 auto 才尝试 micro（无 LLM）
+      // 413 反应式路径以超大 tokens 调用，必走 auto 分支
+      const tokens = ctx.tokens
+      const needAuto = tokens > opts.contextWindow * AUTO_COMPACT_THRESHOLD_RATIO
+      const needMicro =
+        !needAuto && tokens > opts.contextWindow * MICRO_COMPACT_THRESHOLD_RATIO
 
-      const attachments = opts.collectAttachments
-        ? await opts.collectAttachments(toSummarize, workspace)
-        : await collectFileAttachments(toSummarize, workspace)
-      const stamp = new Date().toISOString()
-      const boundary: TurnMessage = {
-        role: 'user',
-        content: `[Context compressed: ${cutPoint} messages summarized at ${stamp}]\n\n${summary}`,
+      if (needAuto) {
+        // === autoCompact：LLM 摘要（原 maybeCompact 主路径）===
+        const cutPoint = findCutPoint(ctx.messages, keepTokens)
+        if (cutPoint <= 0) return undefined
+        // T2.2 microCompact 预处理：让被摘要的 tool_result 先减负，避免 LLM 读无效内容
+        const preMicroed = microCompact(ctx.messages)
+        const microMessages = preMicroed.messages
+        const toSummarize = microMessages.slice(0, cutPoint)
+        const summary = await summarize(toSummarize, signal)
+        if (summary === null) {
+          failures++
+          // T2.2b 失败次数达阈值时立即熔断，下次入口处短路返回（不再等一次调用才生效）
+          if (failures >= maxFailures) {
+            disabled = true
+            opts.onError?.('auto-compaction disabled: 3 consecutive failures')
+          }
+          return undefined
+        }
+        failures = 0
+        lastSummary = summary
+
+        const attachments = opts.collectAttachments
+          ? await opts.collectAttachments(toSummarize, workspace)
+          : await collectFileAttachments(toSummarize, workspace)
+        const stamp = new Date().toISOString()
+        const boundary: TurnMessage = {
+          role: 'user',
+          content: `[Context compressed: ${cutPoint} messages summarized at ${stamp}]\n\n${summary}`,
+        }
+        const tail = ctx.messages.slice(cutPoint)
+        // T2.2 重注入拼装（plan + 最近文件 + 激活技能）
+        const injection = buildInjection({
+          attachments,
+          getActivePlan: opts.getActivePlan,
+          getRecentFiles: opts.getRecentFiles,
+          getActiveSkills: opts.getActiveSkills,
+          workspace,
+        })
+        const resultMessages = injection
+          ? [boundary, ...tail, { role: 'user', content: injection } as TurnMessage]
+          : [boundary, ...tail]
+        return { messages: resultMessages, summary, replaced: cutPoint, tier: 'auto' }
       }
-      const tail = ctx.messages.slice(cutPoint)
-      const resultMessages = attachments
-        ? [boundary, ...tail, { role: 'user', content: attachments } as TurnMessage]
-        : [boundary, ...tail]
-      return { messages: resultMessages, summary, replaced: cutPoint }
+
+      if (needMicro) {
+        // === microCompact：无 LLM，仅丢旧 tool_result 占位 ===
+        const { messages: microed, replaced } = microCompact(ctx.messages)
+        if (replaced === 0) return undefined
+        // microCompact 无摘要，summary 字段保留空串（consumers 不依赖）
+        return {
+          messages: microed,
+          summary: '',
+          replaced,
+          tier: 'micro',
+        }
+      }
+
+      return undefined
     },
 
     reset() {

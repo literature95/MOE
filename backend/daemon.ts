@@ -2,6 +2,7 @@
 // Electron 模式: node daemon.js --pipe \\.\pipe\moe-agent
 // Standalone 模式: node daemon.js --port 8720
 import { configureDispatcher } from './models/llm'
+import { startCronScheduler } from './tools/cron'
 
 // 解析命令行参数
 function parseArgs(argv: string[]): { pipe?: string; port?: number } {
@@ -25,6 +26,9 @@ async function main(): Promise<void> {
   // https 请求优先 HTTPS_PROXY，缺省回退 HTTP_PROXY（小写变体兼容）
   const proxyUrl = process.env.HTTPS_PROXY || process.env.https_proxy || process.env.HTTP_PROXY || process.env.http_proxy
   configureDispatcher(proxyUrl ? { proxy: proxyUrl } : {})
+
+  // cron 调度器：每分钟扫描到期 job（executor 由每次 streamChat 装配时注入，见 chat.ts）
+  startCronScheduler()
 
   if (args.pipe) {
     // Electron 模式：named pipe + CBOR

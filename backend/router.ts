@@ -12,6 +12,7 @@ import {
   getGlobalMemoryUsage,
   sessionExists,
   deleteSession,
+  renameSession,
   getCompressCandidates,
   applyCompression,
 } from './store/memory'
@@ -23,6 +24,7 @@ import { getSkillsDir } from './paths'
 import { respondPermission, getPermissionManager } from './permissions'
 import { releasePlanState } from './tools/plan-mode'
 import { getResumeStatus, clearActiveTurn } from './store/session'
+import { searchSessions } from './store/search'
 
 // ===== workspace 目录树辅助 =====
 
@@ -253,16 +255,38 @@ async function dispatch(req: DispatchRequest): Promise<DispatchResult> {
     return { status: 200, data: { messages: loadMessages(sid) } }
   }
 
+  // 会话列表：query 支持 limit/offset 分页（默认一页 20 条）
   if (p === '/api/sessions' && method === 'GET') {
-    return { status: 200, data: { sessions: listSessions() } }
+    const limit = q.limit ? Math.max(1, parseInt(q.limit, 10) || 20) : 20
+    const offset = q.offset ? Math.max(0, parseInt(q.offset, 10) || 0) : 0
+    return { status: 200, data: { sessions: listSessions(limit, offset) } }
+  }
+
+  // T1.5 会话历史全文搜索：query 传 q（≥2 字符），可选 limit
+  if (p === '/api/search' && method === 'GET') {
+    const query = q.q || ''
+    const limit = q.limit ? Math.max(1, parseInt(q.limit, 10) || 20) : 20
+    return { status: 200, data: { results: searchSessions(query, limit) } }
+  }
+
+  // 会话重命名：body { session_id, new_name }，改名后会话 id 变为新文件名
+  if (p === '/api/sessions/rename' && method === 'POST') {
+    const b = body as { session_id?: string; new_name?: string }
+    const sid = b.session_id || ''
+    const name = (b.new_name || '').trim()
+    if (!sid || !name) return { status: 200, data: { ok: false, error: 'missing session_id or new_name' } }
+    const newId = renameSession(sid, name)
+    if (newId === null) return { status: 200, data: { ok: false, error: 'rename failed (invalid name or target exists)' } }
+    return { status: 200, data: { ok: true, session_id: newId } }
   }
 
   // 删除指定会话：query 传 session_id，调用 deleteSession 抹除磁盘文件
+  // T2.6 releasePlanState 同时清空 source:'plan' 规则（会话级 allowedPrompts 失效）
   if (p === '/api/sessions' && method === 'DELETE') {
     const sid = q.session_id || ''
     if (!sid) return { status: 200, data: { ok: false, error: 'missing session_id' } }
     deleteSession(sid)
-    releasePlanState(sid)
+    releasePlanState(sid, getPermissionManager())
     return { status: 200, data: { ok: true } }
   }
 

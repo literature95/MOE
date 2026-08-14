@@ -1,6 +1,7 @@
-// MCP 管理器:配置加载(.moe/mcp.json) + 连接 + 动态注册 mcp__* 工具
-// - 工具名: mcp__<server>__<tool>
-// - 权限: mcp__* 一律默认 ask(不在任何安全集),子代理不可见(category 'mcp' 被 agent-tool 过滤)
+// MCP 管理器:配置加载(.moe/mcp.json) + 连接 + 动态注册 mcp-*-* 工具
+// - 工具名: mcp-<server>-<tool>（用 - 分段；OpenAI 允许 -，且不会与 server/tool 内含的 _ 冲突）
+//   注：server/tool 名内含的特殊字符（非字母数字 _-）统一转成 -
+// - 权限: mcp-* 一律默认 ask(不在任何安全集),子代理不可见(category 'mcp' 被 agent-tool 过滤)
 import * as fs from 'fs'
 import * as path from 'path'
 import { homedir } from 'os'
@@ -11,21 +12,30 @@ import type { ToolDef } from '../types'
 const clients = new Map<string, McpClient>()
 let ensurePromise: Promise<void> | null = null
 
+const _MCP_PREFIX = 'mcp-'
+const _MCP_SEP = '-'
+
+function _mcpSafe(segment: string): string {
+  // 字母数字 + _ + - 保留，其他字符转 -；限制长度避免超过 64 上限
+  return segment.replace(/[^A-Za-z0-9_-]/g, '-').slice(0, 40)
+}
+
 export function mcpToolName(server: string, tool: string): string {
-  return `mcp__${server}__${tool}`
+  return `${_MCP_PREFIX}${_mcpSafe(server)}${_MCP_SEP}${_mcpSafe(tool)}`
 }
 
 export function isMcpTool(name: string): boolean {
-  return name.startsWith('mcp__')
+  return name.startsWith(_MCP_PREFIX)
 }
 
-/** mcp__<server>__<tool> → { server, tool }（server 名可含 __） */
+/** mcp-<server>-<tool> → { server, tool }（按最右的 - 分隔符切开） */
 export function parseMcpToolName(name: string): { server: string; tool: string } | null {
-  if (!name.startsWith('mcp__')) return null
-  const rest = name.slice(5)
-  const idx = rest.lastIndexOf('__')
-  if (idx <= 0 || idx >= rest.length - 2) return null
-  return { server: rest.slice(0, idx), tool: rest.slice(idx + 2) }
+  if (!name.startsWith(_MCP_PREFIX)) return null
+  const rest = name.slice(_MCP_PREFIX.length)
+  const idx = rest.lastIndexOf(_MCP_SEP)
+  if (idx <= 0 || idx >= rest.length - 1) return null
+  // _mcpSafe 是单射吗？不是，但反向解析只需要拿到足够区分 server/tool 的 key 即可（与注册时的 name 一一对应）
+  return { server: rest.slice(0, idx), tool: rest.slice(idx + 1) }
 }
 
 export function getMcpServerNames(): string[] {
@@ -158,7 +168,7 @@ export async function waitForMcpTools(server: string, count: number, timeoutMs =
   const { getAllTools } = await import('./registry')
   const deadline = Date.now() + timeoutMs
   for (;;) {
-    const hit = getAllTools().filter((t) => t.name.startsWith(`mcp__${server}__`)).length
+    const hit = getAllTools().filter((t) => t.name.startsWith(`${_MCP_PREFIX}${_mcpSafe(server)}${_MCP_SEP}`)).length
     if (hit >= count) return
     if (Date.now() > deadline) throw new Error(`MCP server ${server} 工具注册超时(已注册 ${hit}/${count})`)
     await new Promise((r) => setTimeout(r, 100))

@@ -19,7 +19,14 @@ export interface Rule {
   decision: Decision
   count: number
   lastUsed: string | null
+  /** 规则内容描述（可持久化，UI 展示与审计用） */
+  ruleContent?: string
+  /** 来源分层：manual（用户弹窗选择）/ auto-deny（denialTracking 连续拒绝自动生成）/ plan（exit_plan_mode 批准的 allowedPrompts） */
+  source?: 'manual' | 'auto-deny' | 'plan'
 }
+
+// T2.3 denialTracking：同一 tool|pattern 连续拒绝 N 次 → 自动写入 deny 规则（不再反复打扰）
+export const DENY_TRACK_THRESHOLD = 3
 
 export interface PermissionRequest {
   requestId: string
@@ -88,6 +95,10 @@ const SAFE_FILE_TOOLS = new Set([
   'task_create',
   'task_update',
   'ask_user',
+  'screenshot',
+  'git_status',
+  'git_diff',
+  'git_log',
 ])
 const SAFE_COMMANDS = [
   'git status',
@@ -121,6 +132,10 @@ const READONLY_TOOLS = new Set([
   'fetch_url',
   'search_web',
   'ask_user',
+  'screenshot',
+  'git_status',
+  'git_diff',
+  'git_log',
 ])
 
 // 阶段 0：元数据推导合并 = 显式覆盖 ∪ 工具元数据（planSafe / 搜索类）
@@ -184,6 +199,8 @@ export class PermissionManager {
   private requestTimeoutMs: number
   private cache = new Map<string, Decision>()
   private classifierCache = new Map<string, Decision>()
+  // T2.3 denialTracking：tool|pattern → 连续拒绝次数（达到阈值自动落 deny 规则）
+  private denialCounts = new Map<string, number>()
   private pending = new Map<
     string,
     { resolve: (r: WaitResult) => void; timer: NodeJS.Timeout; toolName: string; pattern: string }
@@ -210,12 +227,23 @@ export class PermissionManager {
   }
 
   // 弹窗"记住我的选择" → 写入规则文件（危险模式保留 ask 记录，允许用户手动改）
-  rememberRule(toolName: string, pattern: string, decision: Decision, command = ''): void {
+  // T2.6 source 扩展 'plan'：exit_plan_mode 批准的 allowedPrompts 批量写入；clearPlanRules 一次性清空
+  rememberRule(
+    toolName: string,
+    pattern: string,
+    decision: Decision,
+    command = '',
+    ruleContent = '',
+    source: 'manual' | 'auto-deny' | 'plan' = 'manual'
+  ): void {
     const existing = this.rules.find((r) => r.tool === toolName && r.pattern === pattern)
     const dangerous = isDangerousCommand(command)
     if (existing) {
       if (existing.decision !== 'ask') existing.decision = decision
+      if (ruleContent) existing.ruleContent = ruleContent
       existing.lastUsed = new Date().toISOString()
+      // T2.6：plan 规则覆盖原 source（manual → plan 升级语义）
+      if (source === 'plan') existing.source = 'plan'
     } else {
       this.rules.push({
         tool: toolName,
@@ -223,15 +251,65 @@ export class PermissionManager {
         decision: dangerous ? 'ask' : decision,
         count: 0,
         lastUsed: new Date().toISOString(),
+        ruleContent: ruleContent || undefined,
+        source,
       })
     }
     this.saveRules()
   }
 
+  // T2.6 清空 source:'plan' 的所有规则（会话结束 / 进入新 plan 时调用）
+  // 返回清除条数；命中缓存也清空（避免 plan 规则失效后仍放行）
+  clearPlanRules(): number {
+    const before = this.rules.length
+    this.rules = this.rules.filter((r) => r.source !== 'plan')
+    const removed = before - this.rules.length
+    if (removed > 0) {
+      this.saveRules()
+      this.cache.clear()
+    }
+    return removed
+  }
+
+  // T2.3 denialTracking：用户拒绝 → 计数；达到阈值自动落 deny 规则（返回是否生成）
+  trackDenialByPattern(toolName: string, pattern: string): boolean {
+    // 已存在 deny 规则（自动或手动）→ 已是拒绝态，直接返回 true 不重复计数
+    if (this.rules.some((r) => r.tool === toolName && r.pattern === pattern && r.decision === 'deny')) return true
+    const key = `${toolName}|${pattern}`
+    const n = (this.denialCounts.get(key) || 0) + 1
+    this.denialCounts.set(key, n)
+    if (n < DENY_TRACK_THRESHOLD) return false
+    this.rules.push({
+      tool: toolName,
+      pattern,
+      decision: 'deny',
+      count: 0,
+      lastUsed: new Date().toISOString(),
+      ruleContent: '连续拒绝 ' + n + ' 次自动降级（denialTracking）',
+      source: 'auto-deny',
+    })
+    this.saveRules()
+    this.denialCounts.delete(key)
+    return true
+  }
+
+  // 用户放行/请求被批准 → 中断连续拒绝计数
+  trackApprovalByPattern(toolName: string, pattern: string): void {
+    this.denialCounts.delete(`${toolName}|${pattern}`)
+  }
+
+  // 连续拒绝计数（测试/UI 用）
+  getDenialCount(toolName: string, pattern: string): number {
+    return this.denialCounts.get(`${toolName}|${pattern}`) || 0
+  }
+
+  // T2.3 三桶排序：deny > allow > ask（同 tool+pattern 多规则时 deny 桶压过其余；同桶内按最近使用）
   private ruleHit(toolName: string, args: Record<string, unknown>): { decision: Decision; pattern: string } | null {
     const matches = this.rules
       .filter((r) => ruleMatches(r, toolName, args))
       .sort((a, b) => {
+        const rank = { deny: 0, allow: 1, ask: 2 } as Record<Decision, number>
+        if (rank[a.decision] !== rank[b.decision]) return rank[a.decision] - rank[b.decision]
         if (!a.lastUsed && !b.lastUsed) return 0
         if (!a.lastUsed) return 1
         if (!b.lastUsed) return -1
@@ -400,6 +478,9 @@ export class PermissionManager {
     this.pending.delete(requestId)
     const decision: Decision = allow ? 'allow' : 'deny'
     entry.resolve(decision)
+    // T2.3 denialTracking：用请求时登记的 tool/pattern（与 rememberRule 同源）
+    if (allow) this.trackApprovalByPattern(entry.toolName, entry.pattern)
+    else this.trackDenialByPattern(entry.toolName, entry.pattern)
     if (remember && entry.toolName) this.rememberRule(entry.toolName, entry.pattern, decision)
     return true
   }

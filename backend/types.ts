@@ -33,11 +33,23 @@ export type AgentEvent =
   | { type: 'tool_execution_update'; toolCallId: string; partial: string }
   | { type: 'tool_execution_end'; toolCallId: string; toolName: string; result: string; isError: boolean }
   | { type: 'permission_request'; requestId: string; toolCallId: string; toolName: string; args: unknown; reason: string }
-  | { type: 'compact_boundary'; summary: string; replaced: number }
+  | { type: 'compact_boundary'; summary: string; replaced: number; tier?: 'micro' | 'auto' }
   | { type: 'turn_end'; message: TurnMessage; toolResults: ToolResultEntry[] }
   | { type: 'agent_end'; messages: TurnMessage[] }
 
 export type AgentEventSink = (event: AgentEvent) => Promise<void> | void
+
+// T1.2 会话级用量摘要（done 事件携带；与 store/memory.ts 的 SessionUsageInfo 同形状）
+export interface SessionUsageSummary {
+  model: string
+  requests: number
+  input_tokens: number
+  output_tokens: number
+  cache_read_tokens: number
+  cache_write_tokens: number
+  total_tokens: number
+  cost_usd: number
+}
 
 export type ChatEvent =
   | { type: 'session'; session_id: string }
@@ -45,13 +57,13 @@ export type ChatEvent =
   | { type: 'tool_start'; name: string; args: Record<string, unknown> }
   | { type: 'tool_end'; name: string; result: string; ok: boolean }
   | { type: 'choices'; choices: unknown[] }
-  | { type: 'done' }
+  | { type: 'done'; usage?: SessionUsageSummary }
   | { type: 'error'; message: string }
   | { type: 'turn_start' }
   | { type: 'turn_end' }
   | { type: 'tool_update'; name: string; partial: string }
   | { type: 'permission_request'; request_id: string; name: string; args: Record<string, unknown>; reason: string }
-  | { type: 'compact'; summary: string; replaced: number }
+  | { type: 'compact'; summary: string; replaced: number; tier?: 'micro' | 'auto' }
 
 export type ToolCategory =
   | 'file'
@@ -63,6 +75,7 @@ export type ToolCategory =
   | 'task'
   | 'system'
   | 'mcp'
+  | 'skill'
 
 export interface ToolDef {
   name: string
@@ -130,7 +143,26 @@ export interface CompactionResult {
   messages: TurnMessage[]
   summary: string
   replaced: number
+  /** T2.2 三层压缩层级：micro（无 LLM 丢旧 tool_result）/ auto（LLM 摘要） */
+  tier?: 'micro' | 'auto'
 }
+
+// T1.3 Post-sampling Hook：每次 LLM 采样完成后调用（对齐 CC postSamplingHooks.ts）
+// 后台副动作（记忆提取/摘要/审计）经此注册表从主循环解耦：hook 失败不打断主循环
+export interface PostSamplingHookContext {
+  sessionId?: string
+  model?: string
+  messages: TurnMessage[]
+  assistantMessage: TurnMessage
+  stopReason?: string
+  usage?: { promptTokens: number; completionTokens: number; cacheReadTokens?: number; cacheWriteTokens?: number }
+  turnCount: number
+}
+
+export type PostSamplingHook = (
+  ctx: PostSamplingHookContext,
+  signal?: AbortSignal
+) => Promise<void> | void
 
 export interface AgentLoopConfig {
   systemPrompt: string

@@ -3,7 +3,6 @@
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
-import { randomBytes } from 'crypto'
 import type {
   ToolDef,
   TurnMessage,
@@ -15,21 +14,34 @@ import type {
   AfterToolCallResult,
 } from '../types'
 import { truncateHead, truncateTail } from '../truncate'
+import { getWorkspace } from './workspace'
 
-// 大输出落盘（阶段 0）：maxResultSizeChars 超限 → 写入 os.tmpdir()/moe-persisted，返回预览+路径
-function persistLargeOutput(toolName: string, result: string): string {
-  const dir = path.join(os.tmpdir(), 'moe-persisted')
+// T1.1 大输出落盘（对齐 CC toolResultStorage）：
+// - 阈值：未声明 maxResultSizeChars 的工具默认 50_000 字符
+// - 位置：工作区内 .moe-agent/tool-results/（read_file 可直接读回）；无工作区时回退系统临时目录
+// - 文件名：按 toolCallId 命名，同一工具调用的重放（压缩/恢复）不重复写盘，prompt cache 前缀稳定
+// - 指针格式：<persisted-output> 标记 + 全量路径 + 预览（2000 字符）+ hasMore 后缀
+export const DEFAULT_MAX_RESULT_SIZE_CHARS = 50_000
+const PREVIEW_SIZE_CHARS = 2000
+
+export function persistToolResult(toolCallId: string, toolName: string, result: string): string {
+  const workspace = getWorkspace()
+  const dir = workspace
+    ? path.join(workspace, '.moe-agent', 'tool-results')
+    : path.join(os.tmpdir(), 'moe-persisted')
   try {
     fs.mkdirSync(dir, { recursive: true })
-    const file = path.join(
-      dir,
-      `${toolName}-${Date.now()}-${randomBytes(4).toString('hex')}.txt`
-    )
-    fs.writeFileSync(file, result, 'utf-8')
-    const preview = result.slice(0, 800)
+    const file = path.join(dir, `${toolCallId}.txt`)
+    if (!fs.existsSync(file)) fs.writeFileSync(file, result, 'utf-8')
+    // 工作区内落盘给相对路径（read_file 按相对工作区解析），否则给绝对路径
+    const ref = workspace ? path.relative(workspace, file).replace(/\\/g, '/') : file
+    const preview = result.slice(0, PREVIEW_SIZE_CHARS)
+    const hasMore = result.length > PREVIEW_SIZE_CHARS
     return (
-      `[output persisted] ${file} (${result.length} chars)\n` +
-      `<preview>\n${preview}${result.length > 800 ? '\n...[preview truncated]' : ''}\n</preview>`
+      `<persisted-output>\n` +
+      `Output too large (${result.length} chars). Full output saved to: ${ref}\n\n` +
+      `Preview (first ${PREVIEW_SIZE_CHARS} chars):\n${preview}${hasMore ? '\n...[preview truncated]' : ''}\n` +
+      `</persisted-output>`
     )
   } catch (_e) {
     return result // 落盘失败回退原结果（由 truncate 接管）
@@ -111,7 +123,7 @@ export async function prepareToolCall(
     const decision = await config.beforeToolCall({ toolCall, messages: ctx.messages }, signal)
     if (decision) {
       if (decision.permission === 'deny') {
-        return { kind: 'immediate', result: `Permission denied for ${tool.name}`, isError: true }
+        return { kind: 'immediate', result: `Permission denied for ${tool.name}: ${decision.reason || 'denied by policy'}`, isError: true }
       }
       if (decision.permission === 'ask') {
         return {
@@ -166,8 +178,10 @@ export async function finalizeExecutedToolCall(
     }
   }
   // 大输出落盘优先于截断（落盘成功后返回预览短文本，截断逻辑对其无影响）
-  if (toolDef?.maxResultSizeChars && !out.isError && out.result.length > toolDef.maxResultSizeChars) {
-    out.result = persistLargeOutput(toolDef.name, out.result)
+  // T1.1：未声明 maxResultSizeChars 的工具用全局默认 50k
+  const maxChars = toolDef?.maxResultSizeChars ?? DEFAULT_MAX_RESULT_SIZE_CHARS
+  if (!out.isError && out.result.length > maxChars) {
+    out.result = persistToolResult(toolCall.id, toolDef?.name || '', out.result)
   }
   if (toolDef && toolDef.truncate && toolDef.truncate !== 'none' && !out.isError && out.result.length > 0) {
     out.result = toolDef.truncate === 'head' ? truncateHead(out.result) : truncateTail(out.result)

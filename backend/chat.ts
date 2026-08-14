@@ -5,23 +5,28 @@ import path from 'path'
 import crypto from 'crypto'
 import { getLLM } from './models/llm'
 import type { LLMMessage, ToolDef as LLMToolDef } from './models/llm'
-import { recordUsage } from './models/usage'
+import { recordUsage, recordSessionUsage, getSessionUsage, loadSessionUsage } from './models/usage'
+import type { LLMUsage } from './models/llm'
+import type { SessionUsageSummary } from './types'
 import { loadSkillsFromDir, matchTriggers, buildSystemPrompt } from './skills/manager'
 import type { Skill } from './skills/manager'
-import { saveMessages, loadMessages } from './store/memory'
+import { loadMessages, toUsageInfo } from './store/memory'
 import type { ChatMessage } from './store/memory'
-import { saveActiveTurn, saveTurn, saveSummary, getResumeStatus, readSessionFile } from './store/session'
-import { setWorkspace, ALL_TOOLS, getToolDescriptions } from './tools/registry'
+import { saveActiveTurn, saveTurn, saveSummary, saveSessionUsage, savePermissionMode, getResumeStatus, readSessionFile } from './store/session'
+import { setWorkspace, getAllTools, getToolDescriptions } from './tools/registry'
 import { prepareToolBatch, executePreparedToolBatch } from './tools/pipeline'
 import { createPlanModeTools, defaultPlanAdapter, getSessionPlanState, EXIT_PLAN_MODE_TOOL_NAME } from './tools/plan-mode'
 import { createAgentTool } from './tools/agent-tool'
 import { setCronExecutor } from './tools/cron'
+import { setSkillLLMConfig } from './tools/skill-tool'
+import { recallMemories, buildMemoryInjection } from './store/memdir'
 import { runTurn } from './agent'
 import type { AgentLoopConfig } from './types'
 import { getSkillsDir } from './paths'
 import { estimateTokens } from './models/tokens'
-import { CONTEXT_RESERVE_TOKENS, isContextLengthError } from './store/compaction'
+import { isContextLengthError } from './store/compaction'
 import { createPermissionHook, getPermissionManager } from './permissions'
+import { runPostSamplingHooks } from './hooks/postSamplingHooks'
 import type { ChatEvent, ToolCallArg, CompactionResult, TurnMessage, PermissionMode } from './types'
 
 interface ChatConfig {
@@ -153,6 +158,16 @@ async function* streamChat(
   const customPrompt = config.system_prompt || ''
   const activeSkillNames = config.active_skills || []
 
+  // T1.6 技能工具：注入当前 LLM 配置，skill_<name> 工具调用时 fork 子代理复用同一配置
+  setSkillLLMConfig({
+    provider: config.provider,
+    base_url: config.base_url,
+    api_key: config.api_key,
+    model: config.model,
+    temperature: config.temperature,
+    max_tokens: config.max_tokens,
+  })
+
   // 加载技能 + 匹配 triggers
   const rootSkills = getSkillsDir()
   const allSkills: Skill[] = fs.existsSync(rootSkills) ? loadSkillsFromDir(rootSkills) : []
@@ -186,29 +201,101 @@ async function* streamChat(
   const systemPrompt = buildSystemPrompt(customPrompt, activeSkills)
 
   const workspace = config.workspace || ''
-  let workspaceTools: typeof ALL_TOOLS | null = null
-  let workspaceToolDesc = ''
   if (workspace) {
     setWorkspace(workspace)
-    workspaceTools = ALL_TOOLS
-    workspaceToolDesc = getToolDescriptions(workspaceTools)
     // 阶段 4 MCP：异步连接 .moe/mcp.json 配置的服务器（幂等,失败仅告警）
     const { ensureMcp } = await import('./tools/mcp')
     void ensureMcp(workspace).catch((e) => console.warn(`[mcp] 初始化失败: ${(e as Error).message}`))
   }
+  // 无论有无工作区都装配工具：getAllTools 自动按 needsWorkspace 过滤
+  //  - 有工作区：全部工具可见（含 read_file / write_file / grep 等）
+  //  - 无工作区：仅非工作区依赖工具可见（web_search / web_fetch / bash / ask_user 等）
+  const workspaceTools = getAllTools(workspace || undefined)
+  const workspaceToolDesc = getToolDescriptions(workspaceTools)
 
   const memoryMode = config.memory_mode || 'off'
   // 前端发空 sessionId 时用 UUID 兜底（避免落盘成 sessions/.json 孤儿会话）
   const finalSessionId = sessionId || crypto.randomUUID()
 
+  // T2.5 resume 联动：读会话文件一次，供 usage + permissionMode 恢复（崩溃现场保持原权限模式）
+  const diskFileForResume = config.resume ? readSessionFile(finalSessionId) : null
+
+  // T1.2 会话级用量：内存有则沿用；否则从会话文件恢复（sessionId 不匹配自动清零，防串号）
+  let sessionUsage = getSessionUsage(finalSessionId)
+  if (!sessionUsage) {
+    sessionUsage = loadSessionUsage(finalSessionId, (diskFileForResume ?? readSessionFile(finalSessionId)).usage)
+  }
+
+  // T2.5 权限模式恢复联动：resume 时从会话文件还原（保持原会话权限模式，不依赖前端状态）；
+  // 非 resume 用 config.permission_mode（前端传的）。始终持久化当前权限模式到会话文件（重放取最后一条）
+  let effectivePermissionMode = (config.permission_mode as PermissionMode) || 'default'
+  if (config.resume && diskFileForResume?.permissionMode) {
+    effectivePermissionMode = diskFileForResume.permissionMode as PermissionMode
+  }
+  savePermissionMode(finalSessionId, effectivePermissionMode)
+
+  // 单次 LLM 调用真实用量 → 记账（累计到内存，收尾统一落盘）；未知 usage 按字符估算兜底
+  function accUsage(model: string, u?: LLMUsage, fallbackContent?: string): void {
+    if (u && (u.promptTokens > 0 || u.completionTokens > 0)) {
+      sessionUsage = recordSessionUsage(finalSessionId, model, u)
+    } else if (fallbackContent) {
+      sessionUsage = recordSessionUsage(finalSessionId, model, {
+        promptTokens: 0,
+        completionTokens: Math.floor(fallbackContent.length / 2),
+      })
+    }
+  }
+
   // §11 Layer 6 plan mode：会话级状态 + 两工具注入（权限模式经 modeRef 动态切换）
-  const planState = getSessionPlanState(finalSessionId, (config.permission_mode as PermissionMode) || 'default')
-  const planTools = createPlanModeTools(defaultPlanAdapter(finalSessionId, planState), planState)
+  // T2.6 resume 联动：resume=true 时从磁盘恢复 planFile/planContent（active 不恢复，避免误入只读）
+  // T2.6 adapter 注入 permissionManager：exit_plan_mode 通过后批量写 allowedPrompts 为 allow 规则 source:'plan'
+  const planState = getSessionPlanState(finalSessionId, effectivePermissionMode, {
+    resume: !!config.resume,
+  })
+  const planAdapter = defaultPlanAdapter(finalSessionId, planState, undefined, {
+    permissionManager: config.permissions || getPermissionManager(),
+  })
+  const planTools = createPlanModeTools(planAdapter, planState)
+  // T2.6 回填 compactor 的 getActivePlan：压缩后 plan 重注入用（chat-config 装配时 planState 尚未创建，
+  // 故用延迟闭包从 planState 读取最新 planContent）
+  ;(config as ChatConfig & { __getActivePlanForCompactor?: () => { content: string; file: string } | null }).__getActivePlanForCompactor =
+    () => (planState.planContent && planState.planFile ? { content: planState.planContent, file: planState.planFile } : null)
+  // T2.2 回填 getActiveSkills：从 chat.ts 内的 activeSkills 闭包读（含 frontmatter description）
+  ;(config as ChatConfig & { __getActiveSkillsForCompactor?: () => Array<{ name: string; description: string }> }).__getActiveSkillsForCompactor =
+    () => activeSkills.map((s) => ({ name: s.name, description: s.description || '' }))
+  // T2.2 回填 getRecentFiles：从历史 + 当前轮 messages 提取 @file: 引用，去重保留顺序，取最近 5 个
+  // 用空占位，下方 history 装配后用 setRecentFilesProvider 真正注入读取闭包（避免 TDZ）
+  ;(config as ChatConfig & { __getRecentFilesForCompactor?: () => string[] }).__getRecentFilesForCompactor =
+    () => []
 
   let history: ChatMessage[] = []
   if (memoryMode !== 'off') {
     history = loadMessages(finalSessionId)
+    // T0.5 memory_turns 生效：只保留最近 N 轮（按 user 消息切分），超出的轮数不进上下文
+    const turns = Math.max(1, config.memory_turns ?? 20)
+    const userIdx = history
+      .map((m, i) => (m.role === 'user' ? i : -1))
+      .filter((i) => i >= 0)
+    if (userIdx.length > turns) history = history.slice(userIdx[userIdx.length - turns])
   }
+  // T2.2 history 装配后回填真正实现：从 history 提取 @file: 引用路径
+  ;(config as ChatConfig & { __getRecentFilesForCompactor?: () => string[] }).__getRecentFilesForCompactor =
+    () => {
+      const recent: string[] = []
+      const seen = new Set<string>()
+      const pattern = /@file:([^\s]+)/g
+      for (const m of history) {
+        const text = typeof m.content === 'string' ? m.content : ''
+        let match: RegExpExecArray | null
+        while ((match = pattern.exec(text)) !== null) {
+          if (!seen.has(match[1])) {
+            seen.add(match[1])
+            recent.push(match[1])
+          }
+        }
+      }
+      return recent.slice(-5) // 最近 5 个文件
+    }
 
   // 构造 LLM config（技能 model 覆盖优先）
   const llmConfig = {
@@ -222,8 +309,15 @@ async function* streamChat(
   let llm = getLLM(llmConfig)
 
   const baseBatchTools = [...(workspaceTools ?? []), planTools.enterPlanModeTool, planTools.exitPlanModeTool]
-  // §13 Layer 8 子 agent：父工具集（不含 agent 自身）闭包注入，避免无限递归
-  const agentTool = createAgentTool({ llm: llmConfig, tools: baseBatchTools, workspace })
+  // §13 Layer 8 子 agent：父工具集（不含 agent 自身）闭包注入，避免无限递归；
+  // 压缩器透传：子代理长循环复用父 compactor（挂载点 agent.ts §②）
+  const agentTool = createAgentTool({
+    llm: llmConfig,
+    tools: baseBatchTools,
+    workspace,
+    maybeCompact: config.maybeCompact,
+    contextWindow: config.contextWindow,
+  })
   const toolDefs = [...baseBatchTools, agentTool] as unknown as LLMToolDef[]
   const batchTools = [...baseBatchTools, agentTool]
   const abortSignal = signal || new AbortController().signal
@@ -237,7 +331,7 @@ async function* streamChat(
   const basePermissionHook =
     config.permissions || config.permission_mode
       ? createPermissionHook(config.permissions || getPermissionManager(), {
-          mode: (config.permission_mode as PermissionMode) || 'default',
+          mode: effectivePermissionMode,
           modeRef: planState,
           tools: batchTools,
           workspace,
@@ -286,6 +380,8 @@ async function* streamChat(
       model: llmConfig.model,
       maxTurns: 50,
       beforeToolCall: permissionHook,
+      maybeCompact: config.maybeCompact,
+      contextWindow: config.contextWindow,
     }
     void runTurn(subConfig, new AbortController().signal, () => {}).catch((e) => {
       console.warn('[cron] job failed:', (e as Error).message)
@@ -293,6 +389,8 @@ async function* streamChat(
   })
 
   let assistantReply = ''
+  // T1.3：轮计数提升到 streamAssistant 闭包外（hook ctx 需要）
+  let turnCount = 0
   let runError = ''
 
   // onPartial 缓冲：回调不能 yield，先入队，在 yield 点整体冲刷
@@ -323,6 +421,26 @@ async function* streamChat(
             fullContent = event.content || fullContent
             wireCalls = toWireCalls(event.tool_calls || [])
             reason = event.stopReason
+            // T1.2：每轮 LLM 响应真实 usage 记账（error 前的 partial 轮也会在异常路径兜底）
+            if (event.usage) accUsage(llmConfig.model || 'unknown', event.usage, fullContent)
+            // T1.3：每次采样完成触发 post-sampling hooks（记忆提取/摘要/审计等副动作解耦出口；
+            // 失败被注册表吞掉，不影响主循环；含 413 重试轮与 length 恢复轮在内的所有采样均触发）
+            await runPostSamplingHooks(
+              {
+                sessionId: finalSessionId,
+                model: llmConfig.model || 'unknown',
+                messages: msgs as unknown as TurnMessage[],
+                assistantMessage: {
+                  role: 'assistant',
+                  content: fullContent,
+                  tool_calls: wireCalls.length ? wireCalls : undefined,
+                } as unknown as TurnMessage,
+                stopReason: reason,
+                usage: event.usage,
+                turnCount: turnCount + 1,
+              },
+              abortSignal
+            )
           }
         }
         break
@@ -350,6 +468,8 @@ async function* streamChat(
         }
         runError = String(err.message || e)
         reason = 'error'
+        // T1.2 兜底：无 usage 事件但已有产出时按字符估算记账
+        if (fullContent) accUsage(llmConfig.model || 'unknown', undefined, fullContent)
         break
       }
     }
@@ -401,10 +521,25 @@ async function* streamChat(
     yield { type: 'session', session_id: finalSessionId }
 
     const resolvedMessage = workspace ? await resolveContextRefs(message, workspace) : message
-    const finalSystemPrompt = workspace
-      ? systemPrompt +
-        `\n\n当前工作空间：${workspace}\n你可以使用以下文件工具操作工作空间内的文件：\n${workspaceToolDesc}\n文件路径使用相对于工作空间根的路径。`
-      : systemPrompt
+    // T2.1 选择性召回：memory_mode=summary 时从记忆库索引用 LLM 选 ≤5 条注入（失败降级为空，不阻塞）
+    let memoryInjection = ''
+    if (memoryMode === 'summary') {
+      try {
+        const recalled = await recallMemories(
+          resolvedMessage,
+          { provider: llmConfig.provider, base_url: llmConfig.base_url, api_key: llmConfig.api_key, model: llmConfig.model },
+          abortSignal
+        )
+        memoryInjection = buildMemoryInjection(recalled)
+        if (recalled.length) console.log(`[memory] recalled ${recalled.length} memories`)
+      } catch {
+        /* 召回失败不影响主流程 */
+      }
+    }
+    const toolInjection = workspace
+      ? `\n\n当前工作空间：${workspace}\n你可以使用以下工具：\n${workspaceToolDesc}\n文件路径使用相对于工作空间根的路径。`
+      : `\n\n你可以使用以下工具：\n${workspaceToolDesc}`
+    const finalSystemPrompt = systemPrompt + toolInjection + memoryInjection
 
     // §14.2 恢复：config.resume 且存在崩溃遗留 activeTurn → 以其现场为上下文基座继续（不走 LLM 重放）
     let resumeBase: TurnMessage[] | null = null
@@ -428,10 +563,12 @@ async function* streamChat(
       saveActiveTurn(finalSessionId, 1, messages as unknown as TurnMessage[])
     }
     const finishTurn = (): void => {
-      saveTurn(finalSessionId, 1, messages as unknown as TurnMessage[], [])
+      // T2.5：turn 事件只存对话历史（user/assistant/tool_calls/tool_result），system 每次重建不进 turn；
+      // saveActiveTurn 仍存完整 messages（含 system）供崩溃恢复（resume 路径用 activeTurn.messages 作基座）
+      const turnMsgs = messages[0]?.role === 'system' ? messages.slice(1) : messages
+      saveTurn(finalSessionId, 1, turnMsgs as unknown as TurnMessage[], [])
     }
 
-    let turnCount = 0
     let aborted = false
 
     yield { type: 'turn_start' }
@@ -449,19 +586,19 @@ async function* streamChat(
         yield* flushPartials()
 
         // ② 循环顶部压缩检查（Layer 7，§12.1/§12.3）
+        // T2.2a 移除外层门限：三层决策集中在 maybeCompact 内部（50% micro / 80% auto）
         if (config.maybeCompact && config.contextWindow) {
           const tokens = estimateTokens(messages, undefined)
-          if (tokens > config.contextWindow - CONTEXT_RESERVE_TOKENS) {
-            const result = await config.maybeCompact(
-              { messages: messages as unknown as TurnMessage[], tokens },
-              abortSignal
-            )
-            if (result) {
-              // messages[0] 是 system 消息，压缩结果接在其后（§12.4 附件在尾部）
-              messages.splice(1, messages.length - 1, ...(result.messages as unknown as LLMMessage[]))
-              saveSummary(finalSessionId, result.summary)
-              yield { type: 'compact', summary: result.summary, replaced: result.replaced }
-            }
+          const result = await config.maybeCompact(
+            { messages: messages as unknown as TurnMessage[], tokens },
+            abortSignal
+          )
+          if (result) {
+            // messages[0] 是 system 消息，压缩结果接在其后（§12.4 附件在尾部）
+            messages.splice(1, messages.length - 1, ...(result.messages as unknown as LLMMessage[]))
+            // T2.2b micro 轮无摘要，不写空摘要文件
+            if (result.tier !== 'micro') saveSummary(finalSessionId, result.summary)
+            yield { type: 'compact', summary: result.summary, replaced: result.replaced, tier: result.tier }
           }
         }
 
@@ -568,20 +705,20 @@ async function* streamChat(
     }
 
     // 收尾
+    // T1.2：无论正常/错误/中止，会话级用量一律落盘（内存累计的都要持久化）
+    if (sessionUsage) {
+      saveSessionUsage(finalSessionId, sessionUsage)
+    }
     if (aborted) {
       // 用户中止：不落记忆、不报错（前端已停止）
     } else if (runError) {
       console.error('[chat] error:', runError)
       yield { type: 'error', message: runError }
     } else {
-      if (memoryMode !== 'off' && assistantReply) {
-        const allMsgs: ChatMessage[] = [
-          ...history,
-          { role: 'user', content: message },
-          { role: 'assistant', content: assistantReply },
-        ]
-        saveMessages(finalSessionId, allMsgs)
-      }
+      // T2.5：收尾不再 saveMessages 原子重写覆盖——saveTurn 已 append 完整 turn 事件
+      // （含 tool_calls / tool_result 工具痕迹，过滤首条 system）；旧版 saveMessages 会把
+      // turn 事件覆盖成单条 n=1 且只含 user/assistant 文本，工具痕迹丢失（T1.4 已知限制根源）。
+      // saveMessages 仍保留为"全量替换"工具，用于导入（router.ts）/ 压缩（applyCompression）场景
       if (assistantReply) {
         recordUsage(
           llmConfig.model || 'unknown',
@@ -595,7 +732,7 @@ async function* streamChat(
           yield { type: 'choices', choices }
         }
       }
-      yield { type: 'done' }
+      yield { type: 'done', usage: sessionUsage ? toUsageInfo(sessionUsage) : undefined }
     }
   } catch (e) {
     console.error('[chat] error:', (e as Error).message)
