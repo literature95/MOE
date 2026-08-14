@@ -18,4 +18,6 @@ echo "[pre-commit] build backend..."
 npm run build:backend --silent
 echo "[pre-commit] run backend tests..."
 node dist/backend/test.js
+echo "[pre-commit] run tool verification..."
+node dist/backend/verify-tools.js
 echo "[pre-commit] OK"

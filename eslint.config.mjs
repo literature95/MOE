@@ -81,6 +81,16 @@ export default tseslint.config(
     },
   },
 
+  // scripts/ 目录 Node 脚本（providers 生成器等，ESM + Node 全局量）
+  {
+    files: ['scripts/**/*.{js,mjs}'],
+    languageOptions: {
+      ecmaVersion: 2022,
+      sourceType: 'module',
+      globals: { ...globals.node },
+    },
+  },
+
   // 全局规则调整：贴合现有代码基线，避免噪声
   {
     files: ['**/*.{ts,tsx,js,mjs}'],

@@ -70,17 +70,22 @@ Layer 2  tools/pipeline.ts   prepare → execute → finalize 三阶段管道（
 Layer 3  chat.ts             turn-based 双层循环 + length 三级恢复 + 循环顶部压缩
 Layer 4  agent.ts            runTurn 纯函数 + TurnAgent（steering/followUp 队列 + retry 退避 + continue）
 Layer 5  permissions.ts      权限决策链（危险命令硬规则 / 元数据推导 / getPath 精确越界 / isReadOnly 自动放行 / 弹窗 / auto classifier）
-Layer 6  tools/plan-mode.ts  plan mode（enter/exit 两工具：只读探索 + 计划写盘回注）
-Layer 7  store/compaction.ts 上下文压缩（固定五段摘要 + 熔断 + 反应式 413 重试）
+Layer 6  tools/plan-mode.ts  plan mode（enter/exit 两工具：只读探索 + 计划落盘资产 + allowedPrompts 类级预授权 + resume 联动）
+Layer 7  store/compaction.ts 上下文压缩（T2.2 三层：microCompact 50% / autoCompact 80% + 熔断 + 反应式 413 重试 + 压缩后 plan/files/skills 重注入）
 Layer 8  tools/agent-tool.ts 子 agent（递归 runTurn + explore/verification/general-purpose 内置 + 后台化 + 状态/取消）
-Layer 9  store/session.ts    turn 级 save point + 崩溃恢复（resume）
+Layer 9  store/session.ts    JSONL append-only 会话存储 + turn 级 save point + 崩溃恢复（resume）+ permissionMode 联动
 ```
 
 - 循环引擎：`streamChat`（HTTP/IPC 共用）与 `runTurn`（子 agent / continue / SDK 复用）双入口
-- 事件协议：`turn_start/end`、`permission_request`（弹窗）、`tool_start/update/end`、`compact`、`agent_start/end`
+- 事件协议：`turn_start/end`、`permission_request`（弹窗）、`tool_start/update/end`、`compact`（T2.2 含 `tier?: 'micro' | 'auto'` 字段）、`agent_start/end`
 - 工具注册表：[tools/registry.ts](backend/tools/registry.ts) `registerTool()` 动态注册（内置/MCP 共用）+ `getAllTools()` 按 `isEnabled`/`needsWorkspace` 门控装配；元数据（`isReadOnly`/`planSafe`/`category`/`getPath`）驱动权限放行与 plan 模式只读集，`getReadonlyTools()`/`getPlanSafeTools()` 派生
 - 权限：`permission_mode = default / auto / bypass / plan`，危险命令任何模式不可绕过；`POST /api/permission` 响应弹窗
-- 持久化：turn 级 save point 独立于 memoryMode 始终写入，`GET /api/sessions/resume` 暴露崩溃现场，`resume=true` 续跑不走 LLM 重放
+- 持久化：turn 级 save point 独立于 memoryMode 始终写入；T2.5 起 JSONL append-only 事件流（`meta`/`active`/`turn`/`summary`/`usage`/`permission`），工具痕迹（`tool_calls`/`tool_result`）随 turn 事件落盘不再被收尾 `saveMessages` 原子重写覆盖（T1.4 已知限制根源修复），`system` 每次重建不进 turn 事件；`GET /api/sessions/resume` 暴露崩溃现场，`resume=true` 续跑不走 LLM 重放，并联动恢复 usage + permissionMode（保持原会话权限模式，不依赖前端状态）
+- T2.6 plan 资产化：plan 写盘到 `~/.moe-agent/plans/<sessionId>-<n>.md`，`PlanModeState.planFile/planContent` 同步回写；`resume=true` 时 `getSessionPlanState` 调 `loadPlanFile` 恢复路径与内容（`active` 不恢复，避免误入只读模式）；`exit_plan_mode` 可选 `allowedPrompts: string[]`（格式 `"Tool:pattern"`，如 `"Bash:npm install*"` / `"write_file:src/*"`），通过后批量写 allow 规则 `source:'plan'`，会话结束（DELETE `/api/sessions`）或下次 `exit_plan_mode` 自动清空（不跨会话残留）；压缩器 `maybeCompact` 输出末尾追加 `## Active plan (re-injected after compaction)` 段，长实现任务上下文不飘移
+- T2.2 三层压缩（microCompact + autoCompact）：循环顶部挂载点（chat.ts §② / agent.ts §②）已存在，决策集中 `maybeCompact` 内部，移除原外层 `tokens > window - 16K` 门限短路
+  - **阈值**：`tokens > contextWindow * 0.5` → `tier='micro'`（无 LLM，扫 `role='tool'` 按 `tool_call_id` 分组保留最近 4 组，更早的 `tool_result` 体替换为 `[Truncated: tool <name> result, <chars> chars]` 占位，不删 user/assistant 文本）；`tokens > contextWindow * 0.8` → `tier='auto'`（LLM 五段摘要 + autoCompact 前先调 microCompact 预减负，避免 LLM 读无效 tool_result）；413 反应式路径以 `MAX_SAFE_INTEGER` 调用，必走 auto 分支
+  - **熔断**：`summarize` 返回 null 时 `failures++`，达 `MAX_COMPACTION_FAILURES=3` **立即** 置 `disabled=true`（不再等下次入口处才生效），后续 `maybeCompact` 入口短路返回 undefined
+  - **重注入**（`buildInjection`）：autoCompact 后在 boundary 末尾追加 `## Active plan`（4K 预算，来源 `getActivePlan()` 闭包，T2.6 透传）+ `## Recent files`（8K 预算，最近被 `@file:` 引用的文件前 200 行，`workspace` 解析基准目录，T2.2c 修复）+ `## Active skills`（2K 预算，name+description）；无任何重注入内容返回空串；拼接顺序 `attachments < plan < files < skills`
 
 ### 2.3 模型兼容性
 
@@ -178,7 +183,9 @@ npm run dev:electron        # 自动 build:backend + build:electron → spawn da
 ~/.moe-agent/
 ├── config.json     # 配置（models、activeModelId、workspace、memoryMode 等）
 ├── roles.json      # 自定义角色
-└── sessions/<session_id>.json   # 会话记忆
+├── permissions.json             # 权限规则（三桶 allow/ask/deny，含 source:manual/auto-deny/plan 分层）
+├── sessions/<session_id>.jsonl  # 会话记忆（append-only JSONL 事件流，旧 <id>.json 兼容）
+└── plans/<session_id>-<n>.md     # T2.6 plan 磁盘资产（exit_plan_mode 写盘，序号递增，resume 时 loadPlanFile 取最新）
 ```
 
 所有 JSON 写入采用**原子写**（临时文件 + `fs.renameSync`），见 [backend/store/io.ts](backend/store/io.ts)。
@@ -439,7 +446,7 @@ MOE/
 │   ├── pages/              # ChatPage：会话编排 + 流式收发
 │   └── components/
 │       ├── chat/           # InputArea / MessageBubble / MemoryRing / WebPreview
-│       ├── workspace/      # EnvironmentPanel（文件树 + 网页工作区，停靠式左栏 w-72）
+│       ├── workspace/      # EnvironmentPanel（文件树 + 网页工作区，左栏）+ BrowserPanel（内置浏览器面板，右栏 Globe 触发，iframe + 文本兜底 + web_fetch 联动）
 │       ├── settings/       # SettingsPanel（Model/Role/Memory/Skill Tab，停靠式右栏 w-[300px]）
 │       ├── FileTree.tsx
 │       └── FileEditor.tsx
@@ -530,7 +537,7 @@ MOE/
   - 多会话管理（重命名、删除、导出）
   - 技能市场与插件体系
   - LSP 集成 / Worktree 隔离（暂缓，见 §11.4）
-- **已完成里程碑**：内置工具集扩展（12 → 31 工具 + MCP 动态工具，分 5 阶段，详见 [plan.md](plan.md) 与 §11）；代理环境变量透传（`HTTP_PROXY`/`HTTPS_PROXY` → undici Dispatcher，见 §8.1）
+- **已完成里程碑**：内置工具集扩展（12 → 31 工具 + MCP 动态工具，分 5 阶段，详见 [plan.md](plan.md) 与 §11）；代理环境变量透传（`HTTP_PROXY`/`HTTPS_PROXY` → undici Dispatcher，见 §8.1）；内置浏览器面板（右栏 Globe 按钮触发，地址栏输入网址 + iframe 渲染完整网页，被 `X-Frame-Options`/CSP 拦截时 4s 超时回退后端 `/api/web/fetch` 纯文本兜底，大模型调用 `web_fetch` 工具时通过 `tool_start` 事件自动打开对应网址，见 [BrowserPanel.tsx](src/components/workspace/BrowserPanel.tsx)）
 
 ---
 
@@ -551,7 +558,7 @@ MOE/
 | 自动化 | `cron_create` `cron_list` `cron_delete` | 5 段 cron 解析 + 调度器，executor 由 `chat.ts` 注入后台 `runTurn` |
 | 编排 | `agent` `agent_get_status` `agent_cancel` | 递归子代理（explore/verification/general-purpose）+ 后台化（并发 3）+ 状态/取消 |
 | 提问 | `ask_user` | 复用权限弹窗 `wait/respond` 通道，questions 1-4 项，60s 超时回退 |
-| Plan | `enter_plan_mode` `exit_plan_mode` | 只读探索 + 计划写盘回注（exit 须权限链 allow） |
+| Plan | `enter_plan_mode` `exit_plan_mode` | 只读探索 + 计划落盘资产（`<sid>-<n>.md`）；exit 可选 `allowedPrompts: ["Tool:pattern"]` 类级预授权（source:'plan'，会话级自动清空）；exit 须权限链 allow |
 | GUI | `screenshot` | 无 url=主屏 CopyFromScreen PNG；有 url=headless Edge/Chrome；默认 ask |
 | MCP | `mcp_list_resources` `mcp_read_resource` `mcp__*`（动态） | 见 §11.3 |
 
