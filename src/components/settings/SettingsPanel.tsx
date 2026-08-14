@@ -4,6 +4,8 @@ import { RoleTab } from './RoleTab'
 import { MemoryTab } from './MemoryTab'
 import { SkillTab } from './SkillTab'
 import { McpTab } from './McpTab'
+import { PermissionTab } from './PermissionTab'
+import { ContextTab } from './ContextTab'
 import { type AppConfig } from '../../store'
 import { type Skill } from '../../api'
 
@@ -15,7 +17,9 @@ export interface SettingsPanelProps {
 }
 
 export function SettingsPanel({ config, setConfig, skills, onClose }: SettingsPanelProps) {
-  const [activeTab, setActiveTab] = useState<'model' | 'role' | 'memory' | 'skill' | 'mcp'>('model')
+  const [activeTab, setActiveTab] = useState<'model' | 'role' | 'memory' | 'skill' | 'mcp' | 'permission' | 'context'>(
+    'model'
+  )
 
   return (
     <div
@@ -38,7 +42,7 @@ export function SettingsPanel({ config, setConfig, skills, onClose }: SettingsPa
         </div>
 
         <div className="flex gap-1 rounded-xl p-1" style={{ background: 'var(--bg-secondary)' }}>
-          {(['model', 'role', 'memory', 'skill', 'mcp'] as const).map((tab) => (
+          {(['model', 'role', 'memory', 'permission', 'skill', 'mcp', 'context'] as const).map((tab) => (
             <button
               key={tab}
               onClick={() => setActiveTab(tab)}
@@ -48,7 +52,7 @@ export function SettingsPanel({ config, setConfig, skills, onClose }: SettingsPa
                 color: activeTab === tab ? '#fff' : 'var(--text)',
               }}
             >
-              {{ model: '模型', role: '角色', memory: '记忆', skill: '技能', mcp: 'MCP' }[tab]}
+              {{ model: '模型', role: '角色', memory: '记忆', permission: '权限', skill: '技能', mcp: 'MCP', context: '上下文' }[tab]}
             </button>
           ))}
         </div>
@@ -56,10 +60,12 @@ export function SettingsPanel({ config, setConfig, skills, onClose }: SettingsPa
         {activeTab === 'model' && <ModelTab config={config} setConfig={setConfig} />}
         {activeTab === 'role' && <RoleTab config={config} setConfig={setConfig} />}
         {activeTab === 'memory' && <MemoryTab config={config} setConfig={setConfig} />}
+        {activeTab === 'permission' && <PermissionTab config={config} setConfig={setConfig} />}
         {activeTab === 'skill' && (
           <SkillTab config={config} setConfig={setConfig} skills={skills} />
         )}
         {activeTab === 'mcp' && <McpTab />}
+        {activeTab === 'context' && <ContextTab config={config} setConfig={setConfig} />}
       </div>
     </div>
   )

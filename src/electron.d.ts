@@ -1,6 +1,30 @@
 // Electron preload 注入到 window 的 API 类型声明
 // 消除前端代码中所有的 (window as any).electronAPI 断言
 
+declare global {
+  interface Window {
+    electronAPI?: ElectronAPI
+  }
+
+  // Electron <webview> 标签类型（渲染进程中的 Chromium 浏览器实例）
+  interface WebviewTag extends HTMLElement {
+    src: string
+    loadURL(url: string): void
+    goBack(): void
+    goForward(): void
+    reload(): void
+    canGoBack(): boolean
+    canGoForward(): boolean
+    addEventListener(type: string, listener: (...args: unknown[]) => void): void
+    removeEventListener(type: string, listener: (...args: unknown[]) => void): void
+  }
+
+  // webview 导航事件
+  interface NavigationEvent extends Event {
+    url: string
+  }
+}
+
 interface WebviewNavData {
   title: string
   url: string
@@ -88,12 +112,6 @@ interface ElectronAPI {
   menu?: ElectronMenu
   api?: ElectronApi
   webview?: ElectronWebview
-}
-
-declare global {
-  interface Window {
-    electronAPI?: ElectronAPI
-  }
 }
 
 export {}

@@ -4,9 +4,16 @@ import {
   fetchMemoryUsage,
   deleteSession,
   importSession,
+  renameSession,
+  searchSessions,
+  formatCost,
+  formatTokens,
   type SessionInfo,
+  type SearchHit,
 } from '../../api'
 import { type AppConfig } from '../../store'
+
+const PAGE_SIZE = 20
 
 export interface MemoryTabProps {
   config: AppConfig
@@ -15,20 +22,38 @@ export interface MemoryTabProps {
 
 export function MemoryTab({ config, setConfig }: MemoryTabProps) {
   const [sessions, setSessions] = useState<SessionInfo[]>([])
+  const [hasMore, setHasMore] = useState(false)
+  // 正在重命名的会话 id（非空即处于编辑态）
+  const [renamingId, setRenamingId] = useState('')
+  const [renameValue, setRenameValue] = useState('')
+  // 重命名输入框引用：进入编辑态时自动聚焦
+  const renameInputRef = useRef<HTMLInputElement>(null)
   // capacity_bytes 来自后端（单会话 1MB / 全局 N*1MB），不再硬编码，保证与 MemoryRing 同源同步
   const [usage, setUsage] = useState({ percent: 0, used_bytes: 0, capacity_bytes: 1048576 })
   // 隐藏的文件选择 input：导入记忆时触发 click()
   const fileInputRef = useRef<HTMLInputElement>(null)
+  // T1.5 全文搜索：query 状态 + 结果列表
+  const [searchQuery, setSearchQuery] = useState('')
+  const [searchResults, setSearchResults] = useState<SearchHit[] | null>(null)
+
+  const loadSessions = async (reset: boolean) => {
+    try {
+      const list = await fetchSessions(PAGE_SIZE, reset ? 0 : sessions.length)
+      setSessions((prev) => (reset ? list : [...prev, ...list]))
+      setHasMore(list.length === PAGE_SIZE)
+    } catch {
+      /* 忽略拉取失败 */
+    }
+  }
 
   useEffect(() => {
     if (config.memoryMode !== 'off') {
-      fetchSessions()
-        .then(setSessions)
-        .catch(() => {})
+      loadSessions(true)
       fetchMemoryUsage(config.sessionId)
         .then(setUsage)
         .catch(() => {})
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [config.memoryMode, config.sessionId])
 
   const loadSession = async (id: string) => {
@@ -37,12 +62,36 @@ export function MemoryTab({ config, setConfig }: MemoryTabProps) {
   }
 
   const refreshSessions = () => {
-    fetchSessions()
-      .then(setSessions)
-      .catch(() => {})
+    loadSessions(true)
     fetchMemoryUsage(config.sessionId)
       .then(setUsage)
       .catch(() => {})
+  }
+
+  // 进入重命名编辑态
+  const startRename = (s: SessionInfo) => {
+    setRenamingId(s.id)
+    setRenameValue(s.id)
+    // 下一帧聚焦，等待编辑态渲染完成
+    requestAnimationFrame(() => renameInputRef.current?.focus())
+  }
+
+  const submitRename = async () => {
+    const id = renamingId
+    const name = renameValue.trim()
+    setRenamingId('')
+    if (!id || !name || name === id) return
+    try {
+      const newId = await renameSession(id, name)
+      // 重命名的是当前会话 → 同步更新 sessionId，避免指向已消失的旧文件
+      if (config.sessionId === id) {
+        setConfig({ sessionId: newId })
+      }
+      refreshSessions()
+    } catch (err) {
+      alert(`重命名失败: ${err instanceof Error ? err.message : String(err)}`)
+      refreshSessions()
+    }
   }
 
   // 导入记忆：点击 → 弹文件选择 → 读 JSON → POST 落盘为新会话 → 刷新列表并切到新会话
@@ -88,6 +137,20 @@ export function MemoryTab({ config, setConfig }: MemoryTabProps) {
     }
   }
 
+  // 全文搜索：≥2 字符才请求；空输入清空结果恢复会话列表
+  const runSearch = async (q: string) => {
+    setSearchQuery(q)
+    if (q.trim().length < 2) {
+      setSearchResults(null)
+      return
+    }
+    try {
+      setSearchResults(await searchSessions(q.trim()))
+    } catch {
+      setSearchResults([])
+    }
+  }
+
   const capKB = Math.round(usage.capacity_bytes / 1024)
 
   return (
@@ -113,10 +176,35 @@ export function MemoryTab({ config, setConfig }: MemoryTabProps) {
           ))}
         </div>
       </div>
+      <div>
+        <div className="text-xs font-medium mb-1.5" style={{ color: 'var(--text-tertiary)' }}>
+          上下文窗口（token）
+        </div>
+        <input
+          type="number"
+          min={1024}
+          step={1024}
+          value={config.contextWindow ?? ''}
+          placeholder="留空自动（按模型推导）"
+          onChange={(e) => {
+            const v = e.target.value.trim()
+            const n = v === '' ? undefined : Math.max(1024, Number(v))
+            setConfig({ contextWindow: n })
+          }}
+          className="w-full px-3 py-2 rounded-xl text-xs outline-none"
+          style={{
+            background: 'var(--card-bg)',
+            color: 'var(--text)',
+            border: '1px solid var(--border)',
+          }}
+        />
+        <div className="text-[10px] mt-1" style={{ color: 'var(--text-tertiary)' }}>
+          长会话接近上限时自动压缩历史。留空则按当前模型自动推导。
+        </div>
+      </div>
       {config.memoryMode !== 'off' && (
         <>
-          {usage.used_bytes > 0 && (
-            <div
+          {usage.used_bytes > 0 && (            <div
               className="text-xs p-2 rounded-lg flex items-center gap-2"
               style={{ background: 'var(--bg-secondary)', color: 'var(--text-tertiary)' }}
             >
@@ -155,40 +243,132 @@ export function MemoryTab({ config, setConfig }: MemoryTabProps) {
                   + 导入记忆
                 </button>
               </div>
-              <div className="space-y-1 max-h-40 overflow-y-auto">
+              {/* T1.5 全文搜索框：≥2 字符即搜索全部会话内容（含工具调用参数） */}
+              <input
+                value={searchQuery}
+                onChange={(e) => void runSearch(e.target.value)}
+                placeholder="搜索历史会话内容…"
+                className="w-full px-2.5 py-1.5 rounded-lg text-xs outline-none mb-2"
+                style={{
+                  background: 'var(--card-bg)',
+                  color: 'var(--text)',
+                  border: '1px solid var(--border)',
+                }}
+              />
+              {searchResults !== null ? (
+                <div className="space-y-1 max-h-40 overflow-y-auto">
+                  {searchResults.length === 0 && (
+                    <div className="text-xs px-2.5 py-2 opacity-60" style={{ color: 'var(--text-tertiary)' }}>
+                      无匹配会话
+                    </div>
+                  )}
+                  {searchResults.map((h) => (
+                    <button
+                      key={h.sessionId}
+                      onClick={() => loadSession(h.sessionId)}
+                      className="w-full text-left px-2.5 py-1.5 rounded-lg text-xs transition-all opacity-80 hover:opacity-100"
+                      style={{
+                        background: 'var(--card-bg)',
+                        border: '1px solid var(--border)',
+                        color: 'var(--text)',
+                      }}
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="truncate">{h.sessionId.slice(0, 12)}...</span>
+                        <span className="text-[10px] opacity-60">
+                          {h.turnCount} 轮 · {h.matchCount} 次 · {h.updatedAt}
+                        </span>
+                      </div>
+                      <div className="text-[10px] leading-4 opacity-70 mt-0.5 break-all">{h.snippet}</div>
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <div className="space-y-1 max-h-40 overflow-y-auto">
                 {sessions.map((s) => {
                   const active = config.sessionId === s.id
+                  const renaming = renamingId === s.id
                   return (
                     <div key={s.id} className="relative group">
-                      <button
-                        onClick={() => loadSession(s.id)}
-                        className={`w-full text-left px-2.5 py-1.5 pr-7 rounded-lg text-xs transition-all ${active ? 'text-white' : 'opacity-70 hover:opacity-100'}`}
-                        style={{
-                          background: active ? 'var(--accent)' : 'var(--card-bg)',
-                          border: '1px solid var(--border)',
-                        }}
-                      >
-                        <div className="flex items-center justify-between">
-                          <span className="truncate">{s.id.slice(0, 12)}...</span>
-                          <span className="text-[10px] opacity-60">
-                            {s.size ? `${Math.round(s.size / 1024)}KB` : ''}
-                          </span>
-                        </div>
-                        <div className="text-[10px] opacity-60">{s.updated_at}</div>
-                      </button>
-                      {/* 删除按钮：✕ 图标，定位右上角，阻止冒泡避免误触加载会话 */}
-                      <button
-                        onClick={(e) => handleDelete(e, s.id)}
-                        className="absolute top-1.5 right-1.5 w-4 h-4 rounded text-xs opacity-0 group-hover:opacity-70 hover:!opacity-100 flex items-center justify-center transition-all"
-                        style={{ color: active ? '#fff' : 'var(--text-tertiary)' }}
-                        title="删除会话"
-                      >
-                        ✕
-                      </button>
+                      {renaming ? (
+                        <input
+                          ref={renameInputRef}
+                          value={renameValue}
+                          onChange={(e) => setRenameValue(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') void submitRename()
+                            if (e.key === 'Escape') setRenamingId('')
+                          }}
+                          onBlur={() => void submitRename()}
+                          className="w-full px-2.5 py-1.5 rounded-lg text-xs outline-none"
+                          style={{
+                            background: 'var(--card-bg)',
+                            color: 'var(--text)',
+                            border: '1px solid var(--accent)',
+                          }}
+                          placeholder="新名称"
+                        />
+                      ) : (
+                        <button
+                          onClick={() => loadSession(s.id)}
+                          className={`w-full text-left px-2.5 py-1.5 pr-7 rounded-lg text-xs transition-all ${active ? 'text-white' : 'opacity-70 hover:opacity-100'}`}
+                          style={{
+                            background: active ? 'var(--accent)' : 'var(--card-bg)',
+                            border: '1px solid var(--border)',
+                          }}
+                        >
+                          <div className="flex items-center justify-between">
+                            <span className="truncate">{s.id.slice(0, 12)}...</span>
+                            <span className="text-[10px] opacity-60">
+                              {s.usage ? `${formatTokens(s.usage.total_tokens)} tok${formatCost(s.usage.cost_usd)}` : ''}
+                              {!s.usage && s.size ? `${Math.round(s.size / 1024)}KB` : ''}
+                            </span>
+                          </div>
+                          <div className="text-[10px] opacity-60">{s.updated_at}</div>
+                        </button>
+                      )}
+                      {/* 操作按钮组：✎ 重命名 / ✕ 删除；重命名编辑态隐藏 */}
+                      {!renaming && (
+                        <>
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              startRename(s)
+                            }}
+                            className="absolute top-1.5 right-5 w-4 h-4 rounded text-xs opacity-0 group-hover:opacity-70 hover:!opacity-100 flex items-center justify-center transition-all"
+                            style={{ color: active ? '#fff' : 'var(--text-tertiary)' }}
+                            title="重命名会话"
+                          >
+                            ✎
+                          </button>
+                          <button
+                            onClick={(e) => handleDelete(e, s.id)}
+                            className="absolute top-1.5 right-1.5 w-4 h-4 rounded text-xs opacity-0 group-hover:opacity-70 hover:!opacity-100 flex items-center justify-center transition-all"
+                            style={{ color: active ? '#fff' : 'var(--text-tertiary)' }}
+                            title="删除会话"
+                          >
+                            ✕
+                          </button>
+                        </>
+                      )}
                     </div>
                   )
                 })}
               </div>
+              )}
+              {hasMore && (
+                <button
+                  onClick={() => loadSessions(false)}
+                  className="w-full mt-1 py-1.5 rounded-lg text-xs transition-all opacity-60 hover:opacity-100"
+                  style={{
+                    background: 'var(--card-bg)',
+                    color: 'var(--text)',
+                    border: '1px solid var(--border)',
+                  }}
+                >
+                  加载更多会话
+                </button>
+              )}
               <input
                 ref={fileInputRef}
                 type="file"

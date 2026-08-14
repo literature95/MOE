@@ -78,7 +78,7 @@ export default function WindowChrome() {
       {/* 窗口控制按钮 */}
       <div
         className="flex"
-        style={{ WebkitAppRegion: 'no-drag' as unknown as React.CSSProperties, height: '100%' }}
+        style={{ WebkitAppRegion: 'no-drag', height: '100%' } as React.CSSProperties}
       >
         <ChromeButton onClick={() => api.window.minimize()} title="最小化">
           <Minus size={14} />

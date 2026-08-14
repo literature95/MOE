@@ -6,7 +6,13 @@ import {
   fetchFileContent,
   fetchMessages,
   respondPermission,
+  getResumeStatus,
+  discardResume,
+  formatCost,
+  formatTokens,
   type Skill,
+  type ResumeStatus,
+  type SessionUsageSummary,
 } from '../api'
 
 import { Zap, Settings, Globe } from 'lucide-react'
@@ -15,6 +21,7 @@ import FileEditor from '../components/FileEditor'
 import { InputArea } from '../components/chat/InputArea'
 import { MessageBubble } from '../components/chat/MessageBubble'
 import { EnvironmentPanel } from '../components/workspace/EnvironmentPanel'
+import { BrowserPanel } from '../components/workspace/BrowserPanel'
 import { SettingsPanel } from '../components/settings/SettingsPanel'
 
 export default function ChatPage() {
@@ -38,6 +45,8 @@ export default function ChatPage() {
   const [leftOpen, setLeftOpen] = useState(false)
   const [rightOpen, setRightOpen] = useState(false)
   const [workOpen, setWorkOpen] = useState(false)
+  // T1.2 本次会话累计用量（done 事件携带）；切换会话时清零
+  const [sessionUsage, setSessionUsage] = useState<SessionUsageSummary | null>(null)
   const [skills, setSkills] = useState<Skill[]>([])
   const [inputText, setInputText] = useState('')
   const [showModelPicker, setShowModelPicker] = useState(false)
@@ -49,11 +58,15 @@ export default function ChatPage() {
   const justGeneratedRef = useRef(false)
   // 记录已加载过历史的 sessionId，做幂等守卫，挡 StrictMode 双触发与无关重渲染
   const lastLoadedSidRef = useRef<string | null>(null)
+  // §14.2 崩溃恢复：会话有遗留 activeTurn 时显示恢复条（进程崩溃现场）
+  const [resumeInfo, setResumeInfo] = useState<ResumeStatus | null>(null)
 
   const [openFiles, setOpenFiles] = useState<Array<{ path: string; content: string }>>([])
   const [activeFileIndex, setActiveFileIndex] = useState(0)
   const [selectedFiles, setSelectedFiles] = useState<Set<string>>(new Set())
   const [webviewActive, setWebviewActive] = useState(false)
+  // 内置浏览器面板：大模型调用 web_fetch 时自动打开对应网址
+  const [browserUrl, setBrowserUrl] = useState('')
   // §10.4 权限弹窗：permission_request 事件驱动；流式循环被后端 await 阻塞时仍可交互
   const [permission, setPermission] = useState<{
     requestId: string
@@ -94,13 +107,33 @@ export default function ChatPage() {
     })
   }, [config.sessionId, config.memoryMode, setMessages])
 
+  // §14.2 崩溃恢复检测：memoryMode 开启且存在崩溃遗留 turn 时提示恢复
+  useEffect(() => {
+    if (config.memoryMode === 'off' || !config.sessionId) return
+    let cancelled = false
+    getResumeStatus(config.sessionId).then((info) => {
+      if (!cancelled) setResumeInfo(info && info.resume_available ? info : null)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [config.sessionId, config.memoryMode])
+
+  // T1.2 切换会话时清零用量展示（done 事件会在新一轮结束覆盖）
+  useEffect(() => {
+    setSessionUsage(null)
+  }, [config.sessionId])
+
   const appendToInput = useCallback((text: string) => {
     setInputText((prev) => (prev ? prev + '\n\n' : '') + text)
   }, [])
 
-  const sendMessage = async (text: string) => {
+  const sendMessage = async (text: string, opts?: { resume?: boolean }) => {
     if (!text.trim() || streaming) return
     const activeModel = getActiveModel(config)
+    // §14.2 崩溃恢复：resume=true 时后端以 activeTurn 现场为上下文基座继续（不走 LLM 重放）
+    const resume = opts?.resume === true
+    if (resume) setResumeInfo(null)
     // 懒生成 sessionId：首次发消息时绑定，避免空串发到后端落盘成 sessions/.json 孤儿会话
     let sid = config.sessionId
     if (!sid) {
@@ -138,7 +171,9 @@ export default function ChatPage() {
             system_prompt: config.systemPrompt,
             memory_mode: config.memoryMode,
             memory_turns: config.memoryTurns,
-            web_search_enabled: config.webSearchEnabled,
+            contextWindow: config.contextWindow,
+            permission_mode: config.permissionMode,
+            resume,
           },
         },
         controller.signal
@@ -151,9 +186,14 @@ export default function ChatPage() {
           fullContent += event.content
           appendToken(event.content)
         } else if (event.type === 'choices') choices = event.choices
-        else if (event.type === 'tool_start')
+        else if (event.type === 'tool_start') {
           appendToolStep({ name: event.name, args: event.args, status: 'running' })
-        else if (event.type === 'tool_end')
+          // 大模型调用 web_fetch 时，自动在右侧浏览器面板打开网址
+          if (event.name === 'web_fetch' && event.args?.url) {
+            setBrowserUrl(String(event.args.url))
+            setWorkOpen(true)
+          }
+        } else if (event.type === 'tool_end')
           updateLastToolStep({ result: event.result, ok: event.ok, status: 'done' })
         else if (event.type === 'session') {
           // 后端回传实际使用的 sessionId（防御纵深：前端懒生成失败/绕过时由后端兜底）
@@ -169,6 +209,8 @@ export default function ChatPage() {
             reason: event.reason,
           })
           setRememberChoice(false)
+        } else if (event.type === 'done') {
+          setSessionUsage(event.usage ?? null)
         } else if (event.type === 'error') throw new Error(event.message)
       }
       const stripped = fullContent.replace(/```choices\n[\s\S]*?\n```\n?/g, '').trim()
@@ -210,6 +252,17 @@ export default function ChatPage() {
     }
   }
 
+  // §14.2 崩溃恢复：恢复续跑（后端以 activeTurn 现场为基座，不走 LLM 重放）
+  const handleResume = () => {
+    sendMessage('（恢复会话）请从上次中断的地方继续，完成未完成的工作。', { resume: true })
+  }
+
+  // §14.2 崩溃恢复：放弃现场（清 activeTurn，避免下次仍提示）
+  const handleDiscardResume = async () => {
+    if (config.sessionId) await discardResume(config.sessionId)
+    setResumeInfo(null)
+  }
+
   const sendMessageRef = useRef(sendMessage)
   sendMessageRef.current = sendMessage
   const handleChoiceSelect = useCallback((id: string) => {
@@ -224,6 +277,8 @@ export default function ChatPage() {
   }
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
+    // 中文输入法候选词确认时 Enter 处于 composition 状态，不触发发送（T0.6 IME 修复）
+    if (e.nativeEvent.isComposing) return
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault()
       handleSend()
@@ -443,6 +498,42 @@ export default function ChatPage() {
               <Settings size={18} />
             </button>
           </div>
+          {/* §14.2 崩溃恢复条：进程崩溃遗留的未完成 turn */}
+          {resumeInfo && (
+            <div className="w-full max-w-2xl mx-auto mt-3 px-4 shrink-0">
+              <div
+                className="flex items-center justify-between gap-3 px-4 py-3 rounded-xl border text-xs"
+                style={{ background: 'var(--bg-secondary)', borderColor: 'var(--border)' }}
+              >
+                <div className="min-w-0">
+                  <p className="font-medium" style={{ color: 'var(--text)' }}>
+                    检测到未完成的会话（第 {resumeInfo.turn_n} 轮，可能因进程中断遗留）
+                  </p>
+                  {resumeInfo.last_message?.content && (
+                    <p className="truncate mt-0.5" style={{ color: 'var(--text-tertiary)' }}>
+                      {resumeInfo.last_message.content}
+                    </p>
+                  )}
+                </div>
+                <div className="flex gap-2 shrink-0">
+                  <button
+                    onClick={handleDiscardResume}
+                    className="px-3 py-1.5 rounded-lg transition-all hover:opacity-70"
+                    style={{ background: 'var(--bg)', color: 'var(--text-secondary)' }}
+                  >
+                    放弃
+                  </button>
+                  <button
+                    onClick={handleResume}
+                    className="px-3 py-1.5 rounded-lg transition-all hover:opacity-70"
+                    style={{ background: 'var(--accent)', color: '#fff' }}
+                  >
+                    恢复
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
           {!hasMessages ? (
             <div className="flex-1 flex items-center justify-center px-4">
               <div className="w-full max-w-2xl mx-auto text-center space-y-6">
@@ -492,6 +583,16 @@ export default function ChatPage() {
                         />
                       </div>
                     )}
+                    {sessionUsage && sessionUsage.requests > 0 && (
+                      <div
+                        className="text-[10px] px-3 py-1.5 rounded-lg w-fit"
+                        style={{ background: 'var(--bg-secondary)', color: 'var(--text-tertiary)' }}
+                      >
+                        本次会话已用 {formatTokens(sessionUsage.total_tokens)} tokens
+                        {sessionUsage.cost_usd > 0 ? ` · ${formatCost(sessionUsage.cost_usd)}` : ''}
+                        {sessionUsage.model ? `（${sessionUsage.model}）` : ''}
+                      </div>
+                    )}
                     <div ref={msgEndRef} />
                   </div>
                 </div>
@@ -530,33 +631,11 @@ export default function ChatPage() {
           />
         )}
         {workOpen && (
-          <aside
-            className="shrink-0 border-l flex flex-col"
-            style={{ width: '400px' }}
-          >
-            <div
-              className="flex items-center justify-between px-4 py-3 border-b shrink-0"
-              style={{ borderColor: 'var(--border)', background: 'var(--bg-secondary)' }}
-            >
-              <span className="text-sm font-semibold" style={{ color: 'var(--text)' }}>
-                工作区
-              </span>
-              <button
-                onClick={() => setWorkOpen(false)}
-                className="p-1 rounded hover:opacity-60"
-                title="关闭"
-                style={{ color: 'var(--text-tertiary)' }}
-              >
-                ✕
-              </button>
-            </div>
-            <div
-              className="flex-1 overflow-auto p-4 text-xs"
-              style={{ background: 'var(--bg)', color: 'var(--text-tertiary)' }}
-            >
-              工作区内容
-            </div>
-          </aside>
+          <BrowserPanel
+            url={browserUrl}
+            onClose={() => setWorkOpen(false)}
+            appendToInput={appendToInput}
+          />
         )}
       </div>
     </div>

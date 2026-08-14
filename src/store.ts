@@ -18,10 +18,17 @@ export interface ToolStep {
 }
 
 export interface Message {
-  role: 'user' | 'assistant'
+  role: string
   content: string
   choices?: Choice[]
   tools?: ToolStep[]
+  // 历史会话透传字段（后端 ChatMessage 索引签名原样保存）：中断/报错会话的磁盘数据里存在
+  tool_calls?: Array<{
+    id?: string
+    name?: string
+    function?: { name: string; arguments: string }
+  }>
+  tool_call_id?: string
 }
 
 export interface ModelEntry {
@@ -49,9 +56,10 @@ export interface AppConfig {
   models: ModelEntry[]
   memoryMode: 'off' | 'basic' | 'summary'
   memoryTurns: number
-  webSearchEnabled: boolean
-  webSearchEngine: string
-  webSearchApiKey: string
+  /** 上下文窗口 token 上限（可选；空/0 = 后端按提供商目录自动推导，用于循环顶部压缩触发阈值） */
+  contextWindow?: number
+  /** 权限模式：default 逐条询问 / auto 分类器放行 / bypass 全放行 / plan 只读集 */
+  permissionMode: 'default' | 'auto' | 'bypass' | 'plan'
   sessionId: string
   setupCompleted: boolean
 }
@@ -92,13 +100,11 @@ function defaultConfig(): AppConfig {
     models: [],
     memoryMode: 'basic',
     memoryTurns: 20,
-    webSearchEnabled: false,
-    webSearchEngine: 'google',
-    webSearchApiKey: '',
     // 空串表示「尚未绑定会话」：首次发消息时懒生成，避免每次启动凭空生成新 UUID
     // 导致 bootstrap 拉不回旧 sessionId 时历史对话「找不到」
     sessionId: '',
     setupCompleted: false,
+    permissionMode: 'default',
   }
 }
 
@@ -137,6 +143,11 @@ function normalizeConfig(cfg: AppConfig): AppConfig {
   delete dirty.baseUrl
   delete dirty.apiKey
   delete dirty.model
+  // T0.5 死配置清理：webSearch 三字段已删除（后端仅 DDG 实现，无引擎概念），
+  // 老配置文件残留的字段在此剥离，避免死字段回流
+  delete dirty.webSearchEnabled
+  delete dirty.webSearchEngine
+  delete dirty.webSearchApiKey
   if (!cfg.models.find((m) => m.id === cfg.activeModelId)) {
     cfg.activeModelId = cfg.models[0]?.id ?? ''
   }

@@ -47,6 +47,30 @@ export interface SessionInfo {
   size?: number
   updated_at?: string
   turn_count?: number
+  usage?: SessionUsageSummary | null
+}
+
+// 会话级用量摘要（T1.2：done 事件与会话列表共用）
+export interface SessionUsageSummary {
+  model: string
+  requests: number
+  input_tokens: number
+  output_tokens: number
+  cache_read_tokens: number
+  cache_write_tokens: number
+  total_tokens: number
+  cost_usd: number
+}
+
+// 用量展示格式化（跨组件复用）：$0.0123 / 12.3k
+export function formatCost(usd: number): string {
+  if (!usd) return ''
+  return `$${usd < 0.01 ? usd.toFixed(4) : usd.toFixed(2)}`
+}
+
+export function formatTokens(n: number): string {
+  if (!n) return ''
+  return n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n)
 }
 
 // 模型提供商信息
@@ -98,7 +122,7 @@ export type ChatStreamEvent =
   | { type: 'session'; session_id: string }
   | { type: 'turn_start' }
   | { type: 'turn_end' }
-  | { type: 'compact'; summary: string; replaced: number }
+  | { type: 'compact'; summary: string; replaced: number; tier?: 'micro' | 'auto' }
   | {
       type: 'permission_request'
       request_id: string
@@ -107,6 +131,7 @@ export type ChatStreamEvent =
       reason: string
     }
   | { type: 'error'; message: string }
+  | { type: 'done'; usage?: SessionUsageSummary }
 
 // ============ 权限（§10.4）============
 
@@ -329,9 +354,38 @@ export async function fetchMessages(sessionId: string): Promise<Message[]> {
   return data.messages || []
 }
 
-export async function fetchSessions(): Promise<SessionInfo[]> {
-  const data = await request<{ sessions?: SessionInfo[] }>('GET', '/api/sessions')
+export async function fetchSessions(limit = 20, offset = 0): Promise<SessionInfo[]> {
+  const data = await request<{ sessions?: SessionInfo[] }>('GET', '/api/sessions', {
+    query: { limit: String(limit), offset: String(offset) },
+  })
   return data.sessions || []
+}
+
+// T1.5 会话历史全文搜索：query ≥2 字符，返回命中会话 + 关键词上下文片段
+export interface SearchHit {
+  sessionId: string
+  snippet: string
+  updatedAt: string
+  turnCount: number
+  matchCount: number
+}
+
+export async function searchSessions(query: string, limit = 20): Promise<SearchHit[]> {
+  const data = await request<{ results?: SearchHit[] }>('GET', '/api/search', {
+    query: { q: query, limit: String(limit) },
+  })
+  return data.results || []
+}
+
+// 会话重命名：改名后会话 id 变为新名称，返回新 id（调用方需按新 id 刷新）
+export async function renameSession(sessionId: string, newName: string): Promise<string> {
+  const data = await request<{ ok?: boolean; session_id?: string; error?: string }>(
+    'POST',
+    '/api/sessions/rename',
+    { body: { session_id: sessionId, new_name: newName } }
+  )
+  if (!data.ok || !data.session_id) throw new Error(data.error || '重命名失败')
+  return data.session_id
 }
 
 // 删除指定会话（抹除磁盘上的 sessions/<id>.json）
