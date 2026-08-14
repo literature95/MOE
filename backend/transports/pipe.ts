@@ -3,6 +3,7 @@ import net from 'net'
 import type { Socket } from 'net'
 import { dispatch } from '../router'
 import { streamChat } from '../chat'
+import { buildChatConfig } from '../chat-config'
 import {
   encode,
   decodeFrame,
@@ -85,7 +86,7 @@ async function handleMessage(
         for await (const evt of streamChat(
           msg.body.message,
           msg.body.session_id || '',
-          msg.body.config || {},
+          buildChatConfig(msg.body.config || {}),
           ctx.controller.signal
         )) {
           if (ctx.cancelled) break

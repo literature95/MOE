@@ -5,6 +5,7 @@ import type { IncomingMessage, ServerResponse } from 'http'
 import { URL } from 'url'
 import { dispatch } from '../router'
 import { streamChat } from '../chat'
+import { buildChatConfig } from '../chat-config'
 
 const CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
@@ -100,7 +101,7 @@ function startHttpTransport(port = 8720): http.Server {
             for await (const evt of streamChat(
               body.message,
               body.session_id || '',
-              body.config || {},
+              buildChatConfig(body.config || {}),
               controller.signal
             )) {
               if (controller.signal.aborted) break

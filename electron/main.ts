@@ -166,6 +166,8 @@ function createWindow(): void {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
+      // 右侧浏览器面板依赖 <webview> 标签加载网页
+      webviewTag: true,
     },
     show: false,
     backgroundColor: '#fafafa',
@@ -197,9 +199,10 @@ function createWindow(): void {
 
   const isDev = !app.isPackaged
   if (isDev) {
-    // 开发模式：加载正在运行的 Vite（当前为 4000 端口），失败则回退到 5173，再回退到打包产物
-    win.loadURL('http://localhost:4000').catch(() => {
-      win!.loadURL('http://localhost:5173').catch(() => {
+    // 开发模式：优先加载 Vite dev server（默认 5173），失败回退到 4000，再回退到打包产物
+    // 注意：dev:electron 不自动启动 Vite，需先在另一终端跑 `npm run dev`，否则会 fallback 到 dist 旧产物
+    win.loadURL('http://localhost:5173').catch(() => {
+      win!.loadURL('http://localhost:4000').catch(() => {
         win!.loadFile(path.join(__dirname, '..', 'index.html'))
       })
     })
