@@ -65,6 +65,47 @@ export default function ChatPage() {
   const [activeFileIndex, setActiveFileIndex] = useState(0)
   const [selectedFiles, setSelectedFiles] = useState<Set<string>>(new Set())
   const [webviewActive, setWebviewActive] = useState(false)
+
+  // 文件编辑器面板宽度：右侧拖拽手柄自由调节（不限制最大；仅保留极小下界防止面板拖消失）
+  const [editorPanelWidth, setEditorPanelWidth] = useState(400)
+  const editorResizingRef = useRef(false)
+  const editorStartXRef = useRef(0)
+  const editorStartWidthRef = useRef(0)
+
+  const onEditorResizeStart = (e: React.MouseEvent) => {
+    e.preventDefault()
+    e.stopPropagation()
+    editorResizingRef.current = true
+    editorStartXRef.current = e.clientX
+    editorStartWidthRef.current = editorPanelWidth
+    document.body.style.cursor = 'col-resize'
+    document.body.style.userSelect = 'none'
+    document.addEventListener('mousemove', onEditorResizeMove)
+    document.addEventListener('mouseup', onEditorResizeEnd)
+  }
+
+  const onEditorResizeMove = (e: MouseEvent) => {
+    if (!editorResizingRef.current) return
+    // 面板在左侧，向右拖增大宽度 → (clientX - startX)
+    const delta = e.clientX - editorStartXRef.current
+    const next = Math.max(40, editorStartWidthRef.current + delta)
+    setEditorPanelWidth(next)
+  }
+
+  const onEditorResizeEnd = () => {
+    editorResizingRef.current = false
+    document.body.style.cursor = ''
+    document.body.style.userSelect = ''
+    document.removeEventListener('mousemove', onEditorResizeMove)
+    document.removeEventListener('mouseup', onEditorResizeEnd)
+  }
+
+  useEffect(() => {
+    return () => {
+      document.removeEventListener('mousemove', onEditorResizeMove)
+      document.removeEventListener('mouseup', onEditorResizeEnd)
+    }
+  }, [])
   // 内置浏览器面板：大模型调用 web_fetch 时自动打开对应网址
   const [browserUrl, setBrowserUrl] = useState('')
   // §10.4 权限弹窗：permission_request 事件驱动；流式循环被后端 await 阻塞时仍可交互
@@ -418,7 +459,22 @@ export default function ChatPage() {
           />
         )}
         {openFiles.length > 0 && (
-          <aside className="shrink-0 border-r flex flex-col" style={{ width: '400px' }}>
+          <aside
+            className="shrink-0 border-r relative flex flex-col overflow-hidden"
+            style={{ width: editorPanelWidth }}
+          >
+            {/* 右侧拖拽手柄：拖动调节面板宽度 */}
+            <div
+              onMouseDown={onEditorResizeStart}
+              className="absolute right-0 top-0 bottom-0 z-30 cursor-col-resize group"
+              style={{ width: '6px' }}
+              title="拖动调节宽度"
+            >
+              <div
+                className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-0.5 h-8 rounded-full transition-all group-hover:h-12 group-hover:w-1"
+                style={{ background: 'var(--text-tertiary)', opacity: 0.3 }}
+              />
+            </div>
             {/* 标签栏:像浏览器多标签,点文件开新页,不关不消失 */}
             <div
               className="flex overflow-x-auto border-b shrink-0"

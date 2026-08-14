@@ -38,12 +38,83 @@ export function BrowserPanel({ url, onClose, appendToInput }: BrowserPanelProps)
 
   const isElectronEnv = isElectron()
 
-  // 命令式 webview 管理
-  const containerRef = useRef<HTMLDivElement>(null)
-  const webviewRef = useRef<WebviewTag | null>(null)
-  const initializedRef = useRef(false)
+  // Electron WebContentsView 管理（视图由主进程创建，渲染进程仅通过 IPC 同步尺寸/导航）
   const pendingUrlRef = useRef<string | null>(null)
   const lastNavUrlRef = useRef<string>('')
+
+  // 可拖拽宽度：左侧拖拽手柄自由调节面板宽度（不限制最大；仅保留极小下界防止面板拖消失）
+  const PANEL_MIN_WIDTH = 40
+  const [panelWidth, setPanelWidth] = useState(480)
+  const draggingRef = useRef(false)
+  const startXRef = useRef(0)
+  const startWidthRef = useRef(0)
+
+  const onResizeStart = (e: React.MouseEvent) => {
+    e.preventDefault()
+    e.stopPropagation()
+    draggingRef.current = true
+    startXRef.current = e.clientX
+    startWidthRef.current = panelWidth
+    document.body.style.cursor = 'col-resize'
+    document.body.style.userSelect = 'none'
+    document.addEventListener('mousemove', onResizeMove)
+    document.addEventListener('mouseup', onResizeEnd)
+  }
+
+  const onResizeMove = (e: MouseEvent) => {
+    if (!draggingRef.current) return
+    // 面板在右侧，向左拖增大宽度 → (startX - clientX)
+    const delta = startXRef.current - e.clientX
+    const next = Math.max(PANEL_MIN_WIDTH, startWidthRef.current + delta)
+    setPanelWidth(next)
+  }
+
+  const onResizeEnd = () => {
+    draggingRef.current = false
+    document.body.style.cursor = ''
+    document.body.style.userSelect = ''
+    document.removeEventListener('mousemove', onResizeMove)
+    document.removeEventListener('mouseup', onResizeEnd)
+  }
+
+  useEffect(() => {
+    return () => {
+      document.removeEventListener('mousemove', onResizeMove)
+      document.removeEventListener('mouseup', onResizeEnd)
+    }
+  }, [])
+
+  // 网页缩放：Ctrl + 鼠标滚轮缩放网页内容
+  // iframe 用 CSS zoom（Chromium 原生支持）；Electron webview 用原生 setZoomFactor
+  const ZOOM_MIN = 0.25
+  const ZOOM_MAX = 3.0
+  const ZOOM_STEP = 0.1
+  const [zoom, setZoom] = useState(1.0)
+  const contentRef = useRef<HTMLDivElement>(null)
+
+  // 缩放同步到 WebContentsView（Electron 模式，走主进程 setZoomFactor）
+  useEffect(() => {
+    if (!isElectronEnv) return
+    window.electronAPI?.webview.setZoom(zoom)
+  }, [zoom, isElectronEnv])
+
+  // 绑定 Ctrl + 滚轮监听（passive: false 才能 preventDefault 阻止浏览器默认页面缩放）
+  useEffect(() => {
+    const el = contentRef.current
+    if (!el) return
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey) return
+      e.preventDefault()
+      // 向上滚(deltaY < 0)放大，向下滚(deltaY > 0)缩小
+      const delta = e.deltaY < 0 ? ZOOM_STEP : -ZOOM_STEP
+      setZoom((prev) => {
+        const next = Math.round((prev + delta) * 100) / 100
+        return Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, next))
+      })
+    }
+    el.addEventListener('wheel', onWheel, { passive: false })
+    return () => el.removeEventListener('wheel', onWheel)
+  }, [])
 
   const fetchText = async (target: string) => {
     setTextLoading(true)
@@ -89,19 +160,10 @@ export function BrowserPanel({ url, onClose, appendToInput }: BrowserPanelProps)
       historyIndexRef.current = next
       setHistoryIndex(next)
     }
-    // Electron：命令式导航
-    if (isElectronEnv && webviewRef.current) {
+    // Electron：命令式导航（主进程 WebContentsView，setBounds 精确控制内部视口）
+    if (isElectronEnv) {
       lastNavUrlRef.current = target
-      try {
-        webviewRef.current.loadURL(target)
-      } catch (e) {
-        console.error('[BrowserPanel] loadURL failed:', e)
-        setLoading(false)
-        setBlocked(true)
-      }
-    } else if (isElectronEnv) {
-      // webview 还未初始化，先缓存待导航 URL
-      pendingUrlRef.current = target
+      window.electronAPI?.webview.navigate(target)
     }
   }, [isElectronEnv])
 
@@ -111,133 +173,64 @@ export function BrowserPanel({ url, onClose, appendToInput }: BrowserPanelProps)
     loadUrl(normalized, true)
   }
 
-  // Electron: 初始化 webview（只执行一次）
+  // Electron: 初始化主进程 WebContentsView（setBounds 精确控制内部视口，彻底解决“超大只露一角”）
+  // 注意：WebContentsView 是原生层，覆盖在 React DOM 之上，故 React 侧只留空占位容器
   useEffect(() => {
-    if (!isElectronEnv || initializedRef.current) return
-    const container = containerRef.current
-    if (!container) return
+    if (!isElectronEnv) return
+    const content = contentRef.current
+    if (!content) return
 
-    initializedRef.current = true
+    let closed = false
+    let offNav: (() => void) | null = null
+    let resizeObserver: ResizeObserver | null = null
 
-    // 创建 webview 元素
-    const webview = document.createElement('webview') as unknown as WebviewTag
-    webview.id = 'moe-browser-webview'
-    webview.style.display = 'block'
-    webview.style.width = '100%'
-    webview.style.height = '100%'
-    webview.style.border = '0'
-    webview.setAttribute('allowpopups', 'true')
-
-    // 设置初始空白页，确保元素立即可用
-    webview.src = 'about:blank'
-    container.appendChild(webview)
-    webviewRef.current = webview
-
-    // 确保 webview 获得实际尺寸后再导航
-    const rect = webview.getBoundingClientRect()
-    console.log('[BrowserPanel] webview created, size:', Math.round(rect.width), 'x', Math.round(rect.height))
-
-    // 如果有缓存的待导航 URL 或初始 URL，立即导航
-    const pendingUrl = pendingUrlRef.current || currentUrl
-    if (pendingUrl && pendingUrl !== 'about:blank') {
-      pendingUrlRef.current = null
-      lastNavUrlRef.current = pendingUrl
-      try {
-        webview.loadURL(pendingUrl)
-        console.log('[BrowserPanel] webview navigating to:', pendingUrl)
-      } catch (e) {
-        console.error('[BrowserPanel] webview loadURL failed:', e)
-        setLoading(false)
-        setBlocked(true)
+    // 内容区左侧保留 8px 给拖拽手柄（WebContentsView 从手柄右侧开始，避免把手柄盖住）
+    const HANDLE_W = 8
+    const computeBounds = () => {
+      const r = content.getBoundingClientRect()
+      return {
+        x: Math.round(r.left + HANDLE_W),
+        y: Math.round(r.top),
+        width: Math.max(1, Math.round(r.width - HANDLE_W)),
+        height: Math.max(1, Math.round(r.height)),
       }
     }
 
-    // 事件监听
-    const onStartLoading = () => {
-      console.log('[BrowserPanel] did-start-loading')
-      setLoading(true)
-      if (timerRef.current) clearTimeout(timerRef.current)
-      timerRef.current = setTimeout(() => {
-        console.warn('[BrowserPanel] webview load timeout')
+    // 延迟一帧等布局完成，确保容器有正确的最终尺寸
+    const frameId = requestAnimationFrame(() => {
+      if (closed) return
+      const initUrl = pendingUrlRef.current || currentUrl || 'about:blank'
+      pendingUrlRef.current = null
+      lastNavUrlRef.current = initUrl
+      window.electronAPI?.webview.open(initUrl, computeBounds())
+      console.log('[BrowserPanel] WebContentsView opened:', initUrl, computeBounds())
+
+      // 导航状态回传（主进程 did-navigate / page-title-updated）
+      offNav = window.electronAPI?.webview.onNavigated((data) => {
+        const d = data as { url: string; title: string; canGoBack: boolean; canGoForward: boolean }
+        if (closed) return
+        if (d.url && d.url !== 'about:blank') setAddressBar(d.url)
         setLoading(false)
         setIframeLoaded(true)
-      }, 15000)
-    }
+        setBlocked(false)
+      })
 
-    const onStopLoading = () => {
-      console.log('[BrowserPanel] did-stop-loading')
-      setLoading(false)
-      setIframeLoaded(true)
-      setBlocked(false)
-      if (timerRef.current) {
-        clearTimeout(timerRef.current)
-        timerRef.current = null
-      }
-    }
-
-    const onNavigate = (...args: unknown[]) => {
-      const e = args[0] as { url: string; isMainFrame?: boolean }
-      if (!e || !e.url) return
-      const navUrl = e.url
-      console.log('[BrowserPanel] did-navigate:', navUrl)
-      if (navUrl === 'about:blank') return
-      setAddressBar(navUrl)
-      if (!historyRef.current.includes(navUrl)) {
-        const idx = historyIndexRef.current
-        historyRef.current = [...historyRef.current.slice(0, idx + 1), navUrl]
-        const next = idx + 1
-        historyIndexRef.current = next
-        setHistoryIndex(next)
-      }
-    }
-
-    const onFailLoad = (...args: unknown[]) => {
-      const e = args[0] as { errorCode?: number; errorDescription?: string; url?: string; isMainFrame?: boolean }
-      console.log('[BrowserPanel] did-fail-load:', e?.errorCode, e?.errorDescription, e?.url)
-      // ERR_ABORTED(-3) 通常是因为新导航中断旧导航，应忽略
-      if (e?.errorCode === -3) return
-      // 主框架加载失败
-      if (e?.isMainFrame !== false) {
-        setLoading(false)
-        setBlocked(true)
-      }
-    }
-
-    const onFinishLoad = () => {
-      setLoading(false)
-      setIframeLoaded(true)
-      setBlocked(false)
-    }
-
-    const onTitleUpdated = (...args: unknown[]) => {
-      // webview 标签标题更新（可选：在标题栏显示）
-      void args
-    }
-
-    webview.addEventListener('did-start-loading', onStartLoading)
-    webview.addEventListener('did-stop-loading', onStopLoading)
-    webview.addEventListener('did-navigate', onNavigate)
-    webview.addEventListener('did-fail-load', onFailLoad)
-    webview.addEventListener('did-finish-load', onFinishLoad)
-    webview.addEventListener('page-title-updated', onTitleUpdated)
+      // 容器尺寸变化 → 同步 WebContentsView bounds（内部视口随 setBounds 精确更新）
+      resizeObserver = new ResizeObserver(() => {
+        if (closed) return
+        window.electronAPI?.webview.resize(computeBounds())
+      })
+      resizeObserver.observe(content)
+    })
 
     return () => {
-      webview.removeEventListener('did-start-loading', onStartLoading)
-      webview.removeEventListener('did-stop-loading', onStopLoading)
-      webview.removeEventListener('did-navigate', onNavigate)
-      webview.removeEventListener('did-fail-load', onFailLoad)
-      webview.removeEventListener('did-finish-load', onFinishLoad)
-      webview.removeEventListener('page-title-updated', onTitleUpdated)
-      if (timerRef.current) {
-        clearTimeout(timerRef.current)
-        timerRef.current = null
-      }
-      if (webviewRef.current && container.contains(webviewRef.current)) {
-        container.removeChild(webviewRef.current)
-      }
-      webviewRef.current = null
-      initializedRef.current = false
+      closed = true
+      cancelAnimationFrame(frameId)
+      offNav?.()
+      resizeObserver?.disconnect()
+      window.electronAPI?.webview.close()
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isElectronEnv])
 
   // 父组件驱动：大模型调用 web_fetch 时 url prop 变化 → 自动导航
@@ -255,8 +248,8 @@ export function BrowserPanel({ url, onClose, appendToInput }: BrowserPanelProps)
   }, [])
 
   const goBack = () => {
-    if (isElectronEnv && webviewRef.current) {
-      webviewRef.current.goBack()
+    if (isElectronEnv) {
+      window.electronAPI?.webview.goBack()
     } else {
       if (historyIndex <= 0) return
       const newIdx = historyIndexRef.current - 1
@@ -267,8 +260,8 @@ export function BrowserPanel({ url, onClose, appendToInput }: BrowserPanelProps)
   }
 
   const goForward = () => {
-    if (isElectronEnv && webviewRef.current) {
-      webviewRef.current.goForward()
+    if (isElectronEnv) {
+      window.electronAPI?.webview.goForward()
     } else {
       if (historyIndex >= historyRef.current.length - 1) return
       const newIdx = historyIndexRef.current + 1
@@ -279,8 +272,8 @@ export function BrowserPanel({ url, onClose, appendToInput }: BrowserPanelProps)
   }
 
   const reload = () => {
-    if (isElectronEnv && webviewRef.current) {
-      webviewRef.current.reload()
+    if (isElectronEnv) {
+      window.electronAPI?.webview.reload()
     } else if (currentUrl) {
       loadUrl(currentUrl, false)
     }
@@ -308,18 +301,19 @@ export function BrowserPanel({ url, onClose, appendToInput }: BrowserPanelProps)
 
   return (
     <aside
-      className="shrink-0 border-l flex flex-col"
-      style={{ width: '400px', borderColor: 'var(--border)' }}
+      className="shrink-0 border-l flex flex-col h-full overflow-hidden relative"
+      style={{ width: `${panelWidth}px`, borderColor: 'var(--border)' }}
     >
+      {/* 左侧拖拽手柄已移至内容区，避免覆盖工具栏按钮 */}
       {/* 工具栏 */}
       <div
-        className="flex items-center gap-1 px-2 py-2 border-b shrink-0"
+        className="flex items-center gap-1 px-2 py-1.5 border-b shrink-0"
         style={{ borderColor: 'var(--border)', background: 'var(--bg-secondary)' }}
       >
         <button
           onClick={goBack}
           disabled={!canGoBack}
-          className="p-1.5 rounded-lg transition-all hover:opacity-70 disabled:opacity-30"
+          className="p-1.5 rounded-lg transition-all hover:opacity-70 disabled:opacity-30 shrink-0"
           style={{ color: 'var(--text-secondary)' }}
           title="后退"
         >
@@ -328,7 +322,7 @@ export function BrowserPanel({ url, onClose, appendToInput }: BrowserPanelProps)
         <button
           onClick={goForward}
           disabled={!canGoForward}
-          className="p-1.5 rounded-lg transition-all hover:opacity-70 disabled:opacity-30"
+          className="p-1.5 rounded-lg transition-all hover:opacity-70 disabled:opacity-30 shrink-0"
           style={{ color: 'var(--text-secondary)' }}
           title="前进"
         >
@@ -337,17 +331,17 @@ export function BrowserPanel({ url, onClose, appendToInput }: BrowserPanelProps)
         <button
           onClick={reload}
           disabled={!currentUrl}
-          className="p-1.5 rounded-lg transition-all hover:opacity-70 disabled:opacity-30"
+          className="p-1.5 rounded-lg transition-all hover:opacity-70 disabled:opacity-30 shrink-0"
           style={{ color: 'var(--text-secondary)' }}
           title="刷新"
         >
           <RotateCw size={15} />
         </button>
         <div
-          className="flex-1 flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg"
+          className="flex-1 flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg min-w-0"
           style={{ background: 'var(--bg)', border: '1px solid var(--border)' }}
         >
-          <span className="text-[11px]" style={{ color: 'var(--text-tertiary)' }}>
+          <span className="text-[11px] shrink-0" style={{ color: 'var(--text-tertiary)' }}>
             🔒
           </span>
           <input
@@ -375,6 +369,15 @@ export function BrowserPanel({ url, onClose, appendToInput }: BrowserPanelProps)
         >
           前往
         </button>
+        {/* 缩放控件：显示当前比例 + 点击重置；Ctrl+滚轮在内容区缩放 */}
+        <button
+          onClick={() => setZoom(1.0)}
+          className="px-1.5 py-1.5 rounded-lg text-[11px] tabular-nums transition-all hover:opacity-70 shrink-0 min-w-[40px] text-center"
+          style={{ color: 'var(--text-tertiary)', background: 'var(--bg)' }}
+          title="点击重置为 100%（Ctrl+滚轮缩放）"
+        >
+          {Math.round(zoom * 100)}%
+        </button>
         <button
           onClick={openExternal}
           disabled={!currentUrl}
@@ -397,7 +400,7 @@ export function BrowserPanel({ url, onClose, appendToInput }: BrowserPanelProps)
       {/* 页面标题栏 */}
       {currentUrl && (
         <div
-          className="flex items-center gap-2 px-3 py-1.5 border-b shrink-0"
+          className="flex items-center gap-2 px-3 py-1 border-b shrink-0"
           style={{ borderColor: 'var(--border)', background: 'var(--bg)' }}
         >
           <span
@@ -410,11 +413,27 @@ export function BrowserPanel({ url, onClose, appendToInput }: BrowserPanelProps)
         </div>
       )}
 
-      {/* 内容区 */}
-      <div className="flex-1 min-h-0 relative" style={{ background: 'var(--bg)' }}>
+      {/* 内容区：min-h-0 + relative 保证 iframe/webview 高度链完整 */}
+      <div
+        ref={contentRef}
+        className="flex-1 min-h-0 relative overflow-hidden"
+        style={{ background: 'var(--bg)' }}
+      >
+        {/* 左侧拖拽手柄：拖动调节面板宽度（仅覆盖内容区，避开工具栏按钮） */}
+        <div
+          onMouseDown={onResizeStart}
+          className="absolute left-0 top-0 bottom-0 z-30 cursor-col-resize group"
+          style={{ width: '6px' }}
+          title="拖动调节宽度"
+        >
+          <div
+            className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-0.5 h-8 rounded-full transition-all group-hover:h-12 group-hover:w-1"
+            style={{ background: 'var(--text-tertiary)', opacity: 0.3 }}
+          />
+        </div>
         {isElectronEnv ? (
-          /* Electron 模式：始终渲染 webview 容器，命令式创建 webview 标签 */
-          <div ref={containerRef} className="w-full h-full border-0" />
+          /* Electron 模式：WebContentsView 由主进程绘制覆盖此区域，React 侧仅留空占位 */
+          <div className="w-full h-full border-0 overflow-hidden" />
         ) : !currentUrl ? (
           <div className="h-full flex flex-col items-center justify-center gap-2 px-4 text-center">
             <div className="text-sm" style={{ color: 'var(--text-tertiary)' }}>
@@ -474,11 +493,12 @@ export function BrowserPanel({ url, onClose, appendToInput }: BrowserPanelProps)
             </div>
           </div>
         ) : (
-          /* 浏览器/standalone 模式：使用 iframe */
+          /* 浏览器/standalone 模式：使用 iframe（display:block 消除 inline baseline 下方空白；zoom 控制 Ctrl+滚轮缩放） */
           <iframe
             src={currentUrl}
             title="browser-preview"
-            className="w-full h-full border-0"
+            className="block w-full h-full border-0"
+            style={{ zoom: zoom }}
             referrerPolicy="no-referrer"
             onLoad={onIframeLoad}
           />

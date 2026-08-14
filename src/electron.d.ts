@@ -10,11 +10,16 @@ declare global {
   interface WebviewTag extends HTMLElement {
     src: string
     loadURL(url: string): void
+    getURL(): string
     goBack(): void
     goForward(): void
     reload(): void
     canGoBack(): boolean
     canGoForward(): boolean
+    setZoomFactor(factor: number): void
+    getZoomFactor(callback: (factor: number) => void): void
+    setUserAgent(userAgent: string): void
+    getUserAgent(): string
     addEventListener(type: string, listener: (...args: unknown[]) => void): void
     removeEventListener(type: string, listener: (...args: unknown[]) => void): void
   }
@@ -59,6 +64,7 @@ interface ElectronWebview {
   goBack(): void
   goForward(): void
   reload(): void
+  setZoom(factor: number): void
 }
 
 // ===== 双通道 API 命名空间（named pipe + CBOR，Electron 模式）=====

@@ -103,6 +103,48 @@ export function EnvironmentPanel({
   const cleanupRef = useRef<(() => void) | null>(null)
   const webviewOpenedRef = useRef(false)
 
+  // 可拖拽宽度：右侧拖拽手柄自由调节面板宽度（不限制最大；仅保留极小下界防止面板拖消失）
+  const PANEL_MIN_WIDTH = 40
+  const [panelWidth, setPanelWidth] = useState(200)
+  const resizingRef = useRef(false)
+  const resizeStartXRef = useRef(0)
+  const resizeStartWidthRef = useRef(0)
+
+  const onResizeStart = (e: React.MouseEvent) => {
+    e.preventDefault()
+    e.stopPropagation()
+    resizingRef.current = true
+    resizeStartXRef.current = e.clientX
+    resizeStartWidthRef.current = panelWidth
+    document.body.style.cursor = 'col-resize'
+    document.body.style.userSelect = 'none'
+    document.addEventListener('mousemove', onResizeMove)
+    document.addEventListener('mouseup', onResizeEnd)
+  }
+
+  const onResizeMove = (e: MouseEvent) => {
+    if (!resizingRef.current) return
+    // 面板在左侧，向右拖增大宽度 → (clientX - startX)
+    const delta = e.clientX - resizeStartXRef.current
+    const next = Math.max(PANEL_MIN_WIDTH, resizeStartWidthRef.current + delta)
+    setPanelWidth(next)
+  }
+
+  const onResizeEnd = () => {
+    resizingRef.current = false
+    document.body.style.cursor = ''
+    document.body.style.userSelect = ''
+    document.removeEventListener('mousemove', onResizeMove)
+    document.removeEventListener('mouseup', onResizeEnd)
+  }
+
+  useEffect(() => {
+    return () => {
+      document.removeEventListener('mousemove', onResizeMove)
+      document.removeEventListener('mouseup', onResizeEnd)
+    }
+  }, [])
+
   const isWeb = config.workspace?.startsWith('http://') || config.workspace?.startsWith('https://')
   const isElectron = !!window.electronAPI
 
@@ -351,14 +393,27 @@ export function EnvironmentPanel({
 
   return (
     <div
-      className="shrink-0 w-[200px] border-r overflow-y-auto transition-theme"
+      className="shrink-0 border-r relative flex flex-col overflow-hidden transition-theme"
       style={{
+        width: panelWidth,
         background: 'var(--bg)',
         borderColor: 'var(--border)',
       }}
       ref={panelRef}
     >
-      <div className="flex flex-col h-full p-3 gap-2">
+      {/* 右侧拖拽手柄：拖动调节面板宽度 */}
+      <div
+        onMouseDown={onResizeStart}
+        className="absolute right-0 top-0 bottom-0 z-30 cursor-col-resize group"
+        style={{ width: '6px' }}
+        title="拖动调节宽度"
+      >
+        <div
+          className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-0.5 h-8 rounded-full transition-all group-hover:h-12 group-hover:w-1"
+          style={{ background: 'var(--text-tertiary)', opacity: 0.3 }}
+        />
+      </div>
+      <div className="flex flex-col h-full min-w-0 p-3 gap-2 overflow-y-auto">
         <div className="flex items-center justify-between shrink-0">
           <h2 className="font-semibold text-sm flex items-center gap-1.5">
             <span>资源管理器</span>

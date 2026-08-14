@@ -199,11 +199,14 @@ function createWindow(): void {
 
   const isDev = !app.isPackaged
   if (isDev) {
-    // 开发模式：优先加载 Vite dev server（默认 5173），失败回退到 4000，再回退到打包产物
-    // 注意：dev:electron 不自动启动 Vite，需先在另一终端跑 `npm run dev`，否则会 fallback 到 dist 旧产物
+    // 开发模式：优先加载 Vite dev server（默认 5173，5173 被占用时 Vite 会切到 5174），
+    // 依次尝试 5173 → 5174 → 4000 → 打包产物，确保能加载到最新前端代码
+    // 注意：dev:electron 不自动启动 Vite，需先在另一终端跑 `npm run dev`
     win.loadURL('http://localhost:5173').catch(() => {
-      win!.loadURL('http://localhost:4000').catch(() => {
-        win!.loadFile(path.join(__dirname, '..', 'index.html'))
+      win!.loadURL('http://localhost:5174').catch(() => {
+        win!.loadURL('http://localhost:4000').catch(() => {
+          win!.loadFile(path.join(__dirname, '..', 'index.html'))
+        })
       })
     })
   } else {
@@ -369,6 +372,12 @@ ipcMain.handle('webview:goForward', () => {
 
 ipcMain.handle('webview:reload', () => {
   if (webView) webView.webContents.reload()
+})
+
+ipcMain.handle('webview:setZoom', (_event, factor: number) => {
+  if (webView && typeof factor === 'number' && factor > 0) {
+    webView.webContents.setZoomFactor(factor)
+  }
 })
 
 // ===== 启动流程 =====

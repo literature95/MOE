@@ -70,6 +70,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     goBack: () => ipcRenderer.invoke('webview:goBack'),
     goForward: () => ipcRenderer.invoke('webview:goForward'),
     reload: () => ipcRenderer.invoke('webview:reload'),
+    setZoom: (factor: number) => ipcRenderer.invoke('webview:setZoom', factor),
     setPicker: (enabled: boolean) => ipcRenderer.invoke('webview:setPicker', enabled),
     getState: () => ipcRenderer.invoke('webview:getState'),
     onParentResize: (callback: () => void) => {

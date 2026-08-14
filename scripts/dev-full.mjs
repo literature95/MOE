@@ -34,26 +34,33 @@ process.on('exit', () => {
   }
 })
 
-function waitForPort(port, host = '127.0.0.1', timeoutMs = 30000) {
-  return new Promise((resolve, reject) => {
-    const start = Date.now()
-    const tryConnect = () => {
-      const sock = net.connect({ port, host })
-      sock.once('connect', () => {
-        sock.destroy()
-        resolve()
-      })
-      sock.once('error', () => {
-        sock.destroy()
-        if (Date.now() - start > timeoutMs) {
-          reject(new Error(`port ${port} not ready in ${timeoutMs}ms`))
-        } else {
-          setTimeout(tryConnect, 300)
-        }
-      })
-    }
-    tryConnect()
+// Vite 默认监听 localhost，Windows 上 Node 17+ 会解析为 IPv6（::1），
+// 因此 127.0.0.1 与 ::1 两个协议栈都要探测。
+function tryConnectOnce(port, host) {
+  return new Promise((resolve) => {
+    const sock = net.connect({ port, host })
+    sock.once('connect', () => {
+      sock.destroy()
+      resolve(true)
+    })
+    sock.once('error', () => {
+      sock.destroy()
+      resolve(false)
+    })
   })
+}
+
+async function waitForPort(port, timeoutMs = 30000) {
+  const hosts = ['127.0.0.1', '::1']
+  const start = Date.now()
+  for (;;) {
+    const results = await Promise.all(hosts.map((h) => tryConnectOnce(port, h)))
+    if (results.some(Boolean)) return
+    if (Date.now() - start > timeoutMs) {
+      throw new Error(`port ${port} not ready in ${timeoutMs}ms`)
+    }
+    await new Promise((r) => setTimeout(r, 300))
+  }
 }
 
 async function main() {
