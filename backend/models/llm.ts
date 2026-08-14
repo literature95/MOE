@@ -27,9 +27,17 @@ interface ToolCall {
 
 type StopReason = 'stop' | 'length' | 'tool_calls' | 'error' | 'aborted'
 
+// T1.2 真实用量：流式响应末尾的 usage（OpenAI 顶层/choice.usage；Anthropic message_delta.message.usage）
+interface LLMUsage {
+  promptTokens: number
+  completionTokens: number
+  cacheReadTokens?: number
+  cacheWriteTokens?: number
+}
+
 type LLMEvent =
   | { type: 'token'; content: string }
-  | { type: 'complete'; content: string; tool_calls: ToolCall[]; stopReason: StopReason }
+  | { type: 'complete'; content: string; tool_calls: ToolCall[]; stopReason: StopReason; usage?: LLMUsage }
 
 interface LLM {
   apiFormat: string
@@ -48,6 +56,32 @@ interface LLMConfig {
   temperature?: number
   max_tokens?: number
   [key: string]: unknown
+}
+
+// ===== Tool parameters JSON Schema 规范化 =====
+
+/**
+ * 把 ToolDef.parameters 规范化为合法 JSON Schema（防止 OpenAI 400: schema must be a JSON Schema of type object）。
+ * 问题：某些工具声明 `parameters: {}`，缺少 `type` / `properties` 字段，API 端反序列化为 `type: null` 拒绝。
+ * 规则：
+ *   - 空对象 {} → { type: 'object', properties: {}, required: [] }
+ *   - 缺 type → 补 type: 'object'
+ *   - 缺 properties → 补 properties: {}
+ *   - 缺 required → 补 required: []（如 properties 非空则按 key 列表推导，否则空数组）
+ * 所有 provider（OpenAI / Anthropic）共用，统一在发送前规范化。
+ */
+function normalizeParameters(raw: Record<string, unknown> | undefined): Record<string, unknown> {
+  const schema = raw && typeof raw === 'object' && !Array.isArray(raw) ? { ...raw } : {}
+  if (!('type' in schema)) schema.type = 'object'
+  if (!('properties' in schema)) schema.properties = {}
+  if (!('required' in schema)) {
+    const props = schema.properties
+    schema.required =
+      props && typeof props === 'object' && !Array.isArray(props)
+        ? Object.keys(props).filter((k) => (props as Record<string, unknown>)[k] !== undefined)
+        : []
+  }
+  return schema
 }
 
 // ===== undici 全局 Dispatcher（代理/超时配置）=====
@@ -130,10 +164,17 @@ async function* _streamOpenAI(cfg: StreamConfig): AsyncGenerator<LLMEvent> {
   }
   if (maxTokens) body.max_tokens = maxTokens
   if (tools && tools.length) {
-    body.tools = tools.map((t) => ({
-      type: 'function',
-      function: { name: t.name, description: t.description, parameters: t.parameters },
-    }))
+    // 工具名规范化 + 诊断：OpenAI/DeepSeek 要求 ^[a-zA-Z0-9_-]{1,64}$（不含连续下划线/开头结尾下划线）
+    const badNames = tools.filter((t) => !/^[a-zA-Z0-9_-]{1,64}$/.test(t.name))
+    if (badNames.length) {
+      console.warn('[llm] WARNING: 工具名不符合 OpenAI 规范，已跳过:', badNames.map((t) => t.name))
+    }
+    body.tools = tools
+      .filter((t) => /^[a-zA-Z0-9_-]{1,64}$/.test(t.name))
+      .map((t) => ({
+        type: 'function',
+        function: { name: t.name, description: t.description, parameters: normalizeParameters(t.parameters) },
+      }))
   }
 
   const resp = await fetch(url, {
@@ -158,6 +199,8 @@ async function* _streamOpenAI(cfg: StreamConfig): AsyncGenerator<LLMEvent> {
   let finishReason: string | null = null
   // tool_calls 按 index 累积：流式 delta 按 index 分片返回 name/args
   const tcAccum: Record<number, { id: string; name: string; argsStr: string }> = {}
+  // T1.2 真实用量：OpenAI 流式在最后一帧返回顶层 usage（choices 为空），兼容部分服务挂在 choices[0].usage
+  let usage: LLMUsage | null = null
 
   while (true) {
     if (signal?.aborted) {
@@ -174,11 +217,20 @@ async function* _streamOpenAI(cfg: StreamConfig): AsyncGenerator<LLMEvent> {
       if (!trimmed.startsWith('data:')) continue
       const data = trimmed.slice(5).trim()
       if (data === '[DONE]') continue
-      let json: { choices?: Array<{ delta?: { content?: string; tool_calls?: Array<{ index?: number; id?: string; function?: { name?: string; arguments?: string } }> }; finish_reason?: string }> }
+      let json: { usage?: { prompt_tokens?: number; completion_tokens?: number; prompt_tokens_details?: { cached_tokens?: number } }; choices?: Array<{ delta?: { content?: string; tool_calls?: Array<{ index?: number; id?: string; function?: { name?: string; arguments?: string } }> }; finish_reason?: string; usage?: { prompt_tokens?: number; completion_tokens?: number; prompt_tokens_details?: { cached_tokens?: number } } }> }
       try {
         json = JSON.parse(data)
       } catch (_e) {
         continue
+      }
+      // usage 帧（choices 为空）：提取后再按原逻辑跳过
+      const rawUsage = json.usage || (json.choices && json.choices[0] && json.choices[0].usage)
+      if (rawUsage && typeof rawUsage.prompt_tokens === 'number') {
+        usage = {
+          promptTokens: rawUsage.prompt_tokens,
+          completionTokens: rawUsage.completion_tokens || 0,
+          cacheReadTokens: rawUsage.prompt_tokens_details?.cached_tokens,
+        }
       }
       const choice = json.choices && json.choices[0]
       if (!choice) continue
@@ -233,7 +285,7 @@ async function* _streamOpenAI(cfg: StreamConfig): AsyncGenerator<LLMEvent> {
           ? 'aborted'
           : 'stop'
 
-  yield { type: 'complete', content: fullContent, tool_calls: toolCalls, stopReason }
+  yield { type: 'complete', content: fullContent, tool_calls: toolCalls, stopReason, usage: usage ?? undefined }
 }
 
 // ===== Anthropic 格式流式调用 =====
@@ -296,11 +348,18 @@ async function* _streamAnthropic(cfg: StreamConfig): AsyncGenerator<LLMEvent> {
   }
   if (systemText) body.system = systemText
   if (tools && tools.length) {
-    body.tools = tools.map((t) => ({
-      name: t.name,
-      description: t.description,
-      input_schema: t.parameters,
-    }))
+    // 工具名规范化 + 诊断（同 OpenAI 链路：Anthropic 同样限制字母数字 _-）
+    const badNames = tools.filter((t) => !/^[a-zA-Z0-9_-]{1,64}$/.test(t.name))
+    if (badNames.length) {
+      console.warn('[llm] WARNING: 工具名不符合规范，已跳过:', badNames.map((t) => t.name))
+    }
+    body.tools = tools
+      .filter((t) => /^[a-zA-Z0-9_-]{1,64}$/.test(t.name))
+      .map((t) => ({
+        name: t.name,
+        description: t.description,
+        input_schema: normalizeParameters(t.parameters),
+      }))
   }
 
   const resp = await fetch(url, {
@@ -324,6 +383,8 @@ async function* _streamAnthropic(cfg: StreamConfig): AsyncGenerator<LLMEvent> {
   let buffer = ''
   let fullContent = ''
   let stopReason: StopReason = 'stop'
+  // T1.2 真实用量：Anthropic 在 message_delta 帧的 message.usage 里返回完整计数（顶层 usage 仅 output_tokens）
+  let usage: LLMUsage | null = null
   // Anthropic 按 content_block index 累积 tool_use
   const tcAccum: Record<number, { id: string; name: string; argsStr: string }> = {}
   let currentIndex = 0
@@ -349,6 +410,8 @@ async function* _streamAnthropic(cfg: StreamConfig): AsyncGenerator<LLMEvent> {
         index?: number
         content_block?: { type?: string; id?: string; name?: string }
         delta?: { type?: string; text?: string; partial_json?: string; stop_reason?: string }
+        message?: { usage?: Record<string, number> }
+        usage?: Record<string, number>
       }
       try {
         json = JSON.parse(data)
@@ -363,6 +426,15 @@ async function* _streamAnthropic(cfg: StreamConfig): AsyncGenerator<LLMEvent> {
           stopReason = 'length'
         } else if (delta.stop_reason === 'tool_use') {
           stopReason = 'tool_calls'
+        }
+        const mu = json.message?.usage || json.usage
+        if (mu && typeof mu.input_tokens === 'number') {
+          usage = {
+            promptTokens: mu.input_tokens,
+            completionTokens: mu.output_tokens || 0,
+            cacheReadTokens: mu.cache_read_input_tokens,
+            cacheWriteTokens: mu.cache_creation_input_tokens,
+          }
         }
       } else if (evtType === 'content_block_start') {
         currentIndex = json.index ?? 0
@@ -397,8 +469,8 @@ async function* _streamAnthropic(cfg: StreamConfig): AsyncGenerator<LLMEvent> {
       return { id: tc.id, name: tc.name, args }
     })
 
-  yield { type: 'complete', content: fullContent, tool_calls: toolCalls, stopReason }
+  yield { type: 'complete', content: fullContent, tool_calls: toolCalls, stopReason, usage: usage ?? undefined }
 }
 
 export { getLLM, configureDispatcher }
-export type { LLMMessage, ToolCall, ToolDef, LLMEvent, LLM, LLMConfig }
+export type { LLMMessage, ToolCall, ToolDef, LLMEvent, LLM, LLMConfig, LLMUsage }
