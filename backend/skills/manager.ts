@@ -259,13 +259,15 @@ function matchTriggers(message: string, skills: Skill[]): string[] {
   return matched
 }
 
+// T1.6 技能注入改造：系统提示只带 frontmatter 摘要（description），全文由 skill_<name> 工具调用时按需加载
 function buildSystemPrompt(customPrompt: string, activeSkills: Skill[]): string {
   const parts = [customPrompt || '你是一个智能编程助手。']
   if (activeSkills && activeSkills.length) {
     parts.push('\n\n## 已激活能力')
     for (const s of activeSkills) {
-      parts.push(`\n### ${s.name}\n${s.description}\n${s.instructions}`)
+      parts.push(`\n### ${s.name}\n${s.description}`)
     }
+    parts.push('\n技能完整说明不在此展开：需要执行具体技能任务时，调用对应的 skill_<技能名> 工具并传入 task。')
   }
   parts.push(
     "\n当你认为有多个可行方案时，在回复末尾输出JSON：\n```choices\n[{\"id\":\"1\",\"icon\":\"🔐\",\"title\":\"方案名\",\"desc\":\"一句话说明\",\"time\":\"预估时间\"}]\n```\n"
