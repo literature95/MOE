@@ -14,6 +14,7 @@ import { loadMessages, toUsageInfo } from './store/memory'
 import type { ChatMessage } from './store/memory'
 import { saveActiveTurn, saveTurn, saveSummary, saveSessionUsage, savePermissionMode, getResumeStatus, readSessionFile } from './store/session'
 import { setWorkspace, getAllTools, getToolDescriptions } from './tools/registry'
+import { getCurrentBrowserUrl } from './tools/web-fetch'
 import { prepareToolBatch, executePreparedToolBatch } from './tools/pipeline'
 import { createPlanModeTools, defaultPlanAdapter, getSessionPlanState, EXIT_PLAN_MODE_TOOL_NAME } from './tools/plan-mode'
 import { createAgentTool } from './tools/agent-tool'
@@ -539,7 +540,20 @@ async function* streamChat(
     const toolInjection = workspace
       ? `\n\n当前工作空间：${workspace}\n你可以使用以下工具：\n${workspaceToolDesc}\n文件路径使用相对于工作空间根的路径。`
       : `\n\n你可以使用以下工具：\n${workspaceToolDesc}`
-    const finalSystemPrompt = systemPrompt + toolInjection + memoryInjection
+    // 内置浏览器当前页面锚点：让模型明确知道"当前页面"是哪个 URL，避免凭对话记忆瞎答
+    const curUrl = getCurrentBrowserUrl()
+    const browserAnchor = curUrl
+      ? `\n内置浏览器当前展示页面的 URL 是：${curUrl}（若用户提到"当前页面/这个页面/此页面"，就是指这一页）`
+      : '\n内置浏览器当前没有打开页面（若用户要求分析"当前页面"，需先用 open_browser 打开再分析）。'
+    // 通用工具使用规则：确保"打开/浏览网页"与"分析当前页面"稳定走工具（而非仅文字回复）
+    const toolUseRules =
+      '\n\n工具使用规则：' +
+      '1) 当用户要求 打开/浏览/查看/访问 某个网页或网站、或输入网址时，你必须调用 open_browser 工具在内置浏览器面板展示该网页，不要只回复文字提示。' +
+      '"打开XX网站"与"用XX写作/创作"是两回事：前者是让浏览器展示该网站页面，必须给 open_browser 传一个真实、完整的网址。' +
+      '若你记不清某个网站的确切域名，先用 web_search 搜索其官方网址，再调用 open_browser，绝不要编造或拼凑残缺网址。' +
+      '把用户给的网址或网站首页网址【原样】传给 open_browser，不要自行添加 ?force_mobile、?from 等多余参数，也不要改动域名。' +
+      '2) 当用户要求 查看/分析/读取/总结 内置浏览器里的"当前页面/这个页面/此页面"时，你必须调用 web_fetch 工具并【省略 url 参数】（它会抓取内置浏览器当前展示的页面）来查看页面内容，并基于抓取到的真实文本作答；禁止凭对话记忆或猜测凭空总结页面内容。'
+    const finalSystemPrompt = systemPrompt + toolInjection + browserAnchor + toolUseRules + memoryInjection
 
     // §14.2 恢复：config.resume 且存在崩溃遗留 activeTurn → 以其现场为上下文基座继续（不走 LLM 重放）
     let resumeBase: TurnMessage[] | null = null

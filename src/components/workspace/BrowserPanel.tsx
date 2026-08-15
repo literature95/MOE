@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react'
 import { ArrowLeft, ArrowRight, RotateCw, ExternalLink, X, FileText } from 'lucide-react'
-import { webFetchContent } from '../../api'
+import { webFetchContent, setCurrentBrowserUrl } from '../../api'
 
 // 内置浏览器面板：地址栏输入网址 + Electron <webview> 渲染网页（被拦截时回退到后端抓取的纯文本）
 // Electron 模式下使用命令式 webview.loadURL() 导航，避免 React src prop 导致的重复重建与导航冲突
@@ -27,6 +27,13 @@ export function BrowserPanel({ url, onClose, appendToInput }: BrowserPanelProps)
   const [addressBar, setAddressBar] = useState(url)
   const [currentUrl, setCurrentUrl] = useState(url)
   const [loading, setLoading] = useState(false)
+
+  // 上报内置浏览器当前展示页面 URL 给后端（供 web_fetch 缺省抓取当前页）
+  useEffect(() => {
+    if (currentUrl && currentUrl !== 'about:blank') {
+      setCurrentBrowserUrl(currentUrl).catch(() => {})
+    }
+  }, [currentUrl])
   const [blocked, setBlocked] = useState(false)
   const [iframeLoaded, setIframeLoaded] = useState(false)
   const [textContent, setTextContent] = useState<{ title: string; content: string } | null>(null)
@@ -44,7 +51,7 @@ export function BrowserPanel({ url, onClose, appendToInput }: BrowserPanelProps)
 
   // 可拖拽宽度：左侧拖拽手柄自由调节面板宽度（不限制最大；仅保留极小下界防止面板拖消失）
   const PANEL_MIN_WIDTH = 40
-  const [panelWidth, setPanelWidth] = useState(480)
+  const [panelWidth, setPanelWidth] = useState(900)
   const draggingRef = useRef(false)
   const startXRef = useRef(0)
   const startWidthRef = useRef(0)
@@ -233,7 +240,7 @@ export function BrowserPanel({ url, onClose, appendToInput }: BrowserPanelProps)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isElectronEnv])
 
-  // 父组件驱动：大模型调用 web_fetch 时 url prop 变化 → 自动导航
+  // 父组件驱动：大模型调用 open_browser / web_fetch 时 url prop 变化 → 自动导航
   useEffect(() => {
     if (!url) return
     const normalized = normalizeUrl(url)
@@ -440,7 +447,7 @@ export function BrowserPanel({ url, onClose, appendToInput }: BrowserPanelProps)
               输入网址开始浏览
             </div>
             <div className="text-xs" style={{ color: 'var(--text-tertiary)' }}>
-              大模型调用 web_fetch 时会自动在此打开
+              大模型调用 open_browser / web_fetch 时会自动在此打开
             </div>
           </div>
         ) : blocked ? (
@@ -511,7 +518,7 @@ export function BrowserPanel({ url, onClose, appendToInput }: BrowserPanelProps)
               输入网址开始浏览
             </div>
             <div className="text-xs" style={{ color: 'var(--text-tertiary)' }}>
-              大模型调用 web_fetch 时会自动在此打开
+              大模型调用 open_browser / web_fetch 时会自动在此打开
             </div>
           </div>
         )}

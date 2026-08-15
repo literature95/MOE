@@ -84,9 +84,10 @@ async function main(): Promise<void> {
   console.log('[1] registry 工具注册表')
   const names = ALL_TOOLS.map((t) => t.name)
   console.log(`    注册工具(${names.length}): ${names.join(', ')}`)
-  assert(names.length === 31, `应注册 31 个工具(实际 ${names.length})`)
+  assert(names.length === 37, `应注册 37 个工具(实际 ${names.length})`)
   for (const expected of [
-    'grep', 'glob', 'read_file', 'write_file', 'edit_file', 'web_fetch', 'web_search', 'bash', 'powershell',
+    'grep', 'glob', 'read_file', 'write_file', 'edit_file', 'web_fetch', 'web_search', 'open_browser', 'bash', 'powershell',
+    'browser_list', 'browser_click', 'browser_input', 'browser_scroll', 'browser_exec',
     'git_status', 'git_diff', 'git_log', 'git_commit', 'notebook_edit', 'screenshot',
     'task_create', 'task_get', 'task_list', 'task_update', 'task_stop',
     'cron_create', 'cron_list', 'cron_delete',
@@ -104,8 +105,9 @@ async function main(): Promise<void> {
   // T1.6：技能目录技能会注册 skill_<name> 工具并入描述（数量随目录动态）
   const skillCount = getAllTools().filter((t) => t.category === 'skill').length
   console.log(`    生成 ${descLines.length} 行描述（其中技能工具 ${skillCount} 行）`)
-  assert(descLines.length === 31 + skillCount, `描述应为 31+技能行(实际 ${descLines.length}, 技能 ${skillCount})`)
+  assert(descLines.length === 37 + skillCount, `描述应为 37+技能行(实际 ${descLines.length}, 技能 ${skillCount})`)
   assert(desc.includes('`grep`'), '描述含 grep')
+  assert(desc.includes('`open_browser`'), '描述含 open_browser（内置浏览器面板）')
   assert(desc.includes('`git_commit`'), '描述含 git_commit')
   assert(desc.includes('`ask_user`'), '描述含 ask_user')
   assert(desc.includes('`mcp_read_resource`'), '描述含 mcp_read_resource')
@@ -190,6 +192,20 @@ async function main(): Promise<void> {
     console.log(`    web_search 结果前 300 字符: ${wsResult.slice(0, 300)}`)
   } else {
     console.log(`    (网络不可用或搜索服务不可达,调用链正常: ${wsResult.slice(0, 200)})`)
+  }
+
+  // 10.5 open_browser 工具（纯本地 URL 校验，不发网络请求）
+  console.log('\n[10.5] open_browser 工具(内置浏览器面板)')
+  {
+    const [okRes, okFlag] = await executeToolCall({
+      name: 'open_browser',
+      args: { url: 'https://www.baidu.com' },
+    })
+    assert(okFlag && okRes.includes('https://www.baidu.com'), 'open_browser 正常 URL 返回确认')
+    const [badRes, badFlag] = await executeToolCall({ name: 'open_browser', args: { url: 'baidu.com' } })
+    assert(!badFlag && badRes.includes('http(s)'), 'open_browser 非完整 URL 被拒绝')
+    const [missRes, missFlag] = await executeToolCall({ name: 'open_browser', args: {} })
+    assert(!missFlag, 'open_browser 缺 url 被拒绝')
   }
 
   // 11. 未知工具错误处理

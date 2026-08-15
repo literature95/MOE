@@ -3,7 +3,7 @@
 // 通过 TypeScript Project References 引用 backend 的 .d.ts 类型，避免把 backend 源码拉进 electron 编译
 import net from 'net'
 import { randomUUID } from 'crypto'
-import { encode, decodeFrame, call, streamStart, streamCancel } from '../backend/protocol'
+import { encode, decodeFrame, call, response, streamStart, streamCancel } from '../backend/protocol'
 import type { ProtocolMessage } from '../backend/protocol'
 
 // ===== 类型 =====
@@ -41,6 +41,9 @@ interface IpcBridge {
   ) => Promise<CallResult>
   chatStreamStart: (id: string, body: ChatStreamBody, cbs: StreamCallbacks) => void
   chatStreamCancel: (id: string) => void
+  setCallHandler: (
+    h: ((method: string, body: unknown) => Promise<{ status: number; data: unknown; error: string | null }>) | null
+  ) => void
 }
 
 // ===== 状态 =====
@@ -70,6 +73,17 @@ const readyWaiters: Array<() => void> = []
 // 状态变更监听
 const readyListeners = new Set<(v: boolean) => void>()
 const disconnectListeners = new Set<() => void>()
+
+// 反向请求处理器：daemon 发来的 call（如 browser_* 工具请求执行网页 JS）。由 main.ts 注册。
+let callHandler:
+  | ((method: string, body: unknown) => Promise<{ status: number; data: unknown; error: string | null }>)
+  | null = null
+
+function setCallHandler(
+  h: ((method: string, body: unknown) => Promise<{ status: number; data: unknown; error: string | null }>) | null
+): void {
+  callHandler = h
+}
 
 const REQUEST_TIMEOUT_MS = 30000
 
@@ -148,6 +162,24 @@ function handleFrame(message: ProtocolMessage): void {
   if (message.type === 'ready') {
     reconnectAttempts = 0
     setReady(true)
+    return
+  }
+  if (message.type === 'call') {
+    // 反向请求：daemon 请求主进程执行网页 JS（browser_* 工具）。异步执行后回 response 帧。
+    const send = (r: { status: number; data: unknown; error: string | null }) => {
+      if (socket && !socket.destroyed) {
+        socket.write(encode(response(message.id, r.status, r.data, r.error)))
+      }
+    }
+    const handler = callHandler
+    if (!handler) {
+      send({ status: 500, data: null, error: '未注册 call 处理器' })
+      return
+    }
+    Promise.resolve()
+      .then(() => handler(message.method, message.body))
+      .then((r) => send(r))
+      .catch((e) => send({ status: 500, data: null, error: String((e as Error).message || e) }))
     return
   }
   if (message.type === 'response') {
@@ -380,4 +412,5 @@ export default {
   call: call_,
   chatStreamStart,
   chatStreamCancel,
+  setCallHandler,
 } satisfies IpcBridge

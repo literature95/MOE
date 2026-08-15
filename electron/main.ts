@@ -2,6 +2,8 @@
 // Electron 模式只走 named pipe + CBOR，不启动 HTTP server
 import { app, BrowserWindow, WebContentsView, ipcMain, dialog, shell, Menu, screen } from 'electron'
 import path from 'path'
+import os from 'os'
+import fs from 'fs'
 import { spawn, type ChildProcess } from 'child_process'
 import { randomUUID } from 'crypto'
 import { buildInjectScript } from './webview-inject'
@@ -222,8 +224,14 @@ function createWindow(): void {
 function notifyNavState(): void {
   if (!win || !webView) return
   const wc = webView.webContents
+  const url = wc.getURL()
+  // 权威同步：把内置浏览器【实际显示】的 URL 直接推给后端（前端回传可能滞后/丢失）。
+  // 后端据此设置 web_fetch 的"当前页面"锚点，保证系统提示里锚定的就是浏览器里显示的这页。
+  if (url && url !== 'about:blank') {
+    ipcBridge.call('PUT', '/api/browser/current', {}, { url }).catch(() => {})
+  }
   win.webContents.send('webview:navigated', {
-    url: wc.getURL(),
+    url,
     title: wc.getTitle(),
     canGoBack: wc.canGoBack(),
     canGoForward: wc.canGoForward(),
@@ -306,11 +314,74 @@ ipcMain.handle(
     webView.setBounds(bounds)
     webView.webContents.loadURL(url)
 
+    // 拦截所有新窗口请求（target=_blank / window.open）：阻止弹独立系统窗口，
+    // 改为在当前面板内 loadURL 打开（进入历史，可返回），保持"面板内 + 可返回"语义
+    webView.webContents.setWindowOpenHandler(({ url: targetUrl }) => {
+      if (webView && targetUrl && /^https?:\/\//i.test(targetUrl)) {
+        setImmediate(() => {
+          if (webView && !webView.webContents.isDestroyed()) {
+            webView.webContents.loadURL(targetUrl)
+          }
+        })
+      }
+      return { action: 'deny' }
+    })
+
+    // 当前内置浏览器页面截图保存路径（后端 screenshot_current 工具读取）
+    const CURRENT_SHOT_PATH = path.join(os.tmpdir(), 'moe-browser-current.png')
+    // 当前内置浏览器页面渲染后 DOM 文本快照路径（后端 web_fetch 读渲染后 DOM 用）
+    const CURRENT_DOM_PATH = path.join(os.tmpdir(), 'moe-browser-current.json')
+
+    // 导航完成后延迟等 JS 渲染，再截取当前页存临时文件（供后端 web_fetch 抓不到动态内容时用）
+    const scheduleCurrentShot = () => {
+      setTimeout(() => {
+        if (!webView || webView.webContents.isDestroyed()) return
+        webView.webContents
+          .capturePage()
+          .then((img) => {
+            try {
+              fs.writeFileSync(CURRENT_SHOT_PATH, img.toPNG())
+            } catch (e) {
+              console.error('[main] save current shot failed:', e)
+            }
+          })
+          .catch((e) => console.error('[main] capturePage failed:', e))
+      }, 1500)
+    }
+
+    // 导航完成后提取【渲染后 DOM】的纯文本（document.body.innerText）存临时文件。
+    // 这是动态页面抓取的正解：JS 已执行完，拿到的是实时文字而非静态 HTML 空壳。
+    const scheduleCurrentDom = () => {
+      setTimeout(async () => {
+        if (!webView || webView.webContents.isDestroyed()) return
+        try {
+          const text = await webView.webContents.executeJavaScript(
+            '(function(){try{return document.body?document.body.innerText:""}catch(e){return ""}})()',
+            true
+          )
+          const url = webView.webContents.getURL()
+          const title = webView.webContents.getTitle()
+          fs.writeFileSync(
+            CURRENT_DOM_PATH,
+            JSON.stringify({ url, title, body: String(text || '') })
+          )
+        } catch (e) {
+          console.error('[main] extract current DOM failed:', e)
+        }
+      }, 1200)
+    }
+
     webView.webContents.on('did-finish-load', () => {
       injectToolbar()
       notifyNavState()
+      scheduleCurrentShot()
+      scheduleCurrentDom()
     })
-    webView.webContents.on('did-navigate', notifyNavState)
+    webView.webContents.on('did-navigate', () => {
+      notifyNavState()
+      scheduleCurrentShot()
+      scheduleCurrentDom()
+    })
     webView.webContents.on('did-navigate-in-page', notifyNavState)
     webView.webContents.on('page-title-updated', notifyNavState)
 
@@ -351,11 +422,21 @@ ipcMain.handle('webview:getState', () => {
 })
 
 ipcMain.handle('webview:close', () => {
-  if (webView && win) {
-    win.contentView.removeChildView(webView)
-    ;(webView.webContents as DestroyableWebContents).destroy()
-    webView = null
+  if (webView && win && !win.isDestroyed()) {
+    try {
+      win.contentView.removeChildView(webView)
+    } catch (_e) {
+      /* 忽略 */
+    }
   }
+  if (webView && !webView.webContents.isDestroyed()) {
+    try {
+      ;(webView.webContents as DestroyableWebContents).destroy()
+    } catch (_e) {
+      /* 忽略 */
+    }
+  }
+  webView = null
 })
 
 ipcMain.handle('webview:resize', (_event, bounds: Electron.Rectangle) => {
@@ -404,11 +485,21 @@ app.on('will-quit', () => {
     clearTimeout(watchdogTimer)
     watchdogTimer = null
   }
-  if (webView && win) {
-    win.contentView.removeChildView(webView)
-    ;(webView.webContents as DestroyableWebContents).destroy()
-    webView = null
+  if (webView && win && !win.isDestroyed()) {
+    try {
+      win.contentView.removeChildView(webView)
+    } catch (_e) {
+      /* 退出时窗口可能已销毁，忽略 */
+    }
   }
+  if (webView && !webView.webContents.isDestroyed()) {
+    try {
+      ;(webView.webContents as DestroyableWebContents).destroy()
+    } catch (_e) {
+      /* 忽略 */
+    }
+  }
+  webView = null
   ipcBridge.close()
   if (daemon) {
     try {
@@ -421,6 +512,27 @@ app.on('will-quit', () => {
 })
 
 // IPC handlers
+
+// daemon 反向请求处理器：browser_* 工具 → 在主进程内置浏览器当前页执行 JS（method: BROWSER_EXEC）
+ipcBridge.setCallHandler(async (method, body) => {
+  if (method !== 'BROWSER_EXEC') {
+    return { status: 400, data: null, error: `unknown method: ${method}` }
+  }
+  if (!webView || webView.webContents.isDestroyed()) {
+    return { status: 400, data: null, error: '内置浏览器尚未打开页面' }
+  }
+  const code = (body as { code?: unknown } | undefined)?.code
+  if (typeof code !== 'string' || !code.trim()) {
+    return { status: 400, data: null, error: 'code (js) is required' }
+  }
+  try {
+    const result = await webView.webContents.executeJavaScript(code, true)
+    return { status: 200, data: result ?? null, error: null }
+  } catch (e) {
+    return { status: 500, data: null, error: String((e as Error).message || e) }
+  }
+})
+
 ipcMain.handle('dialog:openDir', async () => {
   const result = await dialog.showOpenDialog({ properties: ['openDirectory'] })
   return result.canceled ? null : result.filePaths[0]

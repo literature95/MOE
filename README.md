@@ -476,8 +476,10 @@ MOE/
 │   │   ├── glob.ts             # 递归 glob
 │   │   ├── bash.ts             # bash（只读命令自动放行 + 后台 job + runShell 共享）
 │   │   ├── powershell.ts       # powershell（仅 Windows isEnabled）
-│   │   ├── web-fetch.ts        # web_fetch（prompt 必填）
+│   │   ├── web-fetch.ts        # web_fetch（prompt 必填；与内置浏览器一致时优先读渲染后 DOM 快照）
 │   │   ├── web-search.ts       # web_search（allowed/blocked_domains 过滤）
+│   │   ├── browser-tools.ts    # browser_list/click/input/scroll/exec（网页操作，经反向 IPC）
+│   │   ├── browser-exec.ts     # execInBrowser：向主进程发起网页 JS 执行
 │   │   ├── git-tools.ts        # git_status / git_diff / git_log / git_commit
 │   │   ├── notebook-edit.ts    # .ipynb 编辑（replace/insert/delete）
 │   │   ├── screenshot.ts       # 截屏（主屏 / headless url）
@@ -554,6 +556,7 @@ MOE/
 | Shell | `bash` `powershell` | 共享 `runShell`；只读命令（git status/ls/pwd）自动放行；后台 job（上限 3）+ 大输出落盘；powershell 仅 Windows `isEnabled` |
 | 执行 | `git_status` `git_diff` `git_log` `git_commit` | git 四件套，`git_commit` spawn 参数数组防注入 |
 | Web | `web_fetch` `web_search` | `web_fetch` 的 `prompt` 必填；`web_search` 支持 `allowed_domains`/`blocked_domains` |
+| 网页操作 | `open_browser` `browser_list` `browser_click` `browser_input` `browser_scroll` `browser_exec` | `open_browser` 在内置浏览器打开网页；`browser_*` 通过反向 IPC 通道让模型在网页上操作（列元素/点击/输入/滚动/执行任意 JS），用于"模型直接在网页里写小说"等场景 |
 | 任务 | `task_create` `task_get` `task_list` `task_update` `task_stop` | 落盘 `~/.moe-agent/tasks.json` |
 | 自动化 | `cron_create` `cron_list` `cron_delete` | 5 段 cron 解析 + 调度器，executor 由 `chat.ts` 注入后台 `runTurn` |
 | 编排 | `agent` `agent_get_status` `agent_cancel` | 递归子代理（explore/verification/general-purpose）+ 后台化（并发 3）+ 状态/取消 |
@@ -568,7 +571,7 @@ MOE/
 
 | 级别 | 工具 |
 | --- | --- |
-| readonly + planSafe + 子代理可见 | `read_file` `grep` `glob` `web_fetch` `web_search` `git_status` `git_diff` `git_log` `task_get` `task_list` `agent_get_status` |
+| readonly + planSafe + 子代理可见 | `read_file` `grep` `glob` `web_fetch` `web_search` `open_browser` `browser_list` `browser_click` `browser_input` `browser_scroll` `browser_exec` `git_status` `git_diff` `git_log` `task_get` `task_list` `agent_get_status` |
 | 工作区内 allow（写） | `write_file` `edit_file` `notebook_edit` `task_create` `task_update` |
 | 默认 ask | `git_commit` `task_stop` `agent_cancel` `screenshot` `cron_create` `cron_delete` `exit_plan_mode` 全部 `mcp__*` |
 | 无条件 allow | `enter_plan_mode` `ask_user` |

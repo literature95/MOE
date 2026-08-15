@@ -25,6 +25,7 @@ import { respondPermission, getPermissionManager } from './permissions'
 import { releasePlanState } from './tools/plan-mode'
 import { getResumeStatus, clearActiveTurn } from './store/session'
 import { searchSessions } from './store/search'
+import { setCurrentBrowserUrl } from './tools/web-fetch'
 
 // ===== workspace 目录树辅助 =====
 
@@ -188,6 +189,13 @@ async function dispatch(req: DispatchRequest): Promise<DispatchResult> {
 
   // ===== 基础 =====
   if (p === '/api/health') return { status: 200, data: { status: 'ok' } }
+
+  // 前端上报内置浏览器当前展示页面的 URL（供 web_fetch 缺省抓当前页）
+  if (p === '/api/browser/current' && method === 'PUT') {
+    const u = String((body as { url?: unknown } | undefined)?.url || '')
+    setCurrentBrowserUrl(u)
+    return { status: 200, data: { ok: true } }
+  }
 
   if (p === '/api/models/providers' && method === 'GET') {
     return { status: 200, data: { providers: listProviders() } }

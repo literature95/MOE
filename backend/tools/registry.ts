@@ -9,7 +9,15 @@ import { grepTool } from './grep'
 import { globTool } from './glob'
 import { readFileTool } from './read-file'
 import { webFetchTool } from './web-fetch'
+import {
+  browserListTool,
+  browserClickTool,
+  browserInputTool,
+  browserScrollTool,
+  browserExecTool,
+} from './browser-tools'
 import { webSearchTool } from './web-search'
+import { openBrowserTool } from './open-browser'
 import { bashTool } from './bash'
 import { powershellTool } from './powershell'
 import { GIT_TOOLS } from './git-tools'
@@ -34,6 +42,7 @@ const FLAGS: Record<string, { concurrent?: boolean; truncate?: 'head' | 'tail' |
   glob: { concurrent: true, truncate: 'head' },
   web_fetch: { concurrent: true, truncate: 'head' },
   web_search: { concurrent: true, truncate: 'head' },
+  open_browser: { concurrent: true, truncate: 'none' },
   write_file: { truncate: 'none' },
   edit_file: { truncate: 'none' },
   bash: { truncate: 'tail' },
@@ -47,6 +56,12 @@ const baseTools: ToolDef[] = [
   ...keptOldTools, // write_file, edit_file
   webFetchTool,
   webSearchTool,
+  openBrowserTool, // 内置浏览器面板打开网页（T2.7 前置：通用展示工具）
+  browserListTool, // 通用网页操作：分析页面元素
+  browserClickTool, // 通用网页操作：点击
+  browserInputTool, // 通用网页操作：输入文字
+  browserScrollTool, // 通用网页操作：滚动
+  browserExecTool, // 通用网页操作：执行任意 JS
   bashTool,
   powershellTool,
   ...GIT_TOOLS, // git_status/git_diff/git_log/git_commit（阶段 2）

@@ -1,4 +1,4 @@
-import { memo } from 'react'
+import { memo, useState, useRef } from 'react'
 import { type Message } from '../../store'
 import ReactMarkdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
@@ -19,7 +19,7 @@ export const MessageBubble = memo(function MessageBubble({
       >
         {isUser ? 'U' : 'A'}
       </div>
-      <div className={`max-w-[75%] ${isUser ? 'text-right' : ''}`}>
+      <div className={`max-w-[75%] select-text ${isUser ? 'text-right' : ''}`}>
         <div
           className={`p-3 rounded-xl text-sm leading-relaxed ${
             isUser ? 'rounded-tr-sm' : 'rounded-tl-sm'
@@ -58,14 +58,7 @@ export const MessageBubble = memo(function MessageBubble({
 })
 
 const mdComponents: Components = {
-  pre: ({ children }) => (
-    <pre
-      className="my-2 p-2.5 rounded-lg overflow-x-auto text-xs font-mono"
-      style={{ background: 'var(--bg-secondary)', color: 'var(--text)' }}
-    >
-      {children}
-    </pre>
-  ),
+  pre: ({ children }) => <CodeBlock>{children}</CodeBlock>,
   code: ({ children, className, ...props }) => {
     const isBlock = typeof children === 'string' && children.includes('\n')
     if (isBlock)
@@ -125,6 +118,43 @@ const mdComponents: Components = {
       {children}
     </td>
   ),
+}
+
+function CodeBlock({ children }: { children: React.ReactNode }) {
+  const [copied, setCopied] = useState(false)
+  const preRef = useRef<HTMLPreElement | null>(null)
+
+  const copy = async () => {
+    const text = preRef.current?.textContent || ''
+    if (!text) return
+    try {
+      await navigator.clipboard.writeText(text)
+      setCopied(true)
+      setTimeout(() => setCopied(false), 1600)
+    } catch (_e) {
+      /* 剪贴板不可用则忽略 */
+    }
+  }
+
+  return (
+    <div className="relative group my-2">
+      <button
+        onClick={copy}
+        className="absolute top-2 right-2 z-10 px-2 py-0.5 rounded text-[11px] transition-all opacity-0 group-hover:opacity-100"
+        style={{ background: 'var(--bg-tertiary)', color: 'var(--text-secondary)' }}
+        title="复制代码"
+      >
+        {copied ? '已复制' : '复制'}
+      </button>
+      <pre
+        ref={preRef}
+        className="p-2.5 rounded-lg overflow-x-auto text-xs font-mono select-text"
+        style={{ background: 'var(--bg-secondary)', color: 'var(--text)' }}
+      >
+        {children}
+      </pre>
+    </div>
+  )
 }
 
 function MarkdownContent({ content }: { content: string }) {

@@ -229,8 +229,8 @@ export default function ChatPage() {
         } else if (event.type === 'choices') choices = event.choices
         else if (event.type === 'tool_start') {
           appendToolStep({ name: event.name, args: event.args, status: 'running' })
-          // 大模型调用 web_fetch 时，自动在右侧浏览器面板打开网址
-          if (event.name === 'web_fetch' && event.args?.url) {
+          // 大模型调用 web_fetch / open_browser 时，自动在右侧浏览器面板打开网址
+          if ((event.name === 'web_fetch' || event.name === 'open_browser') && event.args?.url) {
             setBrowserUrl(String(event.args.url))
             setWorkOpen(true)
           }

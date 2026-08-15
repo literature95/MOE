@@ -429,6 +429,11 @@ export async function webFetchContent(url: string): Promise<{
   return request('GET', '/api/web/fetch', { query: { url } })
 }
 
+// 上报内置浏览器当前展示页面 URL（供后端 web_fetch 缺省抓取当前页）
+export async function setCurrentBrowserUrl(url: string): Promise<void> {
+  await request('PUT', '/api/browser/current', { body: { url } })
+}
+
 // ============ 持久化配置 / 角色（后端磁盘，origin 无关）============
 
 export async function fetchConfig(): Promise<Record<string, unknown>> {
@@ -486,7 +491,15 @@ async function* chatStreamIPC(
   let endError: string | null = null
   let resolveNext: (() => void) | null = null
 
-  const onAbort = () => api.chatStreamCancel(id)
+  const onAbort = () => {
+    api.chatStreamCancel(id)
+    // 唤醒正在等待的循环，让 signal.aborted 立即生效（即时中断）
+    if (resolveNext) {
+      const r = resolveNext
+      resolveNext = null
+      r()
+    }
+  }
   if (signal) {
     if (signal.aborted) {
       api.chatStreamCancel(id)
@@ -517,6 +530,10 @@ async function* chatStreamIPC(
 
   try {
     while (true) {
+      // 用户点击"停止"：立即中断等待，不再干等 daemon 的结束事件
+      if (signal?.aborted) {
+        throw new DOMException('The operation was aborted.', 'AbortError')
+      }
       if (queue.length) {
         yield queue.shift() as ChatStreamEvent
       } else if (done) {

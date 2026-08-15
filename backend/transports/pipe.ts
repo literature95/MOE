@@ -1,6 +1,7 @@
 // named pipe 传输层：net.Server + CBOR 帧解析 + 协议 v2 分发
 import net from 'net'
 import type { Socket } from 'net'
+import { randomUUID } from 'crypto'
 import { dispatch } from '../router'
 import { streamChat } from '../chat'
 import { buildChatConfig } from '../chat-config'
@@ -11,6 +12,7 @@ import {
   response,
   event,
   streamEnd,
+  call as callMsg,
 } from '../protocol'
 import type { ProtocolMessage } from '../protocol'
 
@@ -19,8 +21,47 @@ interface StreamContext {
   controller: AbortController
 }
 
+// 反向通道：daemon → 主进程的 请求/响应 关联（browser_* 工具经此让主进程 executeJavaScript）
+let activeSocket: Socket | null = null
+const outgoing = new Map<
+  string,
+  { resolve: (r: { status: number; data: unknown; error: string | null }) => void; timer: ReturnType<typeof setTimeout> }
+>()
+
+/**
+ * 向主进程发起一次请求（如执行网页 JS），等待主进程回 response。
+ * 未连接主进程（HTTP 模式）时返回错误。
+ */
+function callMain(
+  method: string,
+  path: string,
+  body: unknown,
+  timeoutMs = 20000
+): Promise<{ status: number; data: unknown; error: string | null }> {
+  const sock = activeSocket
+  if (!sock || sock.destroyed) {
+    return Promise.reject(new Error('不是 Electron 模式（未连接主进程），网页操作不可用'))
+  }
+  const id = randomUUID()
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      outgoing.delete(id)
+      reject(new Error(`browser call timeout: ${method} ${path}`))
+    }, timeoutMs)
+    outgoing.set(id, { resolve, timer })
+    try {
+      sock.write(encode(callMsg(id, method, path, {}, body)))
+    } catch (e) {
+      clearTimeout(timer)
+      outgoing.delete(id)
+      reject(e instanceof Error ? e : new Error(String(e)))
+    }
+  })
+}
+
 function startPipeTransport(pipePath: string): net.Server {
   const server = net.createServer((socket: Socket) => {
+    activeSocket = socket
     let buffer = Buffer.alloc(0)
     const streams = new Map<string, StreamContext>()
 
@@ -42,11 +83,18 @@ function startPipeTransport(pipePath: string): net.Server {
     })
 
     socket.on('close', () => {
+      if (activeSocket === socket) activeSocket = null
       // 标记所有进行中的流为已取消
       for (const ctx of streams.values()) {
         ctx.cancelled = true
       }
       streams.clear()
+      // 挂起的所有反向请求失败
+      for (const [, entry] of outgoing) {
+        clearTimeout(entry.timer)
+        entry.resolve({ status: 0, data: null, error: '主进程连接已断开' })
+      }
+      outgoing.clear()
     })
 
     // 连接建立后发送 ready
@@ -62,6 +110,16 @@ async function handleMessage(
   msg: ProtocolMessage,
   streams: Map<string, StreamContext>
 ): Promise<void> {
+  if (msg.type === 'response') {
+    // 主进程回 daemon 的反向请求结果
+    const entry = outgoing.get(msg.id)
+    if (entry) {
+      clearTimeout(entry.timer)
+      outgoing.delete(msg.id)
+      entry.resolve({ status: msg.status, data: msg.data, error: msg.error })
+    }
+    return
+  }
   if (msg.type === 'call') {
     try {
       const r = await dispatch({
@@ -120,4 +178,4 @@ async function handleMessage(
   }
 }
 
-export { startPipeTransport }
+export { startPipeTransport, callMain }
