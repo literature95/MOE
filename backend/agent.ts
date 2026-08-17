@@ -12,7 +12,7 @@ import {
 import { createAgentTool } from './tools/agent-tool'
 import type { PlanModeState } from './tools/plan-mode'
 import { estimateTokens } from './models/tokens'
-import { isContextLengthError } from './store/compaction'
+import { isContextLengthError, applyToolResultBudget } from './store/compaction'
 import { saveActiveTurn, saveTurn } from './store/session'
 import { createPermissionHook } from './permissions'
 import type { PermissionManager } from './permissions'
@@ -284,6 +284,8 @@ export const runTurn: RunTurn = async (config, signal, emit) => {
 
       // ② 循环顶部压缩检查（Layer 7 挂载点）
       // T2.2a 移除外层门限：三层决策集中在 maybeCompact 内部（50% micro / 80% auto）
+      // P1-1 发送前工具结果预算裁剪（先于压缩：让压缩看到更小的上下文）
+      applyToolResultBudget(messages)
       if (config.maybeCompact) {
         const tokens = estimateTokens(messages, config.lastUsage)
         const result = await config.maybeCompact({ messages, tokens }, signal)

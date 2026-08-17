@@ -4,7 +4,7 @@ import fs from 'fs'
 import path from 'path'
 import os from 'os'
 import { readJson, writeJson, sanitizeSessionId } from './io'
-import { sessionPath, legacySessionPath, resolveSessionPath, readSessionFile, readSessionMeta, saveSessionUsage } from './session'
+import { sessionPath, legacySessionPath, resolveSessionPath, readSessionFile, readSessionMeta, saveSessionUsage, flushSessionWrites, SESSION_FORMAT_VERSION } from './session'
 import type { SessionUsage } from '../models/usage'
 import type { SessionUsageSummary } from '../types'
 
@@ -23,6 +23,8 @@ interface SessionInfo {
   size: number
   turn_count: number
   usage?: SessionUsageSummary | null
+  // P2-2 树形 fork：父会话 id（fork 生成的会话携带，UI 渲染分支树）
+  parent_id?: string | null
 }
 
 interface MemoryUsage {
@@ -80,7 +82,14 @@ function saveMessages(sessionId: string, messages: ChatMessage[], dir?: string):
     const prev = readSessionFile(sessionId, dir)
     const at = new Date().toISOString()
     const lines = [
-      JSON.stringify({ t: 'meta', id: sessionId, at }),
+      // 保留格式版本与 P2-2 父会话 id（快照重写不丢元数据）
+      JSON.stringify({
+        t: 'meta',
+        id: sessionId,
+        v: SESSION_FORMAT_VERSION,
+        at,
+        parentId: prev.parentId ?? undefined,
+      }),
       JSON.stringify({ t: 'turn', n: 1, messages: msgs, toolResults: [], at }),
     ]
     if (prev.summary) lines.push(JSON.stringify({ t: 'summary', text: prev.summary.text, at: prev.summary.at }))
@@ -145,12 +154,14 @@ function listSessions(limit = 20, offset = 0): SessionInfo[] {
       const stat = fs.statSync(entry.full)
       let usage: SessionUsage | null = null
       let turnCount = 0
+      let parentId: string | null = null
       if (isJsonl) {
         // 尾部懒加载：大文件不全量读取（turnCount 可能为近似下限）
         const meta = readSessionMeta(id)
         if (!meta.exists) continue
         usage = meta.usage
         turnCount = meta.turnCount
+        parentId = meta.parentId ?? null
       } else {
         const raw = stat.size > 0 ? JSON.parse(fs.readFileSync(entry.full, 'utf-8')) : null
         const msgs = raw ? normalizeSessionMessages(raw) : []
@@ -163,6 +174,7 @@ function listSessions(limit = 20, offset = 0): SessionInfo[] {
         size: stat.size,
         turn_count: turnCount,
         usage: usage && usage.sessionId === id ? toUsageInfo(usage) : null,
+        parent_id: parentId,
       })
     } catch (_e) {
       /* 跳过损坏的会话文件 */
@@ -271,6 +283,8 @@ function applyCompression(sessionId: string, count: number, summaryText: string)
 }
 
 function deleteSession(sessionId: string): void {
+  // P1-2 先冲刷：避免删除后 pending 事件重建幽灵文件（flush 时 appendFileSync 会重建路径）
+  flushSessionWrites()
   for (const p of [legacySessionPath(sessionId), sessionPath(sessionId)]) {
     if (fs.existsSync(p)) {
       try {
@@ -298,6 +312,8 @@ function renameSession(sessionId: string, newName: string): string | null {
   const newPath = path.join(_SESSIONS_DIR, `${safeName}${ext}`)
   if (fs.existsSync(newPath)) return null
   try {
+    // P1-2 先冲刷待写缓冲：pending 事件必须落盘后再 rename（否则写回旧路径产生幽灵文件）
+    flushSessionWrites()
     fs.renameSync(oldPath, newPath)
     // T1.2：文件改名后同步 usage.sessionId，恢复校验不因改名而清零（用量跟随会话）
     try {
@@ -327,6 +343,29 @@ function renameSession(sessionId: string, newName: string): string | null {
   }
 }
 
+// P2-2 树形 fork：克隆父会话消息到新会话，meta 记录 parentId（父会话不变，分支独立演化）
+// 返回新会话 id；父会话不存在/读取失败 → 返回 null
+function forkSession(parentId: string): string | null {
+  const parent = sanitizeSessionId(parentId)
+  if (!sessionExists(parent)) return null
+  flushSessionWrites()
+  const msgs = loadMessages(parent)
+  if (!Array.isArray(msgs) || !msgs.length) return null
+  const newId = `fork-${parent}-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`
+  const at = new Date().toISOString()
+  const lines = [
+    // 格式版本沿用当前版本，meta 携带父会话 id
+    JSON.stringify({ t: 'meta', id: newId, v: SESSION_FORMAT_VERSION, at, parentId: parent }),
+    JSON.stringify({ t: 'turn', n: 1, messages: msgs, toolResults: [], at }),
+  ]
+  const p = sessionPath(newId)
+  fs.mkdirSync(path.dirname(p), { recursive: true })
+  const tmp = `${p}.tmp`
+  fs.writeFileSync(tmp, lines.join('\n') + '\n', 'utf-8')
+  fs.renameSync(tmp, p)
+  return newId
+}
+
 export {
   saveMessages,
   loadMessages,
@@ -338,4 +377,5 @@ export {
   applyCompression,
   deleteSession,
   renameSession,
+  forkSession,
 }

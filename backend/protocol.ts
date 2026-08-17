@@ -31,8 +31,9 @@ export type ProtocolMessage =
       body: { message: string; session_id: string; config: Record<string, unknown> }
     }
   | { v: 2; id: string; type: 'event'; event: Record<string, unknown> }
-  | { v: 2; id: string; type: 'stream:end'; error: string | null }
-  | { v: 2; id: string; type: 'stream:cancel' }
+| { v: 2; id: string; type: 'stream:end'; error: string | null }
+| { v: 2; id: string; type: 'stream:cancel' }
+| { v: 2; id: string; type: 'stream:steer'; text: string }
 
 // ===== 帧编解码 =====
 
@@ -92,6 +93,10 @@ function streamCancel(id: string): ProtocolMessage {
   return { v: 2, id, type: 'stream:cancel' }
 }
 
+function streamSteer(id: string, text: string): ProtocolMessage {
+  return { v: 2, id, type: 'stream:steer', text }
+}
+
 function streamStart(
   id: string,
   body: { message: string; session_id: string; config: Record<string, unknown> }
@@ -99,4 +104,4 @@ function streamStart(
   return { v: 2, id, type: 'stream:start', body }
 }
 
-export { encode, decodeFrame, ready, call, response, event, streamEnd, streamCancel, streamStart }
+export { encode, decodeFrame, ready, call, response, event, streamEnd, streamCancel, streamSteer, streamStart }

@@ -51,7 +51,7 @@ export function BrowserPanel({ url, onClose, appendToInput }: BrowserPanelProps)
 
   // 可拖拽宽度：左侧拖拽手柄自由调节面板宽度（不限制最大；仅保留极小下界防止面板拖消失）
   const PANEL_MIN_WIDTH = 40
-  const [panelWidth, setPanelWidth] = useState(900)
+  const [panelWidth, setPanelWidth] = useState(700)
   const draggingRef = useRef(false)
   const startXRef = useRef(0)
   const startWidthRef = useRef(0)
@@ -64,8 +64,12 @@ export function BrowserPanel({ url, onClose, appendToInput }: BrowserPanelProps)
     startWidthRef.current = panelWidth
     document.body.style.cursor = 'col-resize'
     document.body.style.userSelect = 'none'
+    // 隐藏原生 WebContentsView：否则它拦截鼠标事件，document 上的 mousemove/mouseup 收不到
+    if (isElectronEnv) window.electronAPI?.webview.setVisible(false)
     document.addEventListener('mousemove', onResizeMove)
     document.addEventListener('mouseup', onResizeEnd)
+    // 鼠标拖出窗口时 mouseup 可能丢失 → blur 兜底结束拖拽并恢复视图
+    window.addEventListener('blur', onResizeEnd)
   }
 
   const onResizeMove = (e: MouseEvent) => {
@@ -77,11 +81,15 @@ export function BrowserPanel({ url, onClose, appendToInput }: BrowserPanelProps)
   }
 
   const onResizeEnd = () => {
+    if (!draggingRef.current) return
     draggingRef.current = false
     document.body.style.cursor = ''
     document.body.style.userSelect = ''
     document.removeEventListener('mousemove', onResizeMove)
     document.removeEventListener('mouseup', onResizeEnd)
+    window.removeEventListener('blur', onResizeEnd)
+    // 恢复视图：ResizeObserver 随后把新 bounds 同步给主进程
+    if (isElectronEnv) window.electronAPI?.webview.setVisible(true)
   }
 
   useEffect(() => {
@@ -96,7 +104,7 @@ export function BrowserPanel({ url, onClose, appendToInput }: BrowserPanelProps)
   const ZOOM_MIN = 0.25
   const ZOOM_MAX = 3.0
   const ZOOM_STEP = 0.1
-  const [zoom, setZoom] = useState(1.0)
+  const [zoom, setZoom] = useState(0.5)
   const contentRef = useRef<HTMLDivElement>(null)
 
   // 缩放同步到 WebContentsView（Electron 模式，走主进程 setZoomFactor）
@@ -104,6 +112,14 @@ export function BrowserPanel({ url, onClose, appendToInput }: BrowserPanelProps)
     if (!isElectronEnv) return
     window.electronAPI?.webview.setZoom(zoom)
   }, [zoom, isElectronEnv])
+
+  // Electron 模式：页面内 Ctrl+滚轮（webview-preload 捕获 → 主进程缩放）→ 回传同步 UI 显示
+  useEffect(() => {
+    if (!isElectronEnv) return
+    return window.electronAPI?.webview.onZoomChanged((factor) => {
+      if (typeof factor === 'number' && factor > 0) setZoom(factor)
+    })
+  }, [isElectronEnv])
 
   // 绑定 Ctrl + 滚轮监听（passive: false 才能 preventDefault 阻止浏览器默认页面缩放）
   useEffect(() => {
@@ -209,7 +225,10 @@ export function BrowserPanel({ url, onClose, appendToInput }: BrowserPanelProps)
       const initUrl = pendingUrlRef.current || currentUrl || 'about:blank'
       pendingUrlRef.current = null
       lastNavUrlRef.current = initUrl
-      window.electronAPI?.webview.open(initUrl, computeBounds())
+      // open 完成后再设初始缩放（webView 此时才存在；open 前的 setZoom 会被主进程丢弃）
+      void window.electronAPI?.webview.open(initUrl, computeBounds()).then(() => {
+        if (!closed) window.electronAPI?.webview.setZoom(zoom)
+      })
       console.log('[BrowserPanel] WebContentsView opened:', initUrl, computeBounds())
 
       // 导航状态回传（主进程 did-navigate / page-title-updated）

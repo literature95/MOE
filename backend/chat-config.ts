@@ -44,6 +44,13 @@ export function buildChatConfig(raw: Record<string, unknown>): ChatConfig {
       const getter = (config as ChatConfig & { __getActiveSkillsForCompactor?: () => Array<{ name: string; description: string }> }).__getActiveSkillsForCompactor
       return getter ? getter() : []
     },
+    // P1-6 透传 KV cache 前缀：chat.ts 装配 messages 后回填 config.__getPrefixForCompactor
+    getPrefix: (msgs, cutPoint) => {
+      const getter = (config as ChatConfig & {
+        __getPrefixForCompactor?: (msgs: import('./types').TurnMessage[], cutPoint: number) => import('./types').TurnMessage[]
+      }).__getPrefixForCompactor
+      return getter ? getter(msgs, cutPoint) : []
+    },
   })
   config.maybeCompact = (ctx, signal) => compactor.maybeCompact(ctx, signal)
   config.contextWindow = contextWindow

@@ -13,7 +13,10 @@ import {
   listSessions,
   deleteSession,
   renameSession,
+  forkSession,
 } from './store/memory'
+import type { ChatMessage } from './store/memory'
+import { sessionExists } from './store/memory'
 import { loadSkillsFromDir, matchTriggers, _parseSimpleYaml, buildSystemPrompt } from './skills/manager'
 import { setWorkspace, executeToolCall as syncExec } from './tools/workspace'
 import {
@@ -48,6 +51,14 @@ import {
   runPostSamplingHooks,
   getPostSamplingHooks,
 } from './hooks/postSamplingHooks'
+import {
+  registerNotaHook,
+  clearNotaHooks,
+  getNotaHooks,
+  runNotaSerial,
+  runNotaWaterfall,
+  runNotaEmit,
+} from './hooks/nota'
 import type { PostSamplingHookContext } from './types'
 import { extractChoices, streamChat } from './chat'
 import { buildChatConfig } from './chat-config'
@@ -74,12 +85,15 @@ import {
   collectFileAttachments,
   microCompact,
   buildInjection,
+  applyToolResultBudget,
 } from './store/compaction'
 import {
   PermissionManager,
   createPermissionHook,
   isDangerousCommand,
   hasPathEscape,
+  hasCommandInjection,
+  isBypassImmune,
   patternForTool,
 } from './permissions'
 import {
@@ -104,6 +118,9 @@ import {
   readSessionMeta,
   sessionPath,
   savePermissionMode,
+  flushSessionWrites,
+  SESSION_FORMAT_VERSION,
+  compactSessionFile,
 } from './store/session'
 import type { TurnMessage, PermissionMode, ToolDef } from './types'
 import http from 'http'
@@ -580,6 +597,61 @@ async function main(): Promise<void> {
   const secondRun = await compactor.maybeCompact({ messages: compMsgs, tokens: 5000 }, undefined)
   assert(secondRun !== undefined && secondRun.messages[0].content.includes('INCREMENTAL UPDATE'), '二次压缩走增量更新路径')
 
+  // P1-1 工具结果预算裁剪（applyToolResultBudget）
+  const budgetMsgs: TurnMessage[] = [
+    { role: 'user', content: 'hi' },
+    { role: 'tool', content: 'x'.repeat(20000), tool_call_id: 't1' },
+    { role: 'tool', content: 'small', tool_call_id: 't2' },
+  ]
+  const budgetReplaced = applyToolResultBudget(budgetMsgs)
+  assert(budgetReplaced === 1, 'P1-1 预算裁剪：仅超大结果被替换')
+  assert(budgetMsgs[1].content === '[Truncated: tool result, 20000 chars]', 'P1-1 占位文案含原始长度')
+  assert(budgetMsgs[2].content === 'small', 'P1-1 小结果不动')
+  assert(applyToolResultBudget(budgetMsgs) === 0, 'P1-1 幂等：占位不二次触发')
+
+  // P1-6 KV cache 复用：压缩请求 = 前缀（system + 保留 tail）+ 摘要指令
+  let lastReqMessages: unknown = null
+  const prefixServer = http.createServer((req, res) => {
+    let body = ''
+    req.on('data', (c: Buffer) => (body += c.toString()))
+    req.on('end', () => {
+      lastReqMessages = (JSON.parse(body) as { messages: unknown }).messages
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+      for (const chunk of summaryText.match(/.{1,20}/g) || []) {
+        res.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta: { content: chunk }, finish_reason: null }] })}\n\n`)
+      }
+      res.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })}\n\n`)
+      res.end()
+    })
+  })
+  await new Promise<void>((r) => prefixServer.listen(0, '127.0.0.1', r))
+  const prefixUrl = `http://127.0.0.1:${(prefixServer.address() as { port: number }).port}`
+  const sysRole = 'system' as unknown as TurnMessage['role']
+  const prefixMsgs: TurnMessage[] = [
+    { role: sysRole, content: 'sys prompt' },
+    { role: 'user', content: 'm0' + 'x'.repeat(700) },
+    { role: 'user', content: 'm1' + 'y'.repeat(700) },
+    { role: 'user', content: 'm2' + 'z'.repeat(700) },
+    { role: 'user', content: 'm3' + 'w'.repeat(700) },
+  ]
+  const prefixCompactor = createCompactor({
+    provider: 'openai',
+    base_url: prefixUrl,
+    api_key: 'mock',
+    model: 'mock-model',
+    contextWindow: 512,
+    keepTokens: 700,
+    getPrefix: (msgs, cutPoint) => [...msgs.slice(0, 1), ...msgs.slice(cutPoint)],
+  })
+  const prefixResult = await prefixCompactor.maybeCompact({ messages: prefixMsgs, tokens: 100000 }, undefined)
+  assert(prefixResult !== undefined, 'P1-6 KV 前缀复用压缩触发')
+  const reqArr = lastReqMessages as Array<{ role: string; content: string }>
+  assert(Array.isArray(reqArr) && reqArr.length === 6, 'P1-6 压缩请求 = 前缀(5) + 摘要指令(1)')
+  assert(reqArr[0].role === 'system' && reqArr[0].content === 'sys prompt', 'P1-6 前缀首条 = system')
+  assert(reqArr[1].content.startsWith('m0'), 'P1-6 前缀含保留 tail（切点后首条 = m0）')
+  assert(reqArr[5].content.includes('Summarize the conversation'), 'P1-6 末条 = 摘要指令')
+  await new Promise<void>((r) => prefixServer.close(() => r()))
+
   // 16. compaction 熔断（§12.3）
   console.log('\n[16] compaction 失败熔断')
   const failServer = http.createServer((_req, res) => {
@@ -643,6 +715,32 @@ async function main(): Promise<void> {
   const writeTool = permTools({ name: 'write_file' })
   assert(manager.decide(writeTool, { path: '../escape.txt' }, 'default', wsDir).decision === 'ask', '越界写 ask')
   assert(manager.decide(bashTool, { command: 'npm install' }, 'auto', wsDir).decision === 'ask', 'auto 模糊地带交给 classifier')
+
+  // P0-1 命令注入检测（hasCommandInjection + 决策链拦截）
+  assert(hasCommandInjection('echo `rm -rf /`'), '反引号命令替换识别')
+  assert(hasCommandInjection('echo $(rm -rf /)'), '$() 命令替换识别')
+  assert(hasCommandInjection('git status && echo hi'), '逻辑链识别')
+  assert(hasCommandInjection('git status; echo hi'), '分号链识别')
+  assert(hasCommandInjection('echo hi | grep x'), '管道识别')
+  assert(hasCommandInjection('echo hi > out.txt'), '重定向识别')
+  assert(!hasCommandInjection('git status'), '普通命令非注入')
+  assert(manager.decide(bashTool, { command: 'git status && echo hi' }, 'default', wsDir).decision === 'ask', '白名单前缀绕过（&& 追加）被拦截')
+  assert(manager.decide(bashTool, { command: 'echo hi `id`' }, 'bypass').decision === 'ask', 'bypass 也拦命令注入（反引号）')
+  assert(manager.decide(bashTool, { command: 'echo hi' }, 'bypass').decision === 'allow', 'bypass 普通命令仍放行')
+  const injRemember = new PermissionManager(permOpts())
+  injRemember.rememberRule('bash', 'echo hi*', 'allow', 'echo hi')
+  assert(injRemember.decide(bashTool, { command: 'echo hi' }, 'default', wsDir).decision === 'allow', '显式记忆优先：非注入命令放行')
+  assert(injRemember.decide(bashTool, { command: 'echo hi `id`' }, 'default', wsDir).decision === 'ask', '注入检测高于规则引擎：注入组合不被静态前缀规则放行')
+
+  // P0-2 bypass 免疫路径（isBypassImmune + decide 集成）
+  const wbTool = permTools({ name: 'write_file' })
+  assert(isBypassImmune(wbTool, { file_path: '.git/config' }), '写 .git 内部识别为免疫')
+  assert(isBypassImmune(wbTool, { file_path: 'a/b/.moe-agent/x.json' }), '任意层级 .moe-agent 识别为免疫')
+  assert(!isBypassImmune(wbTool, { file_path: 'src/app.ts' }), '普通工作区文件非免疫')
+  assert(!isBypassImmune(bashTool, { command: 'git push' }), '命令工具（无路径）非免疫')
+  assert(manager.decide(wbTool, { file_path: '.git/config' }, 'bypass').decision === 'ask', 'bypass 免疫：写 .git 内部强制 ask')
+  assert(manager.decide(wbTool, { file_path: 'src/app.ts' }, 'bypass').decision === 'allow', 'bypass 普通工作区文件 allow')
+  assert(manager.decide(bashTool, { command: 'git push' }, 'bypass').decision === 'allow', 'bypass 非免疫命令仍 allow')
 
   const managerA = new PermissionManager(permOpts())
   managerA.rememberRule('bash', 'git status*', 'allow', 'git status')
@@ -1197,7 +1295,7 @@ async function main(): Promise<void> {
   }
   assert(collectedIds.length === allSessions.length, '分页迭代拼回全量（无遗漏无重复）')
   const dup = listSessions(10, 10)
-  assert(dup.length === Math.max(0, allSessions.length - 10), 'offset 超出时返回空页')
+  assert(dup.length === Math.max(0, Math.min(allSessions.length, 20) - 10), 'offset 超出时返回空页')
   const rid = `t60-ren-${Date.now()}`
   saveMessages(rid, [{ role: 'user', content: 'x' }])
   const newName = `t60-newname-${Date.now()}`
@@ -1944,10 +2042,12 @@ async function main(): Promise<void> {
   assert(fs.existsSync(jlPath) && jlPath.endsWith('.jsonl'), '新会话写入 <id>.jsonl')
   const jlLines1 = fs.readFileSync(jlPath, 'utf-8').trim().split('\n')
   assert(jlLines1.length === 2 && jlLines1[0].includes('"t":"meta"') && jlLines1[1].includes('"t":"active"'), 'meta 首行 + active 事件追加')
+  assert(jlLines1[0].includes(`"v":${SESSION_FORMAT_VERSION}`), 'P1-4 meta 事件携带格式版本号')
   // 追加不重写：active → turn → summary → usage 四行事件
   saveTurn(jlSid, 1, [jlog('q1'), { role: 'assistant', content: 'a1' }], [], jlDir)
   saveSummary(jlSid, '## Goal\nj', jlDir)
   saveSessionUsage(jlSid, { sessionId: jlSid, model: 'm', requests: 2, inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0.001, updatedAt: new Date().toISOString() }, jlDir)
+  flushSessionWrites() // P1-2 批量异步写盘：断言行数前冲刷
   const jlLines2 = fs.readFileSync(jlPath, 'utf-8').trim().split('\n')
   assert(jlLines2.length === 5, 'append-only：逐事件追加不重写（5 行 = meta+active+turn+summary+usage）')
   // 重放还原
@@ -1966,6 +2066,19 @@ async function main(): Promise<void> {
   const jlMeta = readSessionMeta(jlSid, jlDir)
   assert(jlMeta.exists && jlMeta.turnCount === 1 && !jlMeta.turnCountApprox, 'readSessionMeta：尾部统计 turnCount')
   assert(jlMeta.lastMessage?.content === 'a1' && jlMeta.usage?.requests === 2, 'readSessionMeta：lastMessage + usage')
+  assert(jlMeta.formatVersion === SESSION_FORMAT_VERSION, 'P1-4 readSessionMeta 返回格式版本')
+  assert(readSessionFile(jlSid, jlDir).formatVersion === SESSION_FORMAT_VERSION, 'P1-4 重放读出格式版本')
+  // P1-4 向后兼容：旧 JSONL（meta 无 v）→ 版本 1
+  const jlOldPath = path.join(jlDir, 'old-fmt.jsonl')
+  fs.writeFileSync(
+    jlOldPath,
+    JSON.stringify({ t: 'meta', id: 'old-fmt', at: '2024-01-01' }) +
+      '\n' +
+      JSON.stringify({ t: 'turn', n: 1, messages: [{ role: 'user', content: 'old' }], toolResults: [], at: '2024-01-01' }) +
+      '\n',
+    'utf-8'
+  )
+  assert(readSessionFile('old-fmt', jlDir).formatVersion === 1, 'P1-4 旧 JSONL 无 v 字段 → 版本 1')
   // 大文件懒加载：>512KB 时 approximate + 尾部块内统计
   const jlBigSid = 'jsonl-big'
   saveTurn(jlBigSid, 1, [{ role: 'user', content: 'x'.repeat(600 * 1024) }], [], jlDir)
@@ -2394,6 +2507,431 @@ async function main(): Promise<void> {
   if (fs.existsSync(t43E2eFile)) fs.rmSync(t43E2eFile, { force: true })
   await new Promise<void>((r) => t43FailServer.close(() => r()))
   await new Promise<void>((r) => t43Server.close(() => r()))
+
+  // [44] P2-1 steer 流式插话：采样中打断 + partial 保留 + 插话注入 + 继续采样
+  console.log('\n[44] P2-1 steer 流式插话：采样中打断 + 插话注入 + 继续采样')
+  let t44ReqCount = 0
+  const t44SecondBody: string[] = []
+  const t44SteerServer = http.createServer((req, res) => {
+    t44ReqCount++
+    if (t44ReqCount === 1) {
+      // 第一轮：立即发 token "first "，150ms 后再发 token "interrupted"
+      //（此时 steer 已入队 → 客户端在下一 token 检查点打断；客户端断开则跳过）
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+      res.write(
+        'data: ' + JSON.stringify({ choices: [{ index: 0, delta: { content: 'first ' }, finish_reason: null }] }) + '\n\n'
+      )
+      setTimeout(() => {
+        if (!res.destroyed) {
+          res.write(
+            'data: ' +
+              JSON.stringify({ choices: [{ index: 0, delta: { content: 'interrupted' }, finish_reason: null }] }) +
+              '\n\n'
+          )
+          res.write('data: ' + JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] }) + '\n\n')
+          res.end()
+        }
+      }, 150)
+      return
+    }
+    // 第二轮及以后：捕获请求体供断言
+    let body = ''
+    req.on('data', (c) => (body += c))
+    req.on('end', () => {
+      t44SecondBody.push(body)
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+      res.write(
+        'data: ' +
+          JSON.stringify({ choices: [{ index: 0, delta: { content: 'second response' }, finish_reason: null }] }) +
+          '\n\n'
+      )
+      res.write('data: ' + JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] }) + '\n\n')
+      res.end()
+    })
+  })
+  await new Promise<void>((r) => t44SteerServer.listen(0, '127.0.0.1', r))
+  const t44Url = 'http://127.0.0.1:' + (t44SteerServer.address() as { port: number }).port
+  const t44Config = buildChatConfig({
+    provider: 'openai',
+    base_url: t44Url,
+    api_key: 'mock',
+    model: 'gpt-4o',
+  })
+  const t44Sid = 't44-steer-' + Date.now()
+  const t44Events: Array<{ type: string; content?: string }> = []
+  // 独立时钟注入插话（模拟真实场景：传输层 /api/steer 独立请求随时入队，不依赖 token 事件握手）
+  const t44SteerTimer = setTimeout(() => {
+    const steerFn = (t44Config as unknown as { __steerChat?: (t: string) => boolean }).__steerChat
+    assert(typeof steerFn === 'function', '生成器启动后 config.__steerChat 已回填')
+    assert(steerFn!('wait, change direction') === true, 'steer 入队返回 true')
+    assert(steerFn!('   ') === false, '空文本 steer 返回 false 不入队')
+  }, 50)
+  for await (const evt of streamChat('original question', t44Sid, t44Config, new AbortController().signal)) {
+    t44Events.push(evt)
+  }
+  clearTimeout(t44SteerTimer)
+  const t44SteerEvt = t44Events.find((e) => e.type === 'steer')
+  assert(t44SteerEvt !== undefined, '采样打断后收到 steer 事件')
+  assert(t44SteerEvt!.content === 'wait, change direction', 'steer 事件携带插话文本')
+  assert(
+    t44Events.some((e) => e.type === 'token' && e.content === 'first '),
+    '第一轮 partial 文本保留'
+  )
+  assert(
+    t44Events.some((e) => e.type === 'token' && e.content === 'second response'),
+    '插话后第二轮继续采样输出'
+  )
+  assert(t44Events.some((e) => e.type === 'done'), '插话后流正常完成')
+  assert(t44SecondBody.length >= 1, '插话后发生了第二次 LLM 请求')
+  assert(
+    t44SecondBody.some((b) => b.includes('wait, change direction')),
+    '第二轮请求体包含插话消息'
+  )
+  assert(
+    t44SecondBody.some((b) => b.includes('first ')),
+    '第二轮请求体包含打断时保留的 partial 消息'
+  )
+  const t44File = sessionPath(t44Sid)
+  if (fs.existsSync(t44File)) fs.rmSync(t44File, { force: true })
+  await new Promise<void>((r) => t44SteerServer.close(() => r()))
+
+  // [45] P2-2 树形 fork 会话：克隆父会话 + parentId + 父不受影响 + 子可继续
+  console.log('\n[45] P2-2 树形 fork 会话：克隆 + parentId + 父不变')
+  const t45ParentSid = 't45-parent-' + Date.now()
+  const t45ParentMsgs: ChatMessage[] = [
+    { role: 'user', content: '初始问题' },
+    { role: 'assistant', content: '初始回答' },
+  ]
+  saveMessages(t45ParentSid, t45ParentMsgs)
+  // (1) fork 成功返回新 id
+  const t45ForkId = forkSession(t45ParentSid)
+  assert(t45ForkId !== null, 'fork 返回新会话 id')
+  // (2) 子会话文件存在且 meta 记录 parentId + 当前格式版本
+  const t45ForkMeta = readSessionMeta(t45ForkId!)
+  assert(t45ForkMeta.exists, 'fork 会话文件存在')
+  assert(t45ForkMeta.parentId === t45ParentSid, 'fork 会话 meta.parentId = 父 id')
+  assert(t45ForkMeta.formatVersion === 2, 'fork 会话沿用当前格式版本 v2')
+  // (3) 消息克隆一致
+  const t45ForkMsgs = loadMessages(t45ForkId!)
+  assert(t45ForkMsgs.length === 2, 'fork 会话消息条数一致')
+  assert(t45ForkMsgs[0].content === '初始问题' && t45ForkMsgs[1].content === '初始回答', 'fork 会话消息内容一致')
+  // (4) 父会话不受影响
+  const t45ParentMsgsAfter = loadMessages(t45ParentSid)
+  assert(t45ParentMsgsAfter.length === 2, 'fork 后父会话消息不变')
+  // (5) 子会话可继续写入（独立演化）
+  saveMessages(t45ForkId!, [...t45ForkMsgs, { role: 'user', content: '分支问题' }])
+  const t45ForkMsgs2 = loadMessages(t45ForkId!)
+  assert(t45ForkMsgs2.length === 3 && t45ForkMsgs2[2].content === '分支问题', 'fork 会话可独立追加（父不受影响）')
+  assert(loadMessages(t45ParentSid).length === 2, '追加后父会话仍不变')
+  // (6) listSessions 携带 parent_id
+  const t45List = listSessions(50, 0)
+  const t45ListItem = t45List.find((s) => s.id === t45ForkId)
+  assert(t45ListItem !== undefined, 'listSessions 包含 fork 会话')
+  assert(t45ListItem!.parent_id === t45ParentSid, 'listSessions.parent_id = 父 id')
+  const t45ParentItem = t45List.find((s) => s.id === t45ParentSid)
+  assert(t45ParentItem !== undefined && t45ParentItem.parent_id === null, '非 fork 会话 parent_id 为 null')
+  // (7) 不存在的父会话 → null
+  assert(forkSession('t45-no-such-session') === null, 'fork 不存在的会话返回 null')
+  // (8) 删除子会话不影响父
+  deleteSession(t45ForkId!)
+  assert(sessionExists(t45ParentSid), '删除 fork 子会话后父会话仍存在')
+  deleteSession(t45ParentSid)
+
+  // [46] P2-4 会话压缩帧：zlib gzip 压缩旧 turn 事件 + 重放展开 + 损坏防御
+  console.log('\n[46] P2-4 会话压缩帧：gzip 压缩 + 重放展开 + 损坏防御')
+  const t46Sid = 't46-compress-' + Date.now()
+  for (let i = 1; i <= 6; i++) {
+    saveTurn(
+      t46Sid,
+      i,
+      [
+        { role: 'user', content: 'u' + i },
+        { role: 'assistant', content: 'a'.repeat(200) + i },
+      ],
+      []
+    )
+  }
+  flushSessionWrites()
+  const t46Path = sessionPath(t46Sid)
+  const t46RawBefore = fs.readFileSync(t46Path, 'utf-8')
+  const t46TurnBefore = t46RawBefore.split('\n').filter((l) => l.includes('"t":"turn"')).length
+  assert(t46TurnBefore === 6, '压缩前 6 个明文 turn 行')
+  assert(compactSessionFile(t46Path, 1) === true, '小阈值强制触发压缩')
+  const t46RawAfter = fs.readFileSync(t46Path, 'utf-8')
+  assert(t46RawAfter.includes('"t":"compress"'), '压缩后出现 compress 帧')
+  const t46TurnAfter = t46RawAfter.split('\n').filter((l) => l.includes('"t":"turn"')).length
+  assert(t46TurnAfter === 3, '压缩后明文 turn 行减半（3 行）')
+  const t46Replay = readSessionFile(t46Sid)
+  assert(t46Replay.turns.length === 6, '重放展开全部 6 个 turn')
+  assert(t46Replay.turns[0].messages[0].content === 'u1', '帧内最早 turn 展开正确')
+  assert(t46Replay.turns[5].messages[1].content.endsWith('6'), '最后明文 turn 展开正确')
+  const t46Meta = readSessionMeta(t46Sid)
+  assert(t46Meta.exists && t46Meta.turnCount === 3, 'readSessionMeta 尾块统计明文 turn 数（近似下限）')
+  // 压缩后继续写入 + 再次压缩 → 全量可重放
+  saveTurn(
+    t46Sid,
+    7,
+    [
+      { role: 'user', content: 'u7' },
+      { role: 'assistant', content: 'a7' },
+    ],
+    []
+  )
+  flushSessionWrites()
+  compactSessionFile(t46Path, 1)
+  const t46Replay2 = readSessionFile(t46Sid)
+  assert(t46Replay2.turns.length === 7, '压缩后继续写入 + 再压缩 → 7 个 turn 全量可重放')
+  assert(t46Replay2.turns[6].messages[0].content === 'u7', '追加的 turn 重放正确')
+  deleteSession(t46Sid)
+  // 损坏帧防御：坏 base64 → 重放不崩（跳过该帧，其余事件正常）
+  const t46BadSid = 't46-bad-' + Date.now()
+  const t46BadPath = sessionPath(t46BadSid)
+  fs.mkdirSync(path.dirname(t46BadPath), { recursive: true })
+  fs.writeFileSync(
+    t46BadPath,
+    JSON.stringify({ t: 'meta', id: t46BadSid, v: 2, at: 'x' }) +
+      '\n' +
+      JSON.stringify({ t: 'compress', frames: '!!!not-base64!!!', at: 'x' }) +
+      '\n' +
+      JSON.stringify({ t: 'turn', n: 1, messages: [{ role: 'user', content: 'ok' }], toolResults: [], at: 'x' }) +
+      '\n',
+    'utf-8'
+  )
+  const t46BadReplay = readSessionFile(t46BadSid)
+  assert(t46BadReplay.turns.length === 1 && t46BadReplay.turns[0].messages[0].content === 'ok', '损坏帧被跳过，其余事件正常重放')
+  deleteSession(t46BadSid)
+
+  // [47] P2-1 length 恢复轮内 steer：插话不丢失（⑤ 分支）
+  console.log('\n[47] P2-1 length 恢复轮内插话：打断 + 注入 + 继续采样')
+  let t47ReqCount = 0
+  const t47SecondBody: string[] = []
+  const t47SteerServer = http.createServer((req, res) => {
+    t47ReqCount++
+    if (t47ReqCount === 1) {
+      // 第一轮：finish_reason=length（触发恢复）
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+      res.write(
+        'data: ' + JSON.stringify({ choices: [{ index: 0, delta: { content: 'part1' }, finish_reason: null }] }) + '\n\n'
+      )
+      res.write('data: ' + JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: 'length' }] }) + '\n\n')
+      res.end()
+      return
+    }
+    if (t47ReqCount === 2) {
+      // 恢复轮：发一个 token 后停顿（steer 已入队 → 下一 token 检查点打断）
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+      res.write(
+        'data: ' + JSON.stringify({ choices: [{ index: 0, delta: { content: 'recover' }, finish_reason: null }] }) + '\n\n'
+      )
+      setTimeout(() => {
+        if (!res.destroyed) {
+          res.write(
+            'data: ' + JSON.stringify({ choices: [{ index: 0, delta: { content: 'late' }, finish_reason: null }] }) + '\n\n'
+          )
+          res.write('data: ' + JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] }) + '\n\n')
+          res.end()
+        }
+      }, 150)
+      return
+    }
+    // 第三轮及以后：捕获请求体 + 正常结束
+    let body = ''
+    req.on('data', (c) => (body += c))
+    req.on('end', () => {
+      t47SecondBody.push(body)
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+      res.write(
+        'data: ' + JSON.stringify({ choices: [{ index: 0, delta: { content: 'final answer' }, finish_reason: null }] }) + '\n\n'
+      )
+      res.write('data: ' + JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] }) + '\n\n')
+      res.end()
+    })
+  })
+  await new Promise<void>((r) => t47SteerServer.listen(0, '127.0.0.1', r))
+  const t47Url = 'http://127.0.0.1:' + (t47SteerServer.address() as { port: number }).port
+  const t47Config = buildChatConfig({
+    provider: 'openai',
+    base_url: t47Url,
+    api_key: 'mock',
+    model: 'gpt-4o',
+  })
+  const t47Sid = 't47-steer-len-' + Date.now()
+  const t47Events: Array<{ type: string; content?: string }> = []
+  const t47SteerTimer = setTimeout(() => {
+    const steerFn = (t47Config as unknown as { __steerChat?: (t: string) => boolean }).__steerChat
+    if (typeof steerFn === 'function') steerFn('打断恢复轮')
+  }, 60)
+  for await (const evt of streamChat('long q', t47Sid, t47Config, new AbortController().signal)) {
+    t47Events.push(evt)
+  }
+  clearTimeout(t47SteerTimer)
+  const t47SteerEvt = t47Events.find((e) => e.type === 'steer')
+  assert(t47SteerEvt !== undefined, '恢复轮内插话产生 steer 事件（不丢失）')
+  assert(t47SteerEvt!.content === '打断恢复轮', 'steer 事件携带插话文本')
+  assert(
+    t47Events.some((e) => e.type === 'token' && e.content === 'final answer'),
+    '插话后第三轮继续采样输出'
+  )
+  assert(t47Events.some((e) => e.type === 'done'), '流正常完成')
+  assert(
+    t47SecondBody.some((b) => b.includes('打断恢复轮')),
+    '插话后请求体包含插话消息'
+  )
+  const t47File = sessionPath(t47Sid)
+  if (fs.existsSync(t47File)) fs.rmSync(t47File, { force: true })
+  await new Promise<void>((r) => t47SteerServer.close(() => r()))
+
+  // [48] Nota 生命周期钩子注册表：三语义（serial 决策链 / waterfall 值链 / emit 通知）与错误隔离
+  console.log('\n[48] Nota 钩子注册表：三语义 + 错误隔离')
+  clearNotaHooks()
+  assert(getNotaHooks('tool_pre_execute').length === 0, '注册表初始为空')
+  registerNotaHook('tool_pre_execute', () => ({ decision: 'allow' }))
+  registerNotaHook('tool_pre_execute', () => ({ decision: 'allow' }))
+  assert(getNotaHooks('tool_pre_execute').length === 2, '同一事件可注册多个 hook')
+  const t48Same = (): { decision: 'allow' } => ({ decision: 'allow' })
+  registerNotaHook('tool_pre_execute', t48Same)
+  assert(getNotaHooks('tool_pre_execute').length === 3, '新 hook 入表')
+  registerNotaHook('tool_pre_execute', t48Same)
+  assert(getNotaHooks('tool_pre_execute').length === 3, '重复注册同一 hook 引用不重复入表')
+  assert(
+    (await runNotaSerial('tool_pre_execute', {}) as 'allow' | 'deny') === 'allow',
+    'serial 全 allow → allow'
+  )
+  const t48DenyProbe: string[] = []
+  registerNotaHook('tool_pre_execute', () => {
+    t48DenyProbe.push('first')
+    return { decision: 'deny' }
+  })
+  registerNotaHook('tool_pre_execute', () => {
+    t48DenyProbe.push('after-deny')
+    return { decision: 'deny' }
+  })
+  assert(
+    (await runNotaSerial('tool_pre_execute', { tool: 'bash' }) as 'allow' | 'deny') === 'deny',
+    'serial 任一 deny → deny'
+  )
+  assert(t48DenyProbe[0] === 'first' && t48DenyProbe.length === 1, 'serial 决策链短路：deny 后后续 hook 不再执行')
+  clearNotaHooks('tool_pre_execute')
+  // waterfall：值链传递，后一个 hook 看到前一个返回的 content
+  registerNotaHook('user_prompt_submit', (ctx) => ({ content: String(ctx.value) + '-h1' }))
+  registerNotaHook('user_prompt_submit', (ctx) => ({ content: String(ctx.value) + '-h2' }))
+  const t48Wf = await runNotaWaterfall('user_prompt_submit', 'base', {})
+  assert(t48Wf === 'base-h1-h2', 'waterfall 值链：h1 改写 → h2 基于 h1 结果继续改写')
+  clearNotaHooks('user_prompt_submit')
+  // waterfall：hook 返回 void → 值保持不变
+  registerNotaHook('pre_sampling', () => undefined)
+  registerNotaHook('pre_sampling', (ctx) => ({ content: String(ctx.value) + '-inject' }))
+  assert((await runNotaWaterfall('pre_sampling', '', {})) === '-inject', 'waterfall 空初始值 + void hook 保持 + 后续改写')
+  clearNotaHooks('pre_sampling')
+  // emit：失败 hook 隔离，不影响其他 hook 与返回值
+  const t48EmitCalls: string[] = []
+  registerNotaHook('post_compact', () => {
+    throw new Error('boom')
+  })
+  registerNotaHook('post_compact', () => {
+    t48EmitCalls.push('ok')
+  })
+  await runNotaEmit('post_compact', {})
+  assert(t48EmitCalls.length === 1, 'emit 中 hook 抛错被隔离，后续 hook 仍执行')
+  clearNotaHooks('post_compact')
+  // serial：hook 抛错按 allow 处理（错误隔离）
+  registerNotaHook('pre_compact', () => {
+    throw new Error('boom')
+  })
+  assert(
+    (await runNotaSerial('pre_compact', {}) as 'allow' | 'deny') === 'allow',
+    'serial 中 hook 抛错按 allow 处理（不打断主循环）'
+  )
+  clearNotaHooks()
+
+  // [49] Nota 端到端挂载点：user_prompt_submit 改写 / pre_sampling 注入 / tool_pre_execute 拦截
+  console.log('\n[49] Nota 端到端：消息改写 + 采样注入 + 工具拦截')
+  clearNotaHooks()
+  const t49Bodies: string[] = []
+  let t49ReqCount = 0
+  const t49Server = http.createServer((req, res) => {
+    t49ReqCount++
+    let body = ''
+    req.on('data', (c) => (body += c))
+    req.on('end', () => {
+      t49Bodies.push(body)
+      if (t49ReqCount === 1) {
+        // 第一轮：模型要求调用 bash 工具
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+        res.write(
+          'data: ' +
+            JSON.stringify({
+              choices: [
+                {
+                  index: 0,
+                  delta: { tool_calls: [{ index: 0, id: 'call_1', type: 'function', function: { name: 'bash', arguments: JSON.stringify({ command: 'echo hi' }) } }] },
+                  finish_reason: null,
+                },
+              ],
+            }) +
+            '\n\n'
+        )
+        res.write(
+          'data: ' + JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] }) + '\n\n'
+        )
+        res.end()
+        return
+      }
+      // 第二轮及以后：正常结束
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+      res.write(
+        'data: ' + JSON.stringify({ choices: [{ index: 0, delta: { content: 'nota final' }, finish_reason: null }] }) + '\n\n'
+      )
+      res.write('data: ' + JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] }) + '\n\n')
+      res.end()
+    })
+  })
+  await new Promise<void>((r) => t49Server.listen(0, '127.0.0.1', r))
+  const t49Url = 'http://127.0.0.1:' + (t49Server.address() as { port: number }).port
+  const t49Config = buildChatConfig({
+    provider: 'openai',
+    base_url: t49Url,
+    api_key: 'mock',
+    model: 'gpt-4o',
+  })
+  const t49Sid = 't49-nota-' + Date.now()
+  const t49Events: Array<{ type: string; content?: string; ok?: boolean }> = []
+  // Nota hooks：改写用户消息 + 采样前注入 + 拦截 bash
+  const t49Seen: string[] = []
+  registerNotaHook('user_prompt_submit', (ctx) => {
+    t49Seen.push(String(ctx.value))
+    return { content: String(ctx.value) + ' [nota-rewritten]' }
+  })
+  registerNotaHook('pre_sampling', () => ({ content: '[nota-injected]' }))
+  registerNotaHook('tool_pre_execute', (ctx) => {
+    if (ctx.tool === 'bash') return { decision: 'deny' }
+    return { decision: 'allow' }
+  })
+  for await (const evt of streamChat('nota question', t49Sid, t49Config, new AbortController().signal)) {
+    t49Events.push(evt as { type: string; content?: string; ok?: boolean })
+  }
+  clearNotaHooks()
+  // (1) user_prompt_submit 改写生效：第一轮请求体包含改写后的消息
+  assert(t49Bodies.length >= 2, '发生了两次 LLM 请求（工具拦截后模型继续）')
+  assert(
+    t49Bodies[0].includes('[nota-rewritten]'),
+    'user_prompt_submit 改写后的消息进入第一轮请求体'
+  )
+  // (2) pre_sampling 注入生效：请求体包含注入消息
+  assert(t49Bodies[0].includes('[nota-injected]'), 'pre_sampling 注入消息进入请求体')
+  // (3) tool_pre_execute 拦截：bash 被 deny → 产生失败 tool_end + 失败结果回传模型
+  const t49Denied = t49Events.filter((e) => e.type === 'tool_end' && e.ok === false)
+  assert(t49Denied.length >= 1, 'bash 被 Nota 拦截产生失败 tool_end')
+  assert(
+    t49Bodies[1].includes('工具调用被 Nota hook 拦截'),
+    '拦截失败结果回传模型（第二轮请求体包含拒绝消息）'
+  )
+  // (4) 流正常完成
+  assert(t49Events.some((e) => e.type === 'done'), 'Nota 拦截后流正常完成')
+  const t49File = sessionPath(t49Sid)
+  if (fs.existsSync(t49File)) fs.rmSync(t49File, { force: true })
+  await new Promise<void>((r) => t49Server.close(() => r()))
+
 
 
   // 清理

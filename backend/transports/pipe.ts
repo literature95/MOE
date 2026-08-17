@@ -19,6 +19,7 @@ import type { ProtocolMessage } from '../protocol'
 interface StreamContext {
   cancelled: boolean
   controller: AbortController
+  config?: import('../chat').ChatConfig
 }
 
 // 反向通道：daemon → 主进程的 请求/响应 关联（browser_* 工具经此让主进程 executeJavaScript）
@@ -138,13 +139,16 @@ async function handleMessage(
     // §8.3 IPC 链路：stream:cancel → abort（含进行中的 LLM 请求）
     const ctx: StreamContext = { cancelled: false, controller: new AbortController() }
     streams.set(msg.id, ctx)
+    // P2-1 保存 config：stream:steer 经 config.__steerChat 转发（生成器启动后回填）
+    const pipeChatConfig = buildChatConfig(msg.body.config || {})
+    ctx.config = pipeChatConfig
     // 异步推送流式事件，不阻塞 handleMessage
     ;(async () => {
       try {
         for await (const evt of streamChat(
           msg.body.message,
           msg.body.session_id || '',
-          buildChatConfig(msg.body.config || {}),
+          pipeChatConfig,
           ctx.controller.signal
         )) {
           if (ctx.cancelled) break
@@ -174,6 +178,14 @@ async function handleMessage(
     if (ctx) {
       ctx.cancelled = true
       ctx.controller.abort()
+    }
+  } else if (msg.type === 'stream:steer') {
+    // P2-1 IPC 链路插话：转发给该流的 config.__steerChat（生成器启动后回填）
+    const ctx = streams.get(msg.id)
+    if (ctx?.config) {
+      const steerFn = (ctx.config as import('../chat').ChatConfig & { __steerChat?: (t: string) => boolean })
+        .__steerChat
+      if (steerFn) steerFn(msg.text)
     }
   }
 }

@@ -5,7 +5,11 @@ import type { IncomingMessage, ServerResponse } from 'http'
 import { URL } from 'url'
 import { dispatch } from '../router'
 import { streamChat } from '../chat'
+import type { ChatConfig } from '../chat'
 import { buildChatConfig } from '../chat-config'
+
+// P2-1 steer 流式插话：活跃 chat 会话注册表（sessionId → config，经 __steerChat 转发）
+const activeChats = new Map<string, ChatConfig>()
 
 const CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
@@ -97,11 +101,15 @@ function startHttpTransport(port = 8720): http.Server {
           res.on('close', () => {
             if (!res.writableEnded) controller.abort()
           })
+          // P2-1 注册活跃会话（生成器启动后 config.__steerChat 由 streamChat 回填）
+          const sid = body.session_id || ''
+          const chatConfig = buildChatConfig(body.config || {})
+          if (sid) activeChats.set(sid, chatConfig)
           try {
             for await (const evt of streamChat(
               body.message,
-              body.session_id || '',
-              buildChatConfig(body.config || {}),
+              sid,
+              chatConfig,
               controller.signal
             )) {
               if (controller.signal.aborted) break
@@ -111,8 +119,24 @@ function startHttpTransport(port = 8720): http.Server {
             res.write(
               `data: ${JSON.stringify({ type: 'error', message: String((e as Error).message || e) })}\n\n`
             )
+          } finally {
+            if (sid) activeChats.delete(sid)
           }
           res.end()
+          return
+        }
+
+        // P2-1 插话端点：向正在流式生成的会话注入用户消息（采样中打断）
+        if (p === '/api/steer' && method === 'POST') {
+          const steerBody = (await readBody(req)) as { session_id?: string; text?: string }
+          const cfg = steerBody.session_id ? activeChats.get(steerBody.session_id) : undefined
+          const steerFn = (cfg as ChatConfig & { __steerChat?: (t: string) => boolean } | undefined)
+            ?.__steerChat
+          if (!steerFn) {
+            json(res, { ok: false, error: 'no active chat for this session' }, 404)
+            return
+          }
+          json(res, { ok: steerFn(String(steerBody.text || '')) })
           return
         }
 

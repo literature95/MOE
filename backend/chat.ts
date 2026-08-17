@@ -25,9 +25,10 @@ import { runTurn } from './agent'
 import type { AgentLoopConfig } from './types'
 import { getSkillsDir } from './paths'
 import { estimateTokens } from './models/tokens'
-import { isContextLengthError } from './store/compaction'
+import { isContextLengthError, applyToolResultBudget } from './store/compaction'
 import { createPermissionHook, getPermissionManager } from './permissions'
 import { runPostSamplingHooks } from './hooks/postSamplingHooks'
+import { runNotaSerial, runNotaWaterfall, runNotaEmit } from './hooks/nota'
 import type { ChatEvent, ToolCallArg, CompactionResult, TurnMessage, PermissionMode } from './types'
 
 interface ChatConfig {
@@ -54,12 +55,13 @@ interface ChatConfig {
   [key: string]: unknown
 }
 
-type StopReason = 'stop' | 'length' | 'tool_calls' | 'error' | 'aborted'
+type StopReason = 'stop' | 'length' | 'tool_calls' | 'error' | 'aborted' | 'steered'
 
 // §8.2 固定文案
 const RESUME_META_PROMPT =
   'Output token limit hit. Resume directly with the final response, or continue with your tool calls.'
 const TRUNCATED_TOOL_FAILURE = '响应达到输出上限，参数可能不完整，请以完整参数重发'
+const NOTA_TOOL_DENIED = '工具调用被 Nota hook 拦截'
 const MAX_OUTPUT_TOKENS = 65536
 const DEFAULT_MAX_TURNS = 100
 
@@ -404,6 +406,16 @@ async function* streamChat(
     }
   }
 
+  // P2-1 steer 流式插话：传输层通过 config.__steerChat 注册插话入口（POST /api/steer → 此闭包）。
+  // 采样中（token 级检查点）入队消息 → 本轮立即打断，partial 保留 + 插话注入 → 继续采样
+  const steerQueue: TurnMessage[] = []
+  ;(config as ChatConfig & { __steerChat?: (text: string) => boolean }).__steerChat = (text: string) => {
+    const t = String(text || '').trim()
+    if (!t) return false
+    steerQueue.push({ role: 'user', content: t })
+    return true
+  }
+
   // 单次 LLM 流式响应（token 转发 + 完整结果/stopReason 返回）
   // §12.3 反应式压缩：413/prompt-too-long → 强压上下文后重试一次
   let reactiveCompacted = false
@@ -414,6 +426,12 @@ async function* streamChat(
     for (;;) {
       try {
         for await (const event of llm.astream(msgs, toolDefs, abortSignal)) {
+          // P2-1 采样中打断：steer 队列非空 → 立即停止本轮采样（partial 文本保留，
+          // 未完成 tool_calls 丢弃；for await break 会取消底层 fetch 流）
+          if (steerQueue.length) {
+            reason = 'steered'
+            break
+          }
           if (event.type === 'token') {
             fullContent += event.content
             assistantReply += event.content
@@ -521,7 +539,14 @@ async function* streamChat(
     // §8.4 session 事件仍最先发（保序，防孤儿会话）
     yield { type: 'session', session_id: finalSessionId }
 
-    const resolvedMessage = workspace ? await resolveContextRefs(message, workspace) : message
+    let resolvedMessage = workspace ? await resolveContextRefs(message, workspace) : message
+    // Nota：用户消息提交触点（waterfall：hook 可改写消息文本，改写结果进入召回/上下文组装）
+    resolvedMessage = await runNotaWaterfall(
+      'user_prompt_submit',
+      resolvedMessage,
+      { sessionId: finalSessionId, original: message },
+      abortSignal
+    )
     // T2.1 选择性召回：memory_mode=summary 时从记忆库索引用 LLM 选 ≤5 条注入（失败降级为空，不阻塞）
     let memoryInjection = ''
     if (memoryMode === 'summary') {
@@ -572,6 +597,15 @@ async function* streamChat(
           { role: 'user', content: resolvedMessage },
         ]
 
+    // P1-6 KV cache 前缀回填：压缩请求前缀 = system + 保留 tail（与压缩后主请求一致，
+    // OpenAI 兼容提供商按前缀自动命中 prompt cache；仅装配压缩器时消费）
+    ;(config as ChatConfig & {
+      __getPrefixForCompactor?: (msgs: TurnMessage[], cutPoint: number) => TurnMessage[]
+    }).__getPrefixForCompactor = (msgs, cutPoint) => [
+      ...msgs.slice(0, 1),
+      ...msgs.slice(cutPoint),
+    ]
+
     // §14.1 turn 级 save point（始终写入，独立于 memoryMode）
     const persistActive = (): void => {
       saveActiveTurn(finalSessionId, 1, messages as unknown as TurnMessage[])
@@ -599,21 +633,49 @@ async function* streamChat(
         }
         yield* flushPartials()
 
+        // ② 发送前工具结果预算裁剪（P1-1，先于压缩：让压缩看到更小的上下文）
+        applyToolResultBudget(messages as unknown as TurnMessage[])
+
         // ② 循环顶部压缩检查（Layer 7，§12.1/§12.3）
         // T2.2a 移除外层门限：三层决策集中在 maybeCompact 内部（50% micro / 80% auto）
         if (config.maybeCompact && config.contextWindow) {
-          const tokens = estimateTokens(messages, undefined)
-          const result = await config.maybeCompact(
-            { messages: messages as unknown as TurnMessage[], tokens },
+          // Nota：压缩前触点（serial deny → 跳过本次压缩检查）
+          const notaCompact = await runNotaSerial(
+            'pre_compact',
+            { sessionId: finalSessionId, messages: messages as unknown as TurnMessage[] },
             abortSignal
           )
-          if (result) {
-            // messages[0] 是 system 消息，压缩结果接在其后（§12.4 附件在尾部）
-            messages.splice(1, messages.length - 1, ...(result.messages as unknown as LLMMessage[]))
-            // T2.2b micro 轮无摘要，不写空摘要文件
-            if (result.tier !== 'micro') saveSummary(finalSessionId, result.summary)
-            yield { type: 'compact', summary: result.summary, replaced: result.replaced, tier: result.tier }
+          if (notaCompact === 'allow') {
+            const tokens = estimateTokens(messages, undefined)
+            const result = await config.maybeCompact(
+              { messages: messages as unknown as TurnMessage[], tokens },
+              abortSignal
+            )
+            if (result) {
+              // messages[0] 是 system 消息，压缩结果接在其后（§12.4 附件在尾部）
+              messages.splice(1, messages.length - 1, ...(result.messages as unknown as LLMMessage[]))
+              // T2.2b micro 轮无摘要，不写空摘要文件
+              if (result.tier !== 'micro') saveSummary(finalSessionId, result.summary)
+              yield { type: 'compact', summary: result.summary, replaced: result.replaced, tier: result.tier }
+              // Nota：压缩后触点（emit 通知）
+              await runNotaEmit(
+                'post_compact',
+                { sessionId: finalSessionId, summary: result.summary, replaced: result.replaced, tier: result.tier },
+                abortSignal
+              )
+            }
           }
+        }
+
+        // Nota：采样前触点（waterfall：hook 可原地改 ctx.messages，或返回 content 追加一条 user 消息）
+        const notaPreSampling = await runNotaWaterfall(
+          'pre_sampling',
+          '',
+          { sessionId: finalSessionId, messages: messages as unknown as TurnMessage[] },
+          abortSignal
+        )
+        if (notaPreSampling) {
+          messages.push({ role: 'user', content: notaPreSampling })
         }
 
         // ③ 流式 LLM 响应（含 stopReason）
@@ -641,6 +703,13 @@ async function* streamChat(
           yield { type: 'turn_end' }
           break outer
         }
+        // P2-1 插话打断：保留 partial 输出（④ 已 push），注入插话消息后继续采样
+        if (reason === 'steered') {
+          const steered = steerQueue.splice(0, steerQueue.length)
+          messages.push(...(steered as unknown as LLMMessage[]))
+          yield { type: 'steer', content: steered.map((m) => String(m.content || '')).join('\n') }
+          continue
+        }
 
         // ⑤ length 三级恢复
         let finalCalls = wireCalls
@@ -659,20 +728,50 @@ async function* streamChat(
             yield { type: 'turn_end' }
             break outer
           }
+          // P2-1 恢复轮内被打断：partial 已由 recoverFromLength push，注入插话后继续采样
+          if (r.reason === 'steered') {
+            const steered = steerQueue.splice(0, steerQueue.length)
+            messages.push(...(steered as unknown as LLMMessage[]))
+            yield { type: 'steer', content: steered.map((m) => String(m.content || '')).join('\n') }
+            continue
+          }
           finalCalls = r.wireCalls
         }
 
         const batchCalls = toBatchCalls(finalCalls)
         if (!batchCalls.length) break
 
+        // Nota：工具执行前触点（serial 决策链，先于权限链；deny → 拦截为失败结果）
+        const notaDenied = new Set<ToolCallArg>()
+        for (const tc of batchCalls) {
+          const notaDecision = await runNotaSerial(
+            'tool_pre_execute',
+            { sessionId: finalSessionId, tool: tc.name, args: tc.args, messages: messages as unknown as TurnMessage[] },
+            abortSignal
+          )
+          if (notaDecision === 'deny') notaDenied.add(tc)
+        }
+        for (const tc of batchCalls) {
+          if (notaDenied.has(tc)) {
+            yield { type: 'tool_start', name: tc.name, args: tc.args }
+            yield { type: 'tool_end', name: tc.name, result: NOTA_TOOL_DENIED, ok: false }
+            messages.push({ role: 'tool', content: NOTA_TOOL_DENIED, tool_call_id: tc.id })
+          }
+        }
+        const allowedCalls = batchCalls.filter((tc) => !notaDenied.has(tc))
+        if (!allowedCalls.length) continue
+
         // 工具批执行（Layer 2 管道，两段式）：先 prepare（含 §10 权限决策）→ 冲刷权限事件 → 执行
         const preparedBatch = await prepareToolBatch(
-          batchCalls,
+          allowedCalls,
           { messages: messages as unknown as import('./types').TurnMessage[] },
           { tools: batchTools, beforeToolCall: permissionHook },
           abortSignal
         )
         yield* flushPermissions()
+        // P1-3 副作用前 checkpoint：权限已批准、工具即将执行，落盘现场（崩溃恢复基座
+        // = activeTurn.messages；执行后 persistActive 更新为含结果的新现场）
+        persistActive()
         for (const { call } of preparedBatch) {
           toolNameById.set(call.id, call.name)
           yield { type: 'tool_start', name: call.name, args: call.args }

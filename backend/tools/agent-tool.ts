@@ -4,6 +4,7 @@
 // 类型白名单 + mcp-* 隐藏 + 危险命令/越界 改为运行时拒绝（beforeToolCall）
 import type { AgentEvent, AgentLoopConfig, ToolDef, TurnMessage } from '../types'
 import { runForkedAgent } from '../forked-agent'
+import { runNotaEmit } from '../hooks/nota'
 
 export const AGENT_TOOL_NAME = 'agent'
 const MAX_BG_AGENTS = 3
@@ -167,14 +168,18 @@ export function createAgentTool(opts: AgentToolOptions): ToolDef {
         }
         bgAgents.set(id, rec)
         const bgSignal = new AbortController().signal
+        const subCtx = { sessionId: undefined, subagent_type: def.name, agent_id: id }
         void (async () => {
           try {
+            await runNotaEmit('subagent_start', subCtx)
             const newMessages = await runForkedAgent(forkedOpts, String(args.prompt || ''), bgSignal)
             rec.result = formatSubAgentResult(def.name, newMessages, transcript)
             rec.status = 'done'
+            await runNotaEmit('subagent_end', { ...subCtx, ok: true })
           } catch (e) {
             rec.result = `Subagent failed: ${(e as Error).message}`
             rec.status = 'error'
+            await runNotaEmit('subagent_end', { ...subCtx, ok: false })
           }
           rec.finishedAt = Date.now()
         })()
@@ -182,15 +187,24 @@ export function createAgentTool(opts: AgentToolOptions): ToolDef {
       }
 
       try {
+        // Nota：子代理启动触点（emit 通知，失败隔离）
+        await runNotaEmit('subagent_start', {
+          subagent_type: def.name,
+          prompt: String(args.prompt || ''),
+          name: args.name ? String(args.name) : undefined,
+        })
         // runForkedAgent 内部 runTurn [...config.messages] 拷贝，必须用返回值取会话增量，
         // 否则闭包里的 messages 永远只有初始 prompt，结论回传为空（§13.1）
         const newMessages = await runForkedAgent(forkedOpts, String(args.prompt || ''), signal || new AbortController().signal)
-        return formatSubAgentResult(def.name, newMessages, transcript)
+        const result = formatSubAgentResult(def.name, newMessages, transcript)
+        await runNotaEmit('subagent_end', { subagent_type: def.name, ok: true })
+        return result
       } catch (e) {
         transcript.push({
           type: 'agent_end',
           messages,
         } as AgentEvent)
+        await runNotaEmit('subagent_end', { subagent_type: def.name, ok: false })
         const err = e as Error
         return `Subagent failed: ${err.message}`
       }

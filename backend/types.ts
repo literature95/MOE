@@ -64,6 +64,7 @@ export type ChatEvent =
   | { type: 'tool_update'; name: string; partial: string }
   | { type: 'permission_request'; request_id: string; name: string; args: Record<string, unknown>; reason: string }
   | { type: 'compact'; summary: string; replaced: number; tier?: 'micro' | 'auto' }
+  | { type: 'steer'; content: string }
 
 export type ToolCategory =
   | 'file'
@@ -194,3 +195,31 @@ export type RunTurn = (
   signal: AbortSignal,
   emit: AgentEventSink
 ) => Promise<TurnMessage[]>
+
+// Nota 生命周期事件钩子：生命周期节点 = 挂载点（对齐 dsh 三语义 emit/serial/waterfall）
+// emit（通知）/ serial（决策链：任一 deny → deny）/ waterfall（可改写：值链传递）
+export type NotaEvent =
+  | 'user_prompt_submit' // waterfall：可改写用户消息文本
+  | 'pre_sampling' // waterfall：可改写请求（ctx.messages 原地改，或返回 content 追加 user 消息）
+  | 'tool_pre_execute' // serial：deny 拦截工具调用（先于权限链）
+  | 'pre_compact' // serial：deny 跳过本次压缩
+  | 'post_compact' // emit：压缩完成通知
+  | 'subagent_start' // emit：子代理启动通知
+  | 'subagent_end' // emit：子代理结束通知
+
+export interface NotaHookResult {
+  decision?: 'allow' | 'deny'
+  content?: string
+}
+
+export interface NotaHookContext {
+  sessionId?: string
+  /** 执行器注入的当前事件名（调用方无需填写） */
+  event?: NotaEvent
+  [key: string]: unknown
+}
+
+export type NotaHook = (
+  ctx: NotaHookContext,
+  signal?: AbortSignal
+) => Promise<NotaHookResult | void> | NotaHookResult | void

@@ -15,6 +15,7 @@ import {
   renameSession,
   getCompressCandidates,
   applyCompression,
+  forkSession,
 } from './store/memory'
 import { listProviders } from './models/providers'
 import { getUsage } from './models/usage'
@@ -275,6 +276,16 @@ async function dispatch(req: DispatchRequest): Promise<DispatchResult> {
     const query = q.q || ''
     const limit = q.limit ? Math.max(1, parseInt(q.limit, 10) || 20) : 20
     return { status: 200, data: { results: searchSessions(query, limit) } }
+  }
+
+  // P2-2 树形 fork：克隆父会话消息到新会话（父不变），meta 记录 parentId
+  if (p === '/api/sessions/fork' && method === 'POST') {
+    const b = body as { session_id?: string }
+    const sid = (b.session_id || '').trim()
+    if (!sid) return { status: 200, data: { ok: false, error: 'missing session_id' } }
+    const newId = forkSession(sid)
+    if (newId === null) return { status: 200, data: { ok: false, error: 'fork failed (parent session not found or empty)' } }
+    return { status: 200, data: { ok: true, session_id: newId, parent_id: sid } }
   }
 
   // 会话重命名：body { session_id, new_name }，改名后会话 id 变为新文件名

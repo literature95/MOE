@@ -28,6 +28,34 @@ function indexPath(): string {
   return path.join(memdirPath(), _INDEX_NAME)
 }
 
+// 原子写：写 .tmp 后重命名。Windows 上目标/临时文件被瞬时占用
+// （杀软扫描、句柄未释放）时 renameSync 偶发 EPERM/EBUSY，属于瞬时竞态，
+// 短退避重试避免把一次性锁冲突误判为硬失败。
+function _atomicWrite(p: string, text: string): void {
+  fs.mkdirSync(path.dirname(p), { recursive: true })
+  let lastErr: unknown = null
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const tmp = `${p}.${Date.now()}-${attempt}.tmp`
+    try {
+      fs.writeFileSync(tmp, text, 'utf-8')
+      fs.renameSync(tmp, p)
+      return
+    } catch (e) {
+      lastErr = e
+      try {
+        fs.unlinkSync(tmp)
+      } catch {
+        /* 忽略 */
+      }
+      if (attempt < 2) {
+        // 同步短退避（≤90ms）：给 Windows 文件系统/杀软释放锁的时间
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30 * (attempt + 1))
+      }
+    }
+  }
+  throw lastErr
+}
+
 // ===== 索引读写 =====
 
 /** 读取索引行（跳过 # 头注释），损坏/缺失返回空数组 */
@@ -51,19 +79,7 @@ function writeIndex(lines: string[]): void {
     text = header + lines.join('\n')
   }
   const p = indexPath()
-  fs.mkdirSync(path.dirname(p), { recursive: true })
-  const tmp = p + '.' + Date.now() + '.tmp'
-  try {
-    fs.writeFileSync(tmp, text, 'utf-8')
-    fs.renameSync(tmp, p)
-  } catch (e) {
-    try {
-      fs.unlinkSync(tmp)
-    } catch {
-      /* 忽略 */
-    }
-    throw e
-  }
+  _atomicWrite(p, text)
 }
 
 function _fmtTime(ms: number): string {
@@ -112,18 +128,7 @@ export function addMemory(title: string, content: string, tags: string[] = []): 
   const now = _fmtTime(Date.now())
   const fileText = `# ${title}\n\n- 创建时间: ${now}\n- 标签: ${tags.join(', ')}\n\n${content.trim()}\n`
   const fpath = path.join(memdirPath(), filename)
-  const tmp = fpath + '.' + Date.now() + '.tmp'
-  try {
-    fs.writeFileSync(tmp, fileText, 'utf-8')
-    fs.renameSync(tmp, fpath)
-  } catch (e) {
-    try {
-      fs.unlinkSync(tmp)
-    } catch {
-      /* 忽略 */
-    }
-    throw e
-  }
+  _atomicWrite(fpath, fileText)
   const summary = content.trim().replace(/\s+/g, ' ').slice(0, 120)
   const lines = readIndexLines()
   lines.push(`- [${_escapeMeta(title)}] | ${tags.map(_escapeMeta).join(',')} | ${_escapeMeta(summary)} | ${now} | ${filename}`)

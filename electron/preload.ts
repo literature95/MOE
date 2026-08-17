@@ -71,6 +71,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
     goForward: () => ipcRenderer.invoke('webview:goForward'),
     reload: () => ipcRenderer.invoke('webview:reload'),
     setZoom: (factor: number) => ipcRenderer.invoke('webview:setZoom', factor),
+    setVisible: (visible: boolean) => ipcRenderer.invoke('webview:setVisible', visible),
+    onZoomChanged: (callback: (factor: number) => void) => {
+      const handler = (_event: Electron.IpcRendererEvent, factor: number) => callback(factor)
+      ipcRenderer.on('webview:zoomChanged', handler)
+      return () => ipcRenderer.removeListener('webview:zoomChanged', handler)
+    },
     setPicker: (enabled: boolean) => ipcRenderer.invoke('webview:setPicker', enabled),
     getState: () => ipcRenderer.invoke('webview:getState'),
     onParentResize: (callback: () => void) => {

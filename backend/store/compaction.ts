@@ -5,6 +5,7 @@
 import fs from 'fs'
 import path from 'path'
 import { getLLM } from '../models/llm'
+import type { LLMMessage } from '../models/llm'
 import { getProviderInfo } from '../models/providers'
 import type { CompactionResult, TurnMessage } from '../types'
 
@@ -25,6 +26,26 @@ export const MICRO_KEEP_TOOL_GROUPS = 4
 export const INJECTION_PLAN_BUDGET = 4_096
 export const INJECTION_FILES_BUDGET = 8_192
 export const INJECTION_SKILLS_BUDGET = 2_048
+// P1-1 发送前工具结果预算裁剪（对齐 Claude Code applyToolResultBudget）：
+// 单条 tool 结果字符预算，超出在请求前替换为占位（防止单次工具输出撑爆上下文）
+export const TOOL_RESULT_BUDGET_CHARS = 12_000
+
+/**
+ * P1-1 发送前工具结果预算裁剪：每轮 LLM 请求前（压缩检查之前）调用，
+ * 把超大 tool 结果替换为短占位。原地修改（与 microCompact 相同语义：
+ * 上下文裁剪会反映到 JSONL 落盘）。占位文本短小，不会二次触发。
+ */
+export function applyToolResultBudget(messages: TurnMessage[]): number {
+  let replaced = 0
+  for (const m of messages) {
+    if (m.role === 'tool' && typeof m.content === 'string' && m.content.length > TOOL_RESULT_BUDGET_CHARS) {
+      const origLen = m.content.length
+      m.content = `[Truncated: tool result, ${origLen} chars]`
+      replaced++
+    }
+  }
+  return replaced
+}
 
 // §12.2 摘要格式：固定五段结构（参照 pi SUMMARIZATION_PROMPT）
 export const SUMMARIZATION_PROMPT = `Summarize the conversation below into a concise, information-dense recap for continuing the work. Keep exact file paths, function signatures and identifiers. The recap MUST use exactly this format:
@@ -237,6 +258,10 @@ export interface CompactorOptions {
   getRecentFiles?: () => string[]
   /** T2.2 压缩后激活技能摘要重注入：返回激活技能（name + description） */
   getActiveSkills?: () => Array<{ name: string; description: string }>
+  /** P1-6 KV cache 复用：压缩请求的前缀消息（system + 保留 tail）。
+   *  与主请求前缀一致时，OpenAI 兼容提供商按前缀自动命中 prompt cache；
+   *  缺省返回空 → 行为与旧版一致（仅 user 消息） */
+  getPrefix?: (messages: TurnMessage[], cutPoint: number) => TurnMessage[]
 }
 
 export interface Compactor {
@@ -343,12 +368,24 @@ export function createCompactor(opts: CompactorOptions): Compactor {
   })
   const workspace = opts.workspace || process.cwd()
 
-  const summarize = async (messages: TurnMessage[], signal?: AbortSignal): Promise<string | null> => {
+  const summarize = async (
+    messages: TurnMessage[],
+    prefix: TurnMessage[],
+    signal?: AbortSignal
+  ): Promise<string | null> => {
     const isFirst = lastSummary === ''
     const prompt = (isFirst ? SUMMARIZATION_PROMPT : UPDATE_SUMMARIZATION_PROMPT) + serializeForSummary(messages)
+    // P1-6 KV cache 复用：请求 = [system, tail…, user(摘要指令)]，
+    // 前缀与压缩后主请求一致 → provider 前缀缓存命中（缺省 prefix 为空，行为同旧版）
+    // chat.ts 传入的前缀是 wire 格式（LLMMessage[]，tool_calls 为 OpenAI 线格式），
+    // 类型上以 TurnMessage 承载，发送前按 LLMMessage 处理
+    const req: LLMMessage[] = [
+      ...(prefix as unknown as LLMMessage[]),
+      { role: 'user', content: prompt },
+    ]
     try {
       let out = ''
-      for await (const event of llm.astream([{ role: 'user', content: prompt }], undefined, signal)) {
+      for await (const event of llm.astream(req, undefined, signal)) {
         if (event.type === 'token') out += event.content
       }
       return out.trim()
@@ -386,7 +423,9 @@ export function createCompactor(opts: CompactorOptions): Compactor {
         const preMicroed = microCompact(ctx.messages)
         const microMessages = preMicroed.messages
         const toSummarize = microMessages.slice(0, cutPoint)
-        const summary = await summarize(toSummarize, signal)
+        // P1-6 KV cache 复用：压缩请求前缀 = system + 保留 tail（与压缩后主请求一致）
+        const prefix = opts.getPrefix ? opts.getPrefix(ctx.messages, cutPoint) : []
+        const summary = await summarize(toSummarize, prefix, signal)
         if (summary === null) {
           failures++
           // T2.2b 失败次数达阈值时立即熔断，下次入口处短路返回（不再等一次调用才生效）

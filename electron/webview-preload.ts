@@ -37,3 +37,16 @@ try {
   text: string,
   url: string
 ) => bridge.sendSelection({ text, url, title: '' })
+
+// 页面内 Ctrl+滚轮缩放：preventDefault 阻止页面自身缩放，
+// 统一交给主进程 setZoomFactor（页面缩放），并回传 renderer 同步 UI 显示
+window.addEventListener(
+  'wheel',
+  (e: WheelEvent) => {
+    if (!e.ctrlKey) return
+    e.preventDefault()
+    e.stopPropagation()
+    ipcRenderer.send('webview:wheel-zoom', e.deltaY)
+  },
+  { capture: true, passive: false }
+)

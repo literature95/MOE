@@ -57,7 +57,7 @@
 
 - **Electron 模式**：主进程 spawn daemon（`--pipe`），preload 通过 `electronAPI.api` 暴露 named pipe 客户端，DevTools Network 无 `127.0.0.1:8720` 请求
 - **Standalone / 浏览器模式**：`daemon --port 8720` 跑 HTTP，前端 `fetch` 走 loopback
-- **协议 v2**：`[4-byte BE length][CBOR payload]`，消息类型 `ready / call / response / stream:start / event / stream:end / stream:cancel`
+- **协议 v2**：`[4-byte BE length][CBOR payload]`，消息类型 `ready / call / response / stream:start / event / stream:end / stream:cancel / stream:steer`
 
 ### 2.2.1 Turn-based 循环（分层实现，见 TURN-BASED-LOOP.md）
 
@@ -67,13 +67,13 @@
 Layer 0  types.ts            事件/类型契约（AgentEvent / ChatEvent / ToolDef + 6 元数据字段 + 4 分类标记）
 Layer 1  models/llm.ts       astream 流式 + stopReason + AbortSignal（fetch/读循环双重中止）
 Layer 2  tools/pipeline.ts   prepare → execute → finalize 三阶段管道（校验/并行/截断/大输出落盘/失败当数据）
-Layer 3  chat.ts             turn-based 双层循环 + length 三级恢复 + 循环顶部压缩
+Layer 3  chat.ts             turn-based 双层循环 + length 三级恢复 + 循环顶部压缩 + P2-1 steer 流式插话（采样中打断 + 插话注入继续）
 Layer 4  agent.ts            runTurn 纯函数 + TurnAgent（steering/followUp 队列 + retry 退避 + continue）
 Layer 5  permissions.ts      权限决策链（危险命令硬规则 / 元数据推导 / getPath 精确越界 / isReadOnly 自动放行 / 弹窗 / auto classifier）
 Layer 6  tools/plan-mode.ts  plan mode（enter/exit 两工具：只读探索 + 计划落盘资产 + allowedPrompts 类级预授权 + resume 联动）
 Layer 7  store/compaction.ts 上下文压缩（T2.2 三层：microCompact 50% / autoCompact 80% + 熔断 + 反应式 413 重试 + 压缩后 plan/files/skills 重注入）
 Layer 8  tools/agent-tool.ts 子 agent（递归 runTurn + explore/verification/general-purpose 内置 + 后台化 + 状态/取消）
-Layer 9  store/session.ts    JSONL append-only 会话存储 + turn 级 save point + 崩溃恢复（resume）+ permissionMode 联动
+Layer 9  store/session.ts    JSONL append-only 会话存储 + turn 级 save point + 崩溃恢复（resume）+ permissionMode 联动 + P2-2 树形 fork（parentId）+ P2-4 压缩帧（zlib gzip）
 ```
 
 - 循环引擎：`streamChat`（HTTP/IPC 共用）与 `runTurn`（子 agent / continue / SDK 复用）双入口
@@ -175,6 +175,8 @@ npm run dev:electron        # 自动 build:backend + build:electron → spawn da
 | `activeSkills`                   | 否       | 启用的技能名列表                                             |
 | `memoryMode`                     | 否       | `off` / `basic` / `summary`，默认 `off`                      |
 
+> **Nota 生命周期钩子**（`backend/hooks/nota.ts`，三语义）：`user_prompt_submit`（waterfall 可改写用户消息）/ `pre_sampling`（waterfall 可注入请求）/ `tool_pre_execute`（serial 决策链，deny 拦截工具调用，先于权限链）/ `pre_compact`（serial，deny 跳过压缩）/ `post_compact`（emit 通知）/ `subagent_start`/`subagent_end`（emit 通知）。注册表为模块级单例，`registerNotaHook(event, hook)` 注册，错误隔离不打断主循环。
+
 > 模型配置按 `id` 唯一存储在 `models` 数组，`activeModelId` 指向其中一条；发 chat / 测试连接时按 id 派生 `provider/baseUrl/apiKey/model`，单一数据源不冗余同步。
 
 ### 4.3 数据目录（持久化，跨 dev/prod 共享）
@@ -229,8 +231,10 @@ daemon 在两种传输层下暴露**同一套路由**（[backend/router.ts](back
 | POST  | `/api/permission`               | body: `{ request_id, permission }`                             | 响应工具调用权限弹窗（allow/ask/deny）                 |
 | GET   | `/api/permissions`              | —                                                              | `{ rules, mode }`（持久化权限规则）                    |
 | POST  | `/api/chat`                     | body: `{ message, session_id, config }`                        | SSE 流（见 5.3）                                       |
+| POST  | `/api/steer`                    | body: `{ session_id, text }`                                   | P2-1 流式插话：向正在流式生成的会话注入用户消息（采样中打断） |
+| POST  | `/api/sessions/fork`            | body: `{ session_id }`                                         | P2-2 树形 fork：克隆父会话为新分支（meta 记录 parentId） |
 
-> IPC 模式下：非流式走 `call` → `response`；`/api/chat` 走 `stream:start` + `event`+ + `stream:end`。
+> IPC 模式下：非流式走 `call` → `response`；`/api/chat` 走 `stream:start` + `event`+ + `stream:end`；插话走 `stream:steer`。
 
 > `/api/memory/usage` 兜底逻辑：`session_id` 为空或会话文件不存在（新会话/过期 sessionId）时返回**全局用量**（汇总 `sessions/` 下所有文件，`capacity = 会话数 × 1MB`）。`MemoryRing`(SVG 环) 与 `MemoryTab`(div 进度条) 均调用 `fetchMemoryUsage(config.sessionId)` 同一数据源，且 `MemoryTab` 不再硬编码 1MB 容量而改用后端返回的 `capacity_bytes`，保证两端显示一致同步。
 
@@ -336,7 +340,7 @@ function configureDispatcher(config?: { proxy?; connectTimeout?; headersTimeout?
 - **供应链硬化**（对齐 Pi 工程纪律）：直接依赖全部精确锁定（`.npmrc` `save-exact=true`，无 `^`/`~`）；`package-lock.json` 是依赖事实基准；`.npmrc` 另设 `min-release-age=2` 拒绝解析"同日发布"的依赖（npm 11 会提示 Unknown config 属正常，行为仍生效）
 - **lockfile 闸门**：暂存 `package-lock.json` 提交时若无 `MOE_ALLOW_LOCKFILE_CHANGE=1` 环境变量则直接拒绝，依赖变更必须有意识提交
 - **hooks 换行**：`.gitattributes` 强制钩子脚本 LF（`eol=lf`），防止 Windows 检出 CRLF 破坏 `/bin/sh`
-- 仓库已配置版本化 pre-commit 钩子（`scripts/hooks/pre-commit`），提交前自动执行 `check:lockfile` + `check:providers`（seed 与生成产物一致性）+ `build:backend` + 全量测试套件（`test.js` 225 断言 + `verify-tools.js` 236 断言，共 461）
+- 仓库已配置版本化 pre-commit 钩子（`scripts/hooks/pre-commit`），提交前自动执行 `check:lockfile` + `check:providers`（seed 与生成产物一致性）+ `build:backend` + 全量测试套件（`test.js` 532 断言 + `verify-tools.js` 286 断言，共 818）+ `check-readme-numbers`（文档断言数门禁，P1-5）
 - 启用方式（克隆后执行一次）：`git config core.hooksPath scripts/hooks`
 - 目的：杜绝修订记录"全绿"声明与实际测试结果脱节（历史教训见 TURN-BASED-LOOP.md §20 "修复"行）
 
@@ -495,8 +499,11 @@ MOE/
 │   │   ├── io.ts           # 原子 JSON 读写（临时文件 + rename）+ sessionId 净化
 │   │   ├── config.ts       # 配置存储 + 字段级合并（models 按 id upsert）
 │   │   └── memory.ts       # 会话记忆 + 摘要压缩
-│   ├── test.ts             # 后端冒烟测试脚本（225 断言）
-│   ├── verify-tools.ts     # 工具适配验证脚本（236 断言：元数据一致性 + 动态注册 + 落盘 + MCP 端到端）
+│   ├── hooks/
+│   │   ├── postSamplingHooks.ts  # T1.3 采样后副动作注册表（记忆提取/摘要/审计，失败隔离）
+│   │   └── nota.ts         # Nota 生命周期钩子：三语义执行器（emit 通知 / serial 决策链 / waterfall 值链）
+│   ├── test.ts             # 后端冒烟测试脚本（532 断言）
+│   ├── verify-tools.ts     # 工具适配验证脚本（286 断言：元数据一致性 + 动态注册 + 落盘 + MCP 端到端）
 │   └── vendor/cbor/        # CBOR 编解码（pi 项目严格 RFC 8949 子集，MIT，零依赖）
 │       ├── encoder.ts
 │       ├── decoder.ts

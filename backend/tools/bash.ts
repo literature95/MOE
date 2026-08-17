@@ -20,12 +20,14 @@ const READONLY_CMD = new Set([
 ])
 
 // 破坏性子串：命中即不算只读（v1 保守判定）
+// 反引号与 $(...) 命令替换同样视为破坏性：即使首 token 只读，内部仍可执行任意命令
 const DESTRUCTIVE_PATTERNS = [
   'rm ', 'rmdir', 'del ', 'Remove-Item', 'Remove-Item', 'clear', 'truncate', 'mkfs',
   'git push', 'git commit', 'git reset', 'git checkout', 'git clean', 'git revert',
   'git merge', 'git rebase', 'git tag -d', 'git branch -D', 'git rm', 'git mv', '>', '>>',
   '|', '&', ';', 'kill', 'taskkill', 'Stop-Process', 'Set-Content', 'sc ', 'Add-Content',
   'Move-Item', 'Copy-Item', 'New-Item', 'Remove-Item',
+  '`', '$(',
 ]
 
 /** 命令是否只读（权限引擎自动放行判定） */

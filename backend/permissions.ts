@@ -50,6 +50,21 @@ const CLASSIFIER_TIMEOUT_MS = 5_000
 const DANGER_RE =
   /\b(rm\b|rmdir|del\b|erase|format|mkfs|fdisk|shred|dd\b|mv\b(?!.*\.git)|truncate\s+-s)/i
 
+// P0-1 命令注入检测：这些结构允许在命令内嵌套执行任意命令，或让
+// 白名单前缀（git status / echo 等）后追加危险操作（git status && rm -rf /）。
+// 命中即强制 ask（任何模式不可绕过，包括 bypass），规则引擎显式记忆优先。
+export function hasCommandInjection(command: string): boolean {
+  const c = (command || '').trim()
+  if (!c) return false
+  if (c.includes('`')) return true // 反引号命令替换
+  if (c.includes('$(')) return true // $(...) 命令替换（含 $(( 算术的保守拦截）
+  if (/&&|\|\|/.test(c)) return true // 逻辑链：白名单前缀后追加命令
+  if (/;/.test(c)) return true // 分号分隔多条命令
+  if (/[|]/.test(c)) return true // 管道：结果可被任意命令消费
+  if (/[>]/.test(c)) return true // 重定向：覆盖/追加任意文件
+  return false
+}
+
 export function isDangerousCommand(command: string): boolean {
   const c = (command || '').trim().toLowerCase()
   if (!c) return false
@@ -77,6 +92,26 @@ export function hasPathEscape(args: Record<string, unknown>, workspace: string):
     if (raw.includes('*') || raw.includes('?')) continue
     const full = path.resolve(base, raw)
     if (full !== base && !full.startsWith(base + path.sep)) return true
+  }
+  return false
+}
+
+// P0-2 bypass 免疫路径：写类操作命中以下敏感目录时，即使 bypass 模式也强制 ask。
+// 与 Claude Code bypass 免疫检查同思路：git 内部与代理自身数据目录永不受 AI 直接改写。
+// 判定优先工具级 getPath（精确路径），写类工具兜底扫描 file_path 参数（任意层级段）。
+const BYPASS_IMMUNE_DIRS = new Set(['.git', '.moe-agent', '.moe', '.pi'])
+const WRITE_TOOLS_WITH_FILE_PATH = new Set(['write_file', 'edit_file', 'notebook_edit'])
+export function isBypassImmune(toolDef: ToolDef, args: Record<string, unknown>): boolean {
+  let p: unknown = null
+  if (toolDef.getPath) {
+    p = toolDef.getPath(args)
+  } else if (WRITE_TOOLS_WITH_FILE_PATH.has(toolDef.name)) {
+    p = args.file_path
+  }
+  if (typeof p !== 'string' || !p) return false
+  const norm = p.replace(/\\/g, '/')
+  for (const seg of norm.split('/')) {
+    if (BYPASS_IMMUNE_DIRS.has(seg)) return true
   }
   return false
 }
@@ -362,8 +397,18 @@ export class PermissionManager {
         }
       }
     }
+    // ②.0 bypass 免疫路径（P0-2）：敏感路径任何模式不可绕过（含 bypass），
+    // 且先于 isSafeOperation/规则引擎——免疫目录永不因静态白名单/显式记忆放行
+    if (mode === 'bypass' && isBypassImmune(toolDef, args)) {
+      return { decision: 'ask', reason: 'bypass-immune sensitive path' }
+    }
+    // ②.1 命令注入检测（P0-1）：白名单前缀绕过防护 + 嵌套执行拦截。
+    // 高于规则引擎与静态白名单：用户显式记住的是"命令前缀意图"，注入组合显然超出意图
+    if (command && hasCommandInjection(command)) {
+      return { decision: 'ask', reason: 'command injection pattern detected' }
+    }
 
-    // ② 规则引擎 + 缓存
+    // ② 规则引擎 + 缓存（注入命令已提前拦截，缓存只存非注入决策）
     const cached = this.cacheHit(name, args)
     if (cached) return { decision: cached, reason: 'cached decision', pattern: patternForTool(name, args) }
     const rule = this.ruleHit(name, args)

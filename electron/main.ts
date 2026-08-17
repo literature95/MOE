@@ -461,6 +461,27 @@ ipcMain.handle('webview:setZoom', (_event, factor: number) => {
   }
 })
 
+// 拖拽面板宽度时隐藏视图：原生层 WebContentsView 会拦截鼠标事件，
+// 拖拽期间隐藏让事件穿透到 DOM，mousemove/mouseup 才能正常触发
+ipcMain.handle('webview:setVisible', (_event, visible: boolean) => {
+  if (webView) webView.setVisible(visible)
+})
+
+// 页面内 Ctrl+滚轮缩放：webview-preload 捕获 wheel 转发至此，
+// 走 webContents.setZoomFactor（页面级缩放），并回传 renderer 同步 UI 显示
+const ZOOM_MIN = 0.25
+const ZOOM_MAX = 3.0
+const ZOOM_STEP = 0.1
+ipcMain.on('webview:wheel-zoom', (_event, deltaY: unknown) => {
+  if (!webView || webView.webContents.isDestroyed()) return
+  const dy = typeof deltaY === 'number' ? deltaY : 0
+  if (dy === 0) return
+  const cur = webView.webContents.getZoomFactor() || 1
+  const next = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, cur + (dy < 0 ? ZOOM_STEP : -ZOOM_STEP)))
+  webView.webContents.setZoomFactor(next)
+  if (win && !win.isDestroyed()) win.webContents.send('webview:zoomChanged', next)
+})
+
 // ===== 启动流程 =====
 
 app.whenReady().then(async () => {
