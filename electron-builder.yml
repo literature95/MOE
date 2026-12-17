@@ -1,0 +1,37 @@
+appId: com.moe.agent
+productName: MOE Agent
+copyright: Copyright © 2026 MOE Agent
+directories:
+  output: dist-package
+files:
+  - dist/**
+  - package.json
+extraResources:
+  - from: skills
+    to: skills
+  - from: resources/icon.png
+    to: icon.png
+asar: true
+asarUnpack:
+  # daemon 必须以真实文件运行（ELECTRON_RUN_AS_NODE），且其唯一外部依赖 undici 需同处 unpacked 区
+  - dist/backend/**
+  - node_modules/undici/**
+win:
+  icon: resources/icon.png
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: dir
+      arch:
+        - x64
+nsis:
+  appId: com.moe.agent
+  name: MOE Agent
+  artifactName: MOE-Agent-Setup-${version}.${ext}
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: MOE Agent
