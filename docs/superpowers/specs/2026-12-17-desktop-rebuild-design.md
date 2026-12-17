@@ -68,3 +68,17 @@ MOE Agent 目前只有开发态源码运行方式（`npm run dev:electron` / `np
 - Conventional Commits；`git` 钩子执行 lockfile 闸门 + 后端编译 + 测试。
 - 改动 `package-lock.json` 需 `MOE_ALLOW_LOCKFILE_CHANGE=1`。
 - 精确锁定依赖版本，不引入运行期未使用依赖。
+
+## 实施记录
+
+### 基线包（2026-12-17）
+
+- 产物：`dist-package/MOE-Agent-Setup-0.1.0.exe`（约 82 MB，NSIS 安装包）、`dist-package/win-unpacked/`（免安装版，EXE 约 181 MB）。
+- 结构校验通过：asar 内 `dist/electron/main.js`、`dist/index.html`；解包区 `app.asar.unpacked/dist/backend/daemon.js`、`node_modules/undici/`；外置 `resources/skills/`、`resources/icon.png`。
+- GUI 冒烟：由用户在成品上运行确认，结果见最终包记录。
+- 实施中发现并修复的三处计划外问题（均反映真实工程缺陷）：
+  1. `electron-builder.yml` 的 `nsis` 段不接受 `appId`/`name`（25.1.8 schema），已移除。
+  2. `dist/backend/**` 解包后 daemon 无法从 asar 内解析唯一外部依赖 `undici`（零依赖），已把 `node_modules/undici/**` 一并加入 `asarUnpack`。
+  3. `vite build`（`outDir: dist`）默认 `emptyOutDir` 会清空 tsc 刚产出的 `dist/electron`、`dist/backend`，已设 `emptyOutDir: false`；同时 `build:backend`/`build:electron` 加 `--force`，规避 `tsc --noEmit -p`（composite）污染 `.tsbuildinfo` 导致 `tsc -b` 跳过 emit 的陷阱。
+  4. NSIS 工具链默认走 GitHub 直连会失败，`scripts/dist-win.mjs` 设置 `ELECTRON_BUILDER_BINARIES_MIRROR` 走 npmmirror，保证 `npm run dist:win` 可重复成功。
+- 环境注意：本机 `core.autocrlf=true`，`backend/models/providers.generated.ts` 检出为 CRLF，而 `check:providers` 生成器输出 LF，直接运行会误报不一致（内容本身一致）。重装/校验时需以 LF 归一化为准。
