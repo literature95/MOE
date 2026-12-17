@@ -28,7 +28,7 @@ export type ProtocolMessage =
       v: 2
       id: string
       type: 'stream:start'
-      body: { message: string; session_id: string; config: Record<string, unknown> }
+      body: Record<string, unknown>
     }
   | { v: 2; id: string; type: 'event'; event: Record<string, unknown> }
 | { v: 2; id: string; type: 'stream:end'; error: string | null }
@@ -97,10 +97,7 @@ function streamSteer(id: string, text: string): ProtocolMessage {
   return { v: 2, id, type: 'stream:steer', text }
 }
 
-function streamStart(
-  id: string,
-  body: { message: string; session_id: string; config: Record<string, unknown> }
-): ProtocolMessage {
+function streamStart(id: string, body: Record<string, unknown>): ProtocolMessage {
   return { v: 2, id, type: 'stream:start', body }
 }
 

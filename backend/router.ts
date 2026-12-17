@@ -27,6 +27,13 @@ import { releasePlanState } from './tools/plan-mode'
 import { getResumeStatus, clearActiveTurn } from './store/session'
 import { searchSessions } from './store/search'
 import { setCurrentBrowserUrl } from './tools/web-fetch'
+import {
+  resolveWorkspaceFile,
+  listWorkHistory,
+  getWorkHistoryItem,
+  restoreWorkVersion,
+  snapshotWorkFile,
+} from './work-history'
 
 // ===== workspace 目录树辅助 =====
 
@@ -511,6 +518,43 @@ async function dispatch(req: DispatchRequest): Promise<DispatchResult> {
     try {
       fs.mkdirSync(path.dirname(full), { recursive: true })
       fs.writeFileSync(full, b.content || '', 'utf-8')
+      return { status: 200, data: { ok: true, error: '' } }
+    } catch (e) {
+      return { status: 200, data: { ok: false, error: String((e as Error).message || e) } }
+    }
+  }
+
+  // ===== 工作模式：历史版本与手动保存 =====
+  if (p === '/api/work/history' && method === 'GET') {
+    const full = resolveWorkspaceFile(q.ws_path || '', q.file_path || '')
+    if (!full) return { status: 200, data: { versions: [], error: 'access denied' } }
+    return { status: 200, data: { versions: listWorkHistory(full), error: '' } }
+  }
+
+  if (p === '/api/work/history/item' && method === 'GET') {
+    const full = resolveWorkspaceFile(q.ws_path || '', q.file_path || '')
+    if (!full) return { status: 200, data: { content: '', version: null, error: 'access denied' } }
+    const item = getWorkHistoryItem(full, q.id || '')
+    if (!item) return { status: 200, data: { content: '', version: null, error: 'version not found' } }
+    return { status: 200, data: { content: item.content, version: item.version, error: '' } }
+  }
+
+  if (p === '/api/work/history/restore' && method === 'POST') {
+    const b = body as { ws_path?: string; file_path?: string; id?: string }
+    const full = resolveWorkspaceFile(b.ws_path || '', b.file_path || '')
+    if (!full) return { status: 200, data: { ok: false, error: 'access denied' } }
+    const r = restoreWorkVersion(full, b.id || '')
+    return { status: 200, data: { ok: r.ok, content: r.content || '', error: r.error || '' } }
+  }
+
+  if (p === '/api/work/save' && method === 'POST') {
+    const b = body as { ws_path?: string; file_path?: string; content?: string }
+    const full = resolveWorkspaceFile(b.ws_path || '', b.file_path || '')
+    if (!full) return { status: 200, data: { ok: false, error: 'access denied' } }
+    try {
+      snapshotWorkFile(full, 'manual')
+      fs.mkdirSync(path.dirname(full), { recursive: true })
+      fs.writeFileSync(full, b.content ?? '', 'utf-8')
       return { status: 200, data: { ok: true, error: '' } }
     } catch (e) {
       return { status: 200, data: { ok: false, error: String((e as Error).message || e) } }

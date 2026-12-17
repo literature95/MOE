@@ -124,6 +124,17 @@ import {
 } from './store/session'
 import type { TurnMessage, PermissionMode, ToolDef } from './types'
 import http from 'http'
+import {
+  setWorkHistoryDir,
+  recordWorkSnapshot,
+  listWorkHistory,
+  getWorkHistoryItem,
+  restoreWorkVersion,
+  snapshotWorkFile,
+  resolveWorkspaceFile,
+  WORK_HISTORY_LIMIT,
+} from './work-history'
+import { streamWork } from './work'
 
 let pass = 0
 let fail = 0
@@ -2956,6 +2967,284 @@ async function main(): Promise<void> {
     cfg1.contextWindow === 128_000 && (cfg1 as Record<string, unknown>).maybeCompact !== undefined,
     '装配后 config 可被 streamChat 循环消费'
   )
+
+  // [28] 工作模式：历史版本存储与 /api/work 路由
+  console.log('\n[28] 工作模式历史版本与接口')
+  const workHistDir = path.join(tmpDir, 'work-history')
+  setWorkHistoryDir(workHistDir)
+  const workWs = path.join(tmpDir, 'work-ws')
+  fs.mkdirSync(path.join(workWs, 'docs'), { recursive: true })
+  fs.writeFileSync(path.join(workWs, 'input.md'), '# 输入\n编辑要求：把 out 改成 hello', 'utf-8')
+
+  // 保存：新建无快照，覆盖前快照旧内容（manual）
+  const ws1 = await dispatch({
+    method: 'POST',
+    path: '/api/work/save',
+    query: {},
+    body: { ws_path: workWs, file_path: 'docs/out.md', content: 'v1' },
+  })
+  assert((ws1.data as { ok: boolean }).ok === true, 'work/save 新建文档成功')
+  assert(listWorkHistory(path.join(workWs, 'docs/out.md')).length === 0, '新建文件不产生历史快照')
+  const ws2 = await dispatch({
+    method: 'POST',
+    path: '/api/work/save',
+    query: {},
+    body: { ws_path: workWs, file_path: 'docs/out.md', content: 'v2' },
+  })
+  assert((ws2.data as { ok: boolean }).ok === true, 'work/save 覆盖保存成功')
+  const histList = listWorkHistory(path.join(workWs, 'docs/out.md'))
+  assert(histList.length === 1 && histList[0].reason === 'manual', '手动覆盖前生成 manual 快照')
+  const histApi = await dispatch({
+    method: 'GET',
+    path: '/api/work/history',
+    query: { ws_path: workWs, file_path: 'docs/out.md' },
+    body: null,
+  })
+  const histVersions = (histApi.data as { versions: Array<{ id: string; reason: string; content?: string }> })
+    .versions
+  assert(histVersions.length === 1 && histVersions[0].content === undefined, 'history 接口只返回元数据不含正文')
+  const itemApi = await dispatch({
+    method: 'GET',
+    path: '/api/work/history/item',
+    query: { ws_path: workWs, file_path: 'docs/out.md', id: histVersions[0].id },
+    body: null,
+  })
+  assert((itemApi.data as { content: string }).content === 'v1', 'history/item 返回旧版本正文')
+  const restoreApi = await dispatch({
+    method: 'POST',
+    path: '/api/work/history/restore',
+    query: {},
+    body: { ws_path: workWs, file_path: 'docs/out.md', id: histVersions[0].id },
+  })
+  assert((restoreApi.data as { ok: boolean }).ok === true, 'history/restore 恢复成功')
+  assert(fs.readFileSync(path.join(workWs, 'docs/out.md'), 'utf-8') === 'v1', '恢复后磁盘内容为旧版本')
+  const histAfterRestore = listWorkHistory(path.join(workWs, 'docs/out.md'))
+  assert(
+    histAfterRestore.length === 2 && histAfterRestore[0].reason === 'restore',
+    '恢复前先快照当前内容（reason=restore）'
+  )
+  assert(
+    (getWorkHistoryItem(path.join(workWs, 'docs/out.md'), histAfterRestore[0].id)?.content || '') === 'v2',
+    '恢复前快照保存的是恢复前的内容 v2'
+  )
+
+  // 安全校验：越界路径拒绝
+  const denied = await dispatch({
+    method: 'GET',
+    path: '/api/work/history',
+    query: { ws_path: workWs, file_path: '../outside.md' },
+    body: null,
+  })
+  assert(
+    (denied.data as { error?: string }).error === 'access denied',
+    'work/history 拒绝工作区外的路径'
+  )
+  assert(resolveWorkspaceFile(workWs, 'docs/out.md') !== null, 'resolveWorkspaceFile 允许工作区内路径')
+
+  // 上限 20 版 + 去重
+  const capAbs = path.join(workWs, 'cap.md')
+  fs.writeFileSync(capAbs, 'c0', 'utf-8')
+  for (let i = 0; i < 25; i++) recordWorkSnapshot(capAbs, `c${i}`, 'ai')
+  const capped = listWorkHistory(capAbs)
+  assert(capped.length === WORK_HISTORY_LIMIT, '历史快照最多保留 20 版')
+  assert(
+    (getWorkHistoryItem(capAbs, capped[0].id)?.content || '') === 'c24',
+    '超出上限丢弃最旧快照，保留最新'
+  )
+  const beforeDup = listWorkHistory(capAbs).length
+  recordWorkSnapshot(capAbs, 'c24', 'ai')
+  assert(listWorkHistory(capAbs).length === beforeDup, '与最新快照内容相同则去重跳过')
+  assert(snapshotWorkFile(path.join(workWs, 'not-exist.md'), 'manual') === false, '不存在的文件不产生快照')
+  const restoredMissing = restoreWorkVersion(capAbs, 'no-such-id')
+  assert(restoredMissing.ok === false, '恢复不存在的版本返回失败')
+
+  // 配置字段 workInputPath 可通过 mergeConfig 持久化
+  const mergedWorkCfg = mergeConfig({ workInputPath: '' }, { workInputPath: 'input.md' })
+  assert(mergedWorkCfg.workInputPath === 'input.md', '配置支持 workInputPath 字段合并')
+
+  // [29] 工作模式 AI 流：mock LLM 校验工具白名单/写前快照/禁改输入文档
+  console.log('\n[29] 工作模式 AI 流（mock LLM）')
+  const wmBodies: string[] = []
+  let wmRound = 0
+  let wmScript: Array<
+    | { kind: 'tool'; name: string; args: Record<string, unknown> }
+    | { kind: 'text'; content: string }
+  > = []
+  const wmServer = http.createServer((req: http.IncomingMessage, res: http.ServerResponse) => {
+    let body = ''
+    req.on('data', (c: Buffer) => (body += c.toString()))
+    req.on('end', () => {
+      wmBodies.push(body)
+      const step = wmScript[wmRound] || wmScript[wmScript.length - 1]
+      wmRound++
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+      if (step && step.kind === 'tool') {
+        res.write(
+          'data: ' +
+            JSON.stringify({
+              choices: [
+                {
+                  index: 0,
+                  delta: {
+                    tool_calls: [
+                      {
+                        index: 0,
+                        id: `call_w${wmRound}`,
+                        type: 'function',
+                        function: { name: step.name, arguments: JSON.stringify(step.args) },
+                      },
+                    ],
+                  },
+                  finish_reason: null,
+                },
+              ],
+            }) +
+            '\n\n'
+        )
+        res.write(
+          'data: ' + JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] }) + '\n\n'
+        )
+        res.end()
+        return
+      }
+      const text = step && step.kind === 'text' ? step.content : 'done'
+      res.write(
+        'data: ' +
+          JSON.stringify({ choices: [{ index: 0, delta: { content: text }, finish_reason: null }] }) +
+          '\n\n'
+      )
+      res.write('data: ' + JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] }) + '\n\n')
+      res.end()
+    })
+  })
+  await new Promise<void>((r) => wmServer.listen(0, '127.0.0.1', r))
+  const wmUrl = 'http://127.0.0.1:' + (wmServer.address() as { port: number }).port
+  const workRunCfg = {
+    provider: 'openai',
+    base_url: wmUrl,
+    api_key: 'mock',
+    model: 'gpt-4o',
+    temperature: 0.2,
+  }
+
+  // 运行 1：新建输出文档
+  wmRound = 0
+  wmScript = [
+    { kind: 'tool', name: 'write_file', args: { path: 'docs/out.md', content: 'hello from ai' } },
+    { kind: 'text', content: '已完成编辑' },
+  ]
+  const run1Events: Array<Record<string, unknown>> = []
+  for await (const evt of streamWork({
+    work: true,
+    ws_path: workWs,
+    input_path: 'input.md',
+    config: workRunCfg,
+  })) {
+    run1Events.push(evt as unknown as Record<string, unknown>)
+  }
+  assert(
+    fs.readFileSync(path.join(workWs, 'docs/out.md'), 'utf-8') === 'hello from ai',
+    '工作流调用 write_file 写入输出文档'
+  )
+  assert(
+    run1Events.some((e) => e.type === 'file_changed' && e.path === 'docs/out.md' && e.created === false),
+    '覆盖已存在文档推送 file_changed(created=false)'
+  )
+  assert(
+    run1Events.some(
+      (e) =>
+        e.type === 'done' &&
+        Array.isArray(e.changed) &&
+        (e.changed as Array<{ path: string }>).some((c) => c.path === 'docs/out.md')
+    ),
+    'done 事件携带被修改文件列表'
+  )
+  assert(
+    wmBodies[0].includes('编辑要求：把 out 改成 hello') && wmBodies[0].includes('write_file'),
+    '请求携带输入文档全文并开放写文件工具'
+  )
+  assert(!wmBodies[0].includes('"bash"'), '工作模式工具白名单不包含 bash')
+  const histAfterRun1 = listWorkHistory(path.join(workWs, 'docs/out.md'))
+  assert(
+    histAfterRun1.length >= 1 && histAfterRun1[0].reason === 'ai',
+    'AI 覆盖前旧内容进入历史快照（reason=ai）'
+  )
+
+  // 运行 2：新建文档场景（输出文件原本不存在）
+  fs.rmSync(path.join(workWs, 'docs/new.md'), { force: true })
+  wmRound = 0
+  wmScript = [
+    { kind: 'tool', name: 'write_file', args: { path: 'docs/new.md', content: 'new doc' } },
+    { kind: 'text', content: '新建完成' },
+  ]
+  const run2Events: Array<Record<string, unknown>> = []
+  for await (const evt of streamWork({
+    work: true,
+    ws_path: workWs,
+    input_path: 'input.md',
+    config: workRunCfg,
+  })) {
+    run2Events.push(evt as unknown as Record<string, unknown>)
+  }
+  assert(
+    fs.readFileSync(path.join(workWs, 'docs/new.md'), 'utf-8') === 'new doc',
+    '工作流可新建输出文档'
+  )
+  assert(
+    run2Events.some((e) => e.type === 'file_changed' && e.path === 'docs/new.md' && e.created === true),
+    '新建文档推送 file_changed(created=true)'
+  )
+  assert(
+    listWorkHistory(path.join(workWs, 'docs/new.md')).length === 0,
+    '新建文档不产生旧版本快照'
+  )
+
+  // 运行 3：禁止修改输入文档
+  const inputBefore = fs.readFileSync(path.join(workWs, 'input.md'), 'utf-8')
+  wmRound = 0
+  wmScript = [
+    { kind: 'tool', name: 'write_file', args: { path: 'input.md', content: 'HACKED' } },
+    { kind: 'text', content: '尝试修改输入文档' },
+  ]
+  const run3Events: Array<Record<string, unknown>> = []
+  for await (const evt of streamWork({
+    work: true,
+    ws_path: workWs,
+    input_path: 'input.md',
+    config: workRunCfg,
+  })) {
+    run3Events.push(evt as unknown as Record<string, unknown>)
+  }
+  assert(
+    fs.readFileSync(path.join(workWs, 'input.md'), 'utf-8') === inputBefore,
+    'AI 写入输入文档被拒绝，输入文档保持不变'
+  )
+  assert(
+    run3Events.some((e) => e.type === 'tool_end' && e.name === 'write_file' && e.ok === false),
+    '禁止修改输入文档时产生失败 tool_end 事件'
+  )
+  assert(
+    !run3Events.some((e) => e.type === 'file_changed'),
+    '被拒绝的写入不推送 file_changed'
+  )
+
+  // 运行 4：缺模型配置直接报错
+  const run4Events: Array<Record<string, unknown>> = []
+  for await (const evt of streamWork({
+    work: true,
+    ws_path: workWs,
+    input_path: 'input.md',
+    config: { provider: 'openai', base_url: wmUrl, api_key: 'mock', model: '' },
+  })) {
+    run4Events.push(evt as unknown as Record<string, unknown>)
+  }
+  assert(
+    run4Events.some((e) => e.type === 'error' && String(e.message).includes('模型')),
+    '未配置活跃模型时返回 error 事件'
+  )
+
+  await new Promise<void>((r) => wmServer.close(() => r()))
+  setWorkHistoryDir(null)
 
   // 清理
   try {

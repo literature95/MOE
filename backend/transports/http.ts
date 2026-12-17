@@ -7,6 +7,8 @@ import { dispatch } from '../router'
 import { streamChat } from '../chat'
 import type { ChatConfig } from '../chat'
 import { buildChatConfig } from '../chat-config'
+import { streamWork } from '../work'
+import type { WorkRunBody } from '../work'
 
 // P2-1 steer 流式插话：活跃 chat 会话注册表（sessionId → config，经 __steerChat 转发）
 const activeChats = new Map<string, ChatConfig>()
@@ -121,6 +123,33 @@ function startHttpTransport(port = 8720): http.Server {
             )
           } finally {
             if (sid) activeChats.delete(sid)
+          }
+          res.end()
+          return
+        }
+
+        // 工作模式 SSE 流式（不进 dispatch）
+        if (p === '/api/work/run' && method === 'POST') {
+          const workBody = (await readBody(req)) as WorkRunBody
+          res.writeHead(200, {
+            'Content-Type': 'text/event-stream',
+            'Cache-Control': 'no-cache',
+            Connection: 'keep-alive',
+            ...CORS_HEADERS,
+          })
+          const controller = new AbortController()
+          res.on('close', () => {
+            if (!res.writableEnded) controller.abort()
+          })
+          try {
+            for await (const evt of streamWork(workBody, controller.signal)) {
+              if (controller.signal.aborted) break
+              res.write(`data: ${JSON.stringify(evt)}\n\n`)
+            }
+          } catch (e) {
+            res.write(
+              `data: ${JSON.stringify({ type: 'error', message: String((e as Error).message || e) })}\n\n`
+            )
           }
           res.end()
           return

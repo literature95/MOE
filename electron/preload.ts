@@ -33,9 +33,7 @@ const onStreamEvent = makeStreamSubscriber('api:chatStream:event')
 const onStreamEnd = makeStreamSubscriber('api:chatStream:end')
 
 interface ChatStreamBody {
-  message: string
-  session_id: string
-  config: Record<string, unknown>
+  [key: string]: unknown
 }
 
 contextBridge.exposeInMainWorld('electronAPI', {

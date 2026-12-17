@@ -8,7 +8,7 @@
 
 - **项目名称**：MOE Agent（`moe-agent`）
 - **一句话定义**：见上方引用块。
-- **当前阶段**：可运行的基础能力集——模型可在上下文中读取、理解并操作本地工作区文件，通过技能机制增强任务执行；已具备记忆、用量统计、摘要压缩、网页视图嵌入。
+- **当前阶段**：可运行的基础能力集——模型可在上下文中读取、理解并操作本地工作区文件，通过技能机制增强任务执行；已具备记忆、用量统计、摘要压缩、网页视图嵌入；支持**对话模式 / 工作模式**双模式，工作模式可由输入文档自动驱动 AI 改写项目输出文档并保留历史版本。
 
 ---
 
@@ -167,6 +167,14 @@ npm run dev:electron        # 自动 build:backend + build:electron → spawn da
 
 > **通道由部署形态决定**：Electron 模式下 preload 注入 `window.electronAPI.api`，`src/api.ts` 的 `isIPCMode()` 返回 `true` 走 pipe；浏览器下为 `false` 走 HTTP。
 
+### 3.5 工作模式（输入文档 → AI 改写输出文档）
+
+- 顶部模式栏切换 `对话 | 工作`。
+- 左侧选择一份项目输入文档（其中写明编辑要求），**停顿 5 秒自动保存并触发 AI**；也可点「立即运行」重跑。
+- 右侧为编辑文档页面：AI 按输入文档自行判断新建/修改工作区中的输出文档（可多个），改动/新建的文档自动出现在顶部标签页，运行结束停在最后一个改动的文档；用户也可手动编辑（约 800ms 自动保存）或点「打开文件」编辑工作区其他文档。
+- AI 只能使用工作区文件类工具（read_file/grep/glob/list_files/write_file/edit_file），**输入文档只读**；运行期间不锁编辑、无取消按钮，左侧再次改动会排队并在当前运行结束后用最新输入重跑一次。
+- 每个文件的每次 AI 覆盖、手动保存与恢复前都会先快照旧内容，历史存于 `~/.moe-agent/work-history/`，最多保留最近 20 版；页面右上角「历史版本」可预览并一键恢复。
+
 ---
 
 ## 4. 环境变量与强制配置项
@@ -200,7 +208,8 @@ npm run dev:electron        # 自动 build:backend + build:electron → spawn da
 ├── roles.json      # 自定义角色
 ├── permissions.json             # 权限规则（三桶 allow/ask/deny，含 source:manual/auto-deny/plan 分层）
 ├── sessions/<session_id>.jsonl  # 会话记忆（append-only JSONL 事件流，旧 <id>.json 兼容）
-└── plans/<session_id>-<n>.md     # T2.6 plan 磁盘资产（exit_plan_mode 写盘，序号递增，resume 时 loadPlanFile 取最新）
+├── plans/<session_id>-<n>.md     # T2.6 plan 磁盘资产（exit_plan_mode 写盘，序号递增，resume 时 loadPlanFile 取最新）
+└── work-history/<sha1>.json      # 工作模式历史版本快照（每文件保留最近 20 版，含 AI 覆盖/手动保存/恢复前）
 ```
 
 所有 JSON 写入采用**原子写**（临时文件 + `fs.renameSync`），见 [backend/store/io.ts](backend/store/io.ts)。
@@ -240,6 +249,11 @@ daemon 在两种传输层下暴露**同一套路由**（[backend/router.ts](back
 | GET   | `/api/workspace/search-content` | query: `ws_path, q, limit?, show_all?`                         | `{ results: FileSearchResult[] }`                      |
 | GET   | `/api/workspace/read`           | query: `ws_path, file_path`                                    | `{ content, error }`                                   |
 | POST  | `/api/workspace/write`          | body: `{ ws_path, file_path, content }`                        | `{ ok, error }`                                        |
+| POST  | `/api/work/run`                 | body: `{ ws_path, input_path, config }`                        | SSE 流（工作模式事件，见 5.3）                         |
+| POST  | `/api/work/save`                | body: `{ ws_path, file_path, content }`                        | 快照旧内容后写入 `{ ok, error }`                       |
+| GET   | `/api/work/history`             | query: `ws_path, file_path`                                    | `{ versions: [{ id, time, size, reason }], error }`    |
+| GET   | `/api/work/history/item`        | query: `ws_path, file_path, id`                                | `{ content, version, error }`                          |
+| POST  | `/api/work/history/restore`     | body: `{ ws_path, file_path, id }`                             | 快照当前后写入旧版 `{ ok, content, error }`            |
 | GET   | `/api/web/fetch`                | query: `url`                                                   | `{ title, content, blocks, error }`                    |
 | POST  | `/api/permission`               | body: `{ request_id, permission }`                             | 响应工具调用权限弹窗（allow/ask/deny）                 |
 | GET   | `/api/permissions`              | —                                                              | `{ rules, mode }`（持久化权限规则）                    |
@@ -303,6 +317,17 @@ function configureDispatcher(config?: { proxy?; connectTimeout?; headersTimeout?
 | `error`      | `message`      | 错误（流不中断，继续可收）        |
 | `done`       | —              | 流结束                            |
 
+工作模式流（`src/api.ts` 的 `WorkStreamEvent`，HTTP `/api/work/run` SSE 或 IPC `stream:start` 且 body 带 `work: true`）：
+
+| `type`         | 字段                     | 含义                                   |
+| -------------- | ------------------------ | -------------------------------------- |
+| `status`       | `message`                | 运行阶段提示                           |
+| `tool_start`   | `name`, `args`           | 白名单工具调用开始                     |
+| `tool_end`     | `name`, `ok`             | 工具调用结束（含被拒绝的写入）         |
+| `file_changed` | `path`, `created`        | AI 写入/新建文件（旧内容已先入历史）   |
+| `done`         | `changed`, `summary`     | 完成，携带改动文件列表与总结           |
+| `error`        | `message`                | 运行失败                               |
+
 ---
 
 ## 6. 行为限制与失败模式
@@ -353,7 +378,7 @@ function configureDispatcher(config?: { proxy?; connectTimeout?; headersTimeout?
 - **供应链硬化**（对齐 Pi 工程纪律）：直接依赖全部精确锁定（`.npmrc` `save-exact=true`，无 `^`/`~`）；`package-lock.json` 是依赖事实基准；`.npmrc` 另设 `min-release-age=2` 拒绝解析"同日发布"的依赖（npm 11 会提示 Unknown config 属正常，行为仍生效）
 - **lockfile 闸门**：暂存 `package-lock.json` 提交时若无 `MOE_ALLOW_LOCKFILE_CHANGE=1` 环境变量则直接拒绝，依赖变更必须有意识提交
 - **hooks 换行**：`.gitattributes` 强制钩子脚本 LF（`eol=lf`），防止 Windows 检出 CRLF 破坏 `/bin/sh`
-- 仓库已配置版本化 pre-commit 钩子（`scripts/hooks/pre-commit`），提交前自动执行 `check:lockfile` + `check:providers`（seed 与生成产物一致性）+ `build:backend` + 全量测试套件（`test.js` 532 断言 + `verify-tools.js` 286 断言，共 818）+ `check-readme-numbers`（文档断言数门禁，P1-5）
+- 仓库已配置版本化 pre-commit 钩子（`scripts/hooks/pre-commit`），提交前自动执行 `check:lockfile` + `check:providers`（seed 与生成产物一致性）+ `build:backend` + 全量测试套件（`test.js` 563 断言 + `verify-tools.js` 286 断言，共 849）+ `check-readme-numbers`（文档断言数门禁，P1-5）
 - 启用方式（克隆后执行一次）：`git config core.hooksPath scripts/hooks`
 - 目的：杜绝修订记录"全绿"声明与实际测试结果脱节（历史教训见 TURN-BASED-LOOP.md §20 "修复"行）
 
@@ -463,10 +488,11 @@ MOE/
 │   ├── store.ts            # Zustand 状态管理（AppState 已导出供 hook 复用）
 │   ├── roles.ts            # 内置角色定义
 │   ├── hooks/              # useResizablePanel（三处面板拖拽去重）+ useChatStream（流式收发/权限/恢复）
-│   ├── pages/              # ChatPage：会话编排 + UI 布局（流式逻辑在 useChatStream）
+│   ├── pages/              # ChatPage：模式切换 + 对话编排（流式逻辑在 useChatStream）；WorkModePage：工作模式（输入文档防抖触发 + 多标签编辑页 + 排队运行）
 │   └── components/
 │       ├── setup/          # SetupWizard（4 步首向导，从 App 抽出）
 │       ├── chat/           # InputArea / MessageBubble / MemoryRing / WebPreview / PermissionDialog / SessionRestore
+│       ├── work/           # 工作模式：FilePickerModal（工作区文件选择弹窗）+ HistoryDrawer（历史版本预览/恢复侧栏）
 │       ├── workspace/      # EnvironmentPanel（文件树 + 网页工作区，左栏）+ BrowserPanel（内置 WebContentsView，iframe + 文本兜底 + web_fetch 联动）
 │       ├── settings/       # SettingsPanel（Model/Role/Memory/Skill Tab，停靠式右栏 w-[300px]）
 │       ├── FileTree.tsx
@@ -475,8 +501,10 @@ MOE/
 │   ├── tsconfig.json       # 后端 TS 编译配置（include backend/**/*.ts，含 vendor/cbor/）
 │   ├── daemon.ts           # 统一入口：--pipe / --port 分发到传输层
 │   ├── protocol.ts         # 协议 v2 帧编解码 + CBOR + 消息工厂
-│   ├── router.ts           # 共享 dispatcher（28 个非流式路由，pipe/http 共用）
+│   ├── router.ts           # 共享 dispatcher（非流式路由，pipe/http 共用；含 /api/work/* 历史与保存）
 │   ├── chat.ts             # streamChat 流式核心（上下文解析 + 工具调用 + 记忆 + cron executor 装配）
+│   ├── work.ts             # 工作模式流式核心（独立工具循环，文件类工具白名单，写前快照 + file_changed 事件）
+│   ├── work-history.ts     # 工作模式历史版本存储（~/.moe-agent/work-history，每文件最近 20 版，去重/恢复）
 │   ├── paths.ts            # 项目路径解析（向上查 package.json 定位根，解析 skills/ 目录）
 │   ├── transports/
 │   │   ├── pipe.ts         # named pipe + CBOR（Electron 模式）
@@ -519,7 +547,7 @@ MOE/
 │   ├── hooks/
 │   │   ├── postSamplingHooks.ts  # T1.3 采样后副动作注册表（记忆提取/摘要/审计，失败隔离）
 │   │   └── nota.ts         # Nota 生命周期钩子：三语义执行器（emit 通知 / serial 决策链 / waterfall 值链）
-│   ├── test.ts             # 后端冒烟测试脚本（532 断言）
+│   ├── test.ts             # 后端冒烟测试脚本（563 断言，含工作模式历史/流式 mock 测试）
 │   ├── verify-tools.ts     # 工具适配验证脚本（286 断言：元数据一致性 + 动态注册 + 落盘 + MCP 端到端）
 │   └── vendor/cbor/        # CBOR 编解码（pi 项目严格 RFC 8949 子集，MIT，零依赖）
 │       ├── encoder.ts

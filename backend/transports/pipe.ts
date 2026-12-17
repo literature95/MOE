@@ -5,6 +5,8 @@ import { randomUUID } from 'crypto'
 import { dispatch } from '../router'
 import { streamChat } from '../chat'
 import { buildChatConfig } from '../chat-config'
+import { streamWork } from '../work'
+import type { WorkRunBody } from '../work'
 import {
   encode,
   decodeFrame,
@@ -139,18 +141,28 @@ async function handleMessage(
     // §8.3 IPC 链路：stream:cancel → abort（含进行中的 LLM 请求）
     const ctx: StreamContext = { cancelled: false, controller: new AbortController() }
     streams.set(msg.id, ctx)
-    // P2-1 保存 config：stream:steer 经 config.__steerChat 转发（生成器启动后回填）
-    const pipeChatConfig = buildChatConfig(msg.body.config || {})
-    ctx.config = pipeChatConfig
+    const isWork = msg.body.work === true
+    let stream: AsyncGenerator<unknown>
+    if (isWork) {
+      // 工作模式流：独立工具循环，不写会话历史、不支持插话
+      stream = streamWork(msg.body as unknown as WorkRunBody, ctx.controller.signal)
+    } else {
+      // P2-1 保存 config：stream:steer 经 config.__steerChat 转发（生成器启动后回填）
+      const pipeChatConfig = buildChatConfig(
+        (msg.body.config || {}) as Record<string, unknown>
+      )
+      ctx.config = pipeChatConfig
+      stream = streamChat(
+        String(msg.body.message || ''),
+        String(msg.body.session_id || ''),
+        pipeChatConfig,
+        ctx.controller.signal
+      )
+    }
     // 异步推送流式事件，不阻塞 handleMessage
     ;(async () => {
       try {
-        for await (const evt of streamChat(
-          msg.body.message,
-          msg.body.session_id || '',
-          pipeChatConfig,
-          ctx.controller.signal
-        )) {
+        for await (const evt of stream) {
           if (ctx.cancelled) break
           if (socket.destroyed) break
           socket.write(encode(event(msg.id, evt as Record<string, unknown>)))

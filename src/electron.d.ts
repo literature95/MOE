@@ -78,11 +78,7 @@ interface ElectronApi {
     query: Record<string, string>,
     body: unknown
   ): Promise<IpcCallResult>
-  chatStreamStart(body: {
-    message: string
-    session_id: string
-    config: Record<string, unknown>
-  }): Promise<ChatStreamStartResult>
+  chatStreamStart(body: Record<string, unknown>): Promise<ChatStreamStartResult>
   chatStreamCancel(id: string): Promise<void>
   onStreamEvent(cb: (payload: StreamEventPayload) => void): () => void
   onStreamEnd(cb: (payload: StreamEndPayload) => void): () => void

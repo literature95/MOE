@@ -14,11 +14,13 @@ import { useResizablePanel } from '../hooks/useResizablePanel'
 import { useChatStream } from '../hooks/useChatStream'
 import { PermissionDialog } from '../components/chat/PermissionDialog'
 import { SessionRestore } from '../components/chat/SessionRestore'
+import WorkModePage from './WorkModePage'
 
 export default function ChatPage() {
   const store = useStore()
   const { config, setConfig, messages, streaming, resetMessages } = store
 
+  const [mode, setMode] = useState<'chat' | 'work'>('chat')
   const [leftOpen, setLeftOpen] = useState(false)
   const [rightOpen, setRightOpen] = useState(false)
   const [workOpen, setWorkOpen] = useState(false)
@@ -160,6 +162,30 @@ export default function ChatPage() {
     <div className="h-full flex flex-col">
       {/* frameless 自定义标题栏（仅在 Electron 中显示） */}
       <WindowChrome />
+      {/* 模式切换栏：对话 / 工作 */}
+      <div
+        className="flex items-center gap-1 px-3 py-1 border-b shrink-0"
+        style={{ borderColor: 'var(--border)', background: 'var(--bg-secondary)' }}
+      >
+        {(
+          [
+            ['chat', '对话'],
+            ['work', '工作'],
+          ] as const
+        ).map(([key, label]) => (
+          <button
+            key={key}
+            onClick={() => setMode(key)}
+            className="px-3 py-1 rounded-lg text-xs transition-all"
+            style={{
+              background: mode === key ? 'var(--accent)' : 'transparent',
+              color: mode === key ? '#fff' : 'var(--text-tertiary)',
+            }}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
       {permission && (
         <PermissionDialog
           permission={permission}
@@ -169,7 +195,7 @@ export default function ChatPage() {
         />
       )}
       <div className="flex-1 flex overflow-hidden">
-        {leftOpen && (
+        {mode === 'chat' && leftOpen && (
           <EnvironmentPanel
             config={config}
             setConfig={setConfig}
@@ -183,7 +209,7 @@ export default function ChatPage() {
             appendToInput={appendToInput}
           />
         )}
-        {openFiles.length > 0 && (
+        {mode === 'chat' && openFiles.length > 0 && (
           <aside
             className="shrink-0 border-r relative flex flex-col overflow-hidden"
             style={{ width: editorPanelWidth }}
@@ -244,7 +270,10 @@ export default function ChatPage() {
             )}
           </aside>
         )}
-        <div className="flex-1 flex flex-col overflow-hidden relative">
+        <div
+          className="flex-1 flex flex-col overflow-hidden relative"
+          style={{ display: mode === 'chat' ? 'flex' : 'none' }}
+        >
           {/* 左上角：环境 + 新对话 */}
           <div className="absolute top-2 left-2 z-20 flex items-center gap-1">
             <button
@@ -370,7 +399,8 @@ export default function ChatPage() {
             </div>
           )}
         </div>
-        {rightOpen && (
+        <WorkModePage config={config} setConfig={setConfig} visible={mode === 'work'} />
+        {mode === 'chat' && rightOpen && (
           <SettingsPanel
             config={config}
             setConfig={setConfig}
@@ -378,7 +408,7 @@ export default function ChatPage() {
             onClose={() => setRightOpen(false)}
           />
         )}
-        {workOpen && (
+        {mode === 'chat' && workOpen && (
           <BrowserPanel
             url={browserUrl}
             onClose={() => setWorkOpen(false)}

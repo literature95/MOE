@@ -25,6 +25,8 @@
     "paths.ts",
     "protocol.ts",
     "router.ts",
+    "work.ts",
+    "work-history.ts",
     "test.ts",
     "verify-tools.ts",
     "browser-exec.ts",

@@ -478,7 +478,7 @@ export async function saveRoles(roles: RoleData[]): Promise<void> {
  * 取消：signal.abort → api.chatStreamCancel(id)（软取消，daemon 在 for await 中 break）
  */
 async function* chatStreamIPC(
-  body: { message: string; session_id: string; config: Record<string, unknown> },
+  body: Record<string, unknown>,
   signal?: AbortSignal
 ): AsyncGenerator<ChatStreamEvent> {
   const api = window.electronAPI!.api!
@@ -555,12 +555,13 @@ async function* chatStreamIPC(
 /**
  * HTTP 流式：SSE（text/event-stream），data: JSON\n\n
  */
-async function* chatStreamHTTP(
-  body: { message: string; session_id: string; config: Record<string, unknown> },
+async function* sseStream(
+  url: string,
+  body: Record<string, unknown>,
   signal?: AbortSignal
-): AsyncGenerator<ChatStreamEvent> {
+): AsyncGenerator<unknown> {
   const res = await fetchWithRetry(
-    `${BASE}/api/chat`,
+    url,
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -583,12 +584,19 @@ async function* chatStreamHTTP(
       const trimmed = line.trim()
       if (!trimmed.startsWith('data: ')) continue
       try {
-        yield JSON.parse(trimmed.slice(6)) as ChatStreamEvent
+        yield JSON.parse(trimmed.slice(6))
       } catch {
         // 忽略解析失败的行
       }
     }
   }
+}
+
+async function* chatStreamHTTP(
+  body: { message: string; session_id: string; config: Record<string, unknown> },
+  signal?: AbortSignal
+): AsyncGenerator<ChatStreamEvent> {
+  yield* sseStream(`${BASE}/api/chat`, body, signal) as AsyncGenerator<ChatStreamEvent>
 }
 
 export async function* chatStream(
@@ -604,4 +612,93 @@ export async function* chatStream(
   } else {
     yield* chatStreamHTTP(body, signal)
   }
+}
+
+// ============ 工作模式 ============
+
+export type WorkStreamEvent =
+  | { type: 'status'; message: string }
+  | { type: 'tool_start'; name: string; args: Record<string, unknown> }
+  | { type: 'tool_end'; name: string; ok: boolean }
+  | { type: 'file_changed'; path: string; created: boolean }
+  | { type: 'done'; changed: Array<{ path: string; created: boolean }>; summary: string }
+  | { type: 'error'; message: string }
+
+export interface WorkStreamBody {
+  work: true
+  ws_path: string
+  input_path: string
+  config: {
+    provider: string
+    base_url: string
+    api_key: string
+    model: string
+    temperature: number
+  }
+}
+
+export async function* workStream(
+  body: WorkStreamBody,
+  signal?: AbortSignal
+): AsyncGenerator<WorkStreamEvent> {
+  if (isIPCMode()) {
+    yield* chatStreamIPC(body as unknown as Record<string, unknown>, signal) as AsyncGenerator<WorkStreamEvent>
+  } else {
+    yield* sseStream(`${BASE}/api/work/run`, body as unknown as Record<string, unknown>, signal) as AsyncGenerator<WorkStreamEvent>
+  }
+}
+
+export interface WorkHistoryMeta {
+  id: string
+  time: string
+  size: number
+  reason: 'ai' | 'manual' | 'restore'
+}
+
+export async function fetchWorkHistory(wsPath: string, filePath: string): Promise<WorkHistoryMeta[]> {
+  const data = await request<{ versions?: WorkHistoryMeta[]; error?: string }>(
+    'GET',
+    '/api/work/history',
+    { query: { ws_path: wsPath, file_path: filePath } }
+  )
+  if (data.error) throw new Error(data.error)
+  return data.versions || []
+}
+
+export async function fetchWorkHistoryItem(
+  wsPath: string,
+  filePath: string,
+  id: string
+): Promise<{ content: string; version: WorkHistoryMeta }> {
+  const data = await request<{ content?: string; version?: WorkHistoryMeta; error?: string }>(
+    'GET',
+    '/api/work/history/item',
+    { query: { ws_path: wsPath, file_path: filePath, id } }
+  )
+  if (data.error) throw new Error(data.error)
+  return { content: data.content || '', version: data.version as WorkHistoryMeta }
+}
+
+export async function restoreWorkHistory(
+  wsPath: string,
+  filePath: string,
+  id: string
+): Promise<{ ok: boolean; content: string; error: string }> {
+  const data = await request<{ ok?: boolean; content?: string; error?: string }>(
+    'POST',
+    '/api/work/history/restore',
+    { body: { ws_path: wsPath, file_path: filePath, id } }
+  )
+  return { ok: data.ok === true, content: data.content || '', error: data.error || '' }
+}
+
+export async function saveWorkFile(
+  wsPath: string,
+  filePath: string,
+  content: string
+): Promise<void> {
+  const data = await request<{ ok?: boolean; error?: string }>('POST', '/api/work/save', {
+    body: { ws_path: wsPath, file_path: filePath, content },
+  })
+  if (!data.ok) throw new Error(data.error || '保存失败')
 }

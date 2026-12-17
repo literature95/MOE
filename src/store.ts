@@ -61,6 +61,8 @@ export interface AppConfig {
   /** 权限模式：default 逐条询问 / auto 分类器放行 / bypass 全放行 / plan 只读集 */
   permissionMode: 'default' | 'auto' | 'bypass' | 'plan'
   sessionId: string
+  /** 工作模式：左侧输入文档（工作区相对路径），持久化 */
+  workInputPath?: string
   setupCompleted: boolean
 }
 
@@ -103,6 +105,7 @@ function defaultConfig(): AppConfig {
     // 空串表示「尚未绑定会话」：首次发消息时懒生成，避免每次启动凭空生成新 UUID
     // 导致 bootstrap 拉不回旧 sessionId 时历史对话「找不到」
     sessionId: '',
+    workInputPath: '',
     setupCompleted: false,
     permissionMode: 'default',
   }
