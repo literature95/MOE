@@ -26,8 +26,6 @@ win:
       arch:
         - x64
 nsis:
-  appId: com.moe.agent
-  name: MOE Agent
   artifactName: MOE-Agent-Setup-${version}.${ext}
   oneClick: false
   perMachine: false
