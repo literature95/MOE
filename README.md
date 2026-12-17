@@ -116,6 +116,8 @@ Layer 9  store/session.ts    JSONL append-only 会话存储 + turn 级 save poin
 - **compile（内化）**：`POST /api/experts/compile { skill_name, llm?, use_llm?, max_chars? }`。有完整 LLM 配置时用 LLM 蒸馏成内化手册（第二人称、可执行规则/流程/检查清单/输出规范/禁忌，禁提“技能/加载 skill_*”）；LLM 不可用或失败自动退回确定性压缩（按标题/关键词优先级截取）。产出统一经 `stripSkillRouting()` 剥离“必须先加载/调用某 skill”这类路由指令，确保专家不依赖外部技能。手册硬上限默认 8000 字符（可调 1000–20000），相同内容重复内化不涨版本，内容变化则 `version+1`。
 - **refine（一步一步养专家）**：`POST /api/experts/refine { expert_id, llm, session_id?, notes? }`。用最近对话（最近 16 条，单条 ≤1500 字）或用户补充经验/纠偏迭代新版手册；旧版进入 `history`（保留最近 5 个版本）。
 - **rollback（回滚）**：`POST /api/experts/rollback { expert_id, version }`。恢复历史版本内容并生成一个新版本号，便于继续向前演进。
+- **eval gate（评测门禁）**：`POST /api/experts/evolve { expert_id, llm, session_id?, notes? }`。先生成候选手册，再用专家自带的评测用例（`cases`：`input` + `mustInclude`/`mustNotInclude` 子串断言）分别跑当前版与候选版；**候选通过数严格大于当前版才采纳**（升版 + 旧版进 history），否则拒绝并写 `evolutionLog`（保留最近 10 条）。LLM 内化（compile）时会自动生成 3–5 条评测用例；也可用 `POST /api/experts/cases` 手动设置。无评测用例时 evolve 直接采纳（等价 refine，仅手动触发）。
+- **自动进化**：会话配置 `expert_auto_evolve`（前端 `config.expertAutoEvolve`，默认关）。开启后，若本轮出现错误或用户纠正信号（正则 `EXPERT_CORRECTION_RE`）且专家已有评测用例，后台异步调用 `evolveExpert`（不阻塞当前流、不额外 yield 事件），结果写入专家 `evolutionLog` 与后端日志；没有评测用例则跳过自动进化，避免无门禁改提示词。
 - **持久化**：`~/.moe-agent/experts/<id>.json`（id = 名称 slug + 6 位 hash，稳定可复现；可用 `MOE_EXPERTS_DIR` 覆盖目录）。专家记录包含 `prompt/version/sourceSkill/referenceIndex/allowedTools/triggers/model/history`。
 - **运行时**：会话配置 `expert_id`（前端 `config.expertId` 单一字段）。命中专家时：
   - 系统提示由 `buildExpertSystemPrompt()` 直接拼入「内化专家 + 内化手册」；
@@ -226,6 +228,8 @@ daemon 在两种传输层下暴露**同一套路由**（[backend/router.ts](back
 | POST  | `/api/experts/compile`          | body: `{ skill_name, llm?, use_llm?, max_chars? }`            | `{ ok, expert }`（技能 → 内化手册）                    |
 | POST  | `/api/experts/refine`           | body: `{ expert_id, llm, session_id?, notes?, max_chars? }`   | `{ ok, expert }`（对话/反馈 → 新版本）                 |
 | POST  | `/api/experts/rollback`         | body: `{ expert_id, version }`                                 | `{ ok, expert }`（恢复到历史版本内容）                 |
+| POST  | `/api/experts/evolve`           | body: `{ expert_id, llm, session_id?, notes? }`               | `{ ok, applied, reason, expert, currentPassed?, candidatePassed?, total? }` |
+| POST  | `/api/experts/cases`            | body: `{ expert_id, cases: ExpertEvalCase[] }`                | `{ ok, expert }`（设置评测用例）                       |
 | DELETE| `/api/experts`                  | query: `id`                                                    | `{ ok }`                                               |
 | GET   | `/api/models/usage`             | —                                                              | `UsageInfo`（by_model/by_provider/total_tokens...）    |
 | GET   | `/api/mcp/status`               | —                                                              | MCP 服务器连接状态 + 动态工具快照（见 §11.3）          |
@@ -365,7 +369,7 @@ function configureDispatcher(config?: { proxy?; connectTimeout?; headersTimeout?
 - **供应链硬化**（对齐 Pi 工程纪律）：直接依赖全部精确锁定（`.npmrc` `save-exact=true`，无 `^`/`~`）；`package-lock.json` 是依赖事实基准；`.npmrc` 另设 `min-release-age=2` 拒绝解析"同日发布"的依赖（npm 11 会提示 Unknown config 属正常，行为仍生效）
 - **lockfile 闸门**：暂存 `package-lock.json` 提交时若无 `MOE_ALLOW_LOCKFILE_CHANGE=1` 环境变量则直接拒绝，依赖变更必须有意识提交
 - **hooks 换行**：`.gitattributes` 强制钩子脚本 LF（`eol=lf`），防止 Windows 检出 CRLF 破坏 `/bin/sh`
-- 仓库已配置版本化 pre-commit 钩子（`scripts/hooks/pre-commit`），提交前自动执行 `check:lockfile` + `check:providers`（seed 与生成产物一致性）+ `build:backend` + 全量测试套件（`test.js` 550 断言 + `verify-tools.js` 286 断言，共 836）+ `check-readme-numbers`（文档断言数门禁，P1-5）
+- 仓库已配置版本化 pre-commit 钩子（`scripts/hooks/pre-commit`），提交前自动执行 `check:lockfile` + `check:providers`（seed 与生成产物一致性）+ `build:backend` + 全量测试套件（`test.js` 557 断言 + `verify-tools.js` 286 断言，共 843）+ `check-readme-numbers`（文档断言数门禁，P1-5）
 - 启用方式（克隆后执行一次）：`git config core.hooksPath scripts/hooks`
 - 目的：杜绝修订记录"全绿"声明与实际测试结果脱节（历史教训见 TURN-BASED-LOOP.md §20 "修复"行）
 
@@ -528,7 +532,7 @@ MOE/
 │   ├── hooks/
 │   │   ├── postSamplingHooks.ts  # T1.3 采样后副动作注册表（记忆提取/摘要/审计，失败隔离）
 │   │   └── nota.ts         # Nota 生命周期钩子：三语义执行器（emit 通知 / serial 决策链 / waterfall 值链）
-│   ├── test.ts             # 后端冒烟测试脚本（550 断言）
+│   ├── test.ts             # 后端冒烟测试脚本（557 断言）
 │   ├── verify-tools.ts     # 工具适配验证脚本（286 断言：元数据一致性 + 动态注册 + 落盘 + MCP 端到端）
 │   └── vendor/cbor/        # CBOR 编解码（pi 项目严格 RFC 8949 子集，MIT，零依赖）
 │       ├── encoder.ts

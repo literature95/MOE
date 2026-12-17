@@ -24,6 +24,8 @@ import {
   rollbackExpert,
   getExpert,
   sanitizeExpertId,
+  evolveExpert,
+  setExpertCases,
 } from './experts/manager'
 import { setWorkspace, executeToolCall as syncExec } from './tools/workspace'
 import {
@@ -3144,6 +3146,106 @@ async function main(): Promise<void> {
   // 清理专家测试数据并恢复环境
   try {
     fs.rmSync(tmpExpertsDir, { recursive: true, force: true })
+  } catch {
+    /* 忽略 */
+  }
+  if (prevExpertsDir === undefined) delete process.env.MOE_EXPERTS_DIR
+  else process.env.MOE_EXPERTS_DIR = prevExpertsDir
+
+  // [52] 专家自动进化门禁：评测用例 + 候选/当前对比，退化或未提升的候选不采纳
+  console.log('\n[52] 专家自动进化门禁（评测用例 + evolve）')
+  const tmpExpertsDir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'moe-experts2-'))
+  process.env.MOE_EXPERTS_DIR = tmpExpertsDir2
+  const evoBase = await compileExpertFromSkill('demo-expert', {
+    useLLM: false,
+    skillsDir: tmpSkillRoot,
+  })
+  const withCases = setExpertCases(evoBase.id, [
+    { id: 'c1', input: '请给出答案', mustInclude: ['答案A'], mustNotInclude: ['错误'] },
+  ])
+  assert(
+    withCases.cases?.length === 1 && getExpert(evoBase.id)?.cases?.length === 1,
+    '评测用例已持久化'
+  )
+
+  const evolveCandidates = ['GOOD-CANDIDATE 必须引用数据来源', 'BAD-CANDIDATE 违规手册']
+  const evolveServer = http.createServer((req, res) => {
+    let raw = ''
+    req.on('data', (c) => (raw += c))
+    req.on('end', () => {
+      let system = ''
+      try {
+        const parsed = JSON.parse(raw) as { messages?: Array<{ role?: string; content?: string }> }
+        system = String(parsed.messages?.[0]?.content || '')
+      } catch {
+        /* 忽略解析失败 */
+      }
+      let content = ''
+      if (system.includes('专家训练师')) {
+        content = evolveCandidates.shift() || 'NOOP'
+      } else if (system.includes('GOOD-CANDIDATE')) {
+        content = '答案A'
+      } else if (system.includes('BAD-CANDIDATE')) {
+        content = '错误'
+      } else {
+        content = '错误答案B'
+      }
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+      res.write(
+        'data: ' +
+          JSON.stringify({ choices: [{ index: 0, delta: { content }, finish_reason: null }] }) +
+          '\n\n'
+      )
+      res.write(
+        'data: ' +
+          JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] }) +
+          '\n\n'
+      )
+      res.end()
+    })
+  })
+  await new Promise<void>((r) => evolveServer.listen(0, '127.0.0.1', r))
+  const evolveUrl = `http://127.0.0.1:${(evolveServer.address() as { port: number }).port}`
+  const evoLlm = { provider: 'openai', base_url: evolveUrl, api_key: 'mock', model: 'mock-model' }
+
+  const evolvedGood = await evolveExpert(evoBase.id, { llm: evoLlm, notes: '补充经验：先给答案A' })
+  assert(
+    evolvedGood.applied && evolvedGood.expert.version === 2,
+    '候选评测提升（0/1 → 1/1）→ 采纳并升版 v2'
+  )
+  assert(
+    evolvedGood.currentPassed === 0 &&
+      evolvedGood.candidatePassed === 1 &&
+      evolvedGood.total === 1,
+    '进化返回当前/候选评测分与用例总数'
+  )
+  assert(
+    evolvedGood.expert.prompt.includes('GOOD-CANDIDATE') &&
+      evolvedGood.expert.evolutionLog?.at(-1)?.applied === true,
+    '采纳后手册替换为候选内容并记录 evolutionLog'
+  )
+
+  const evolvedBad = await evolveExpert(evoBase.id, { llm: evoLlm, notes: '再试一次' })
+  assert(
+    evolvedBad.applied === false && evolvedBad.expert.version === 2,
+    '候选评测退步（1/1 → 0/1）→ 拒绝采纳且版本不变'
+  )
+  assert(
+    evolvedBad.currentPassed === 1 &&
+      evolvedBad.candidatePassed === 0 &&
+      evolvedBad.total === 1,
+    '拒绝时同样返回评测对比分数'
+  )
+  const afterReject = getExpert(evoBase.id)!
+  assert(
+    afterReject.prompt.includes('GOOD-CANDIDATE') &&
+      afterReject.evolutionLog?.at(-1)?.applied === false &&
+      (afterReject.evolutionLog?.at(-1)?.reason || '').includes('退步'),
+    '被拒候选不改动当前手册，只在 evolutionLog 留痕'
+  )
+  await new Promise<void>((r) => evolveServer.close(() => r()))
+  try {
+    fs.rmSync(tmpExpertsDir2, { recursive: true, force: true })
   } catch {
     /* 忽略 */
   }

@@ -317,3 +317,4 @@
 - **API**：`GET /api/experts`、`POST /api/experts/compile|refine|rollback`、`DELETE /api/experts?id=`。
 - **前端**：`AppConfig.expertId`（ChatPage 传 `expert_id`）；设置「技能」页改「专家」页（内化/重新内化、设为当前专家、用对话进化、查看手册、回滚历史）；首启向导第 4 步改单选专家（点击即确定性瞬时内化）。
 - **验证**：`test.ts` 新增 [51] 14 断言（确定性内化/路由指令剥离/预算/索引/持久化/id 稳定/幂等/refine 版本/回滚/系统提示注入/不注入多技能/不暴露 skill_*）；`test.js` 550 通过 0 失败；`verify-tools.js` 286 通过 0 失败；三处 `tsc --noEmit` 0 错。
+- **自动进化门禁（[52]）**：新增 `setExpertCases` / `evolveExpert` / LLM 自动出题（`generateEvalCases`，compile 时 3–5 条用例）、`/api/experts/evolve|cases` 路由、`chat.ts` 错误/纠正信号后台触发（需 `expert_auto_evolve` 且已有用例）。候选评测严格优于当前才采纳，否则拒绝并记 `evolutionLog`（防退化）。`test.js` 557 通过 0 失败（[52] 7 断言）；`verify-tools.js` 286 通过 0 失败。

@@ -265,6 +265,7 @@ export default function ChatPage() {
             workspace: config.workspace,
             active_skills: config.activeSkills,
             expert_id: config.expertId,
+            expert_auto_evolve: config.expertAutoEvolve,
             system_prompt: config.systemPrompt,
             memory_mode: config.memoryMode,
             memory_turns: config.memoryTurns,

@@ -21,6 +21,23 @@ export interface ExpertVersion {
   prompt: string
 }
 
+export interface ExpertEvalCase {
+  id: string
+  input: string
+  mustInclude?: string[]
+  mustNotInclude?: string[]
+}
+
+export interface ExpertEvolutionEntry {
+  at: string
+  applied: boolean
+  reason: string
+  sessionId?: string
+  currentPassed?: number
+  candidatePassed?: number
+  total?: number
+}
+
 export interface ExpertProfile {
   id: string
   name: string
@@ -39,6 +56,10 @@ export interface ExpertProfile {
   promptNote: string
   /** 历史版本（保留最近 MAX_HISTORY 个，可回滚） */
   history: ExpertVersion[]
+  /** 自动评测用例（进化门禁；可由 LLM 内化时自动出题，也可 API 手动设置） */
+  cases?: ExpertEvalCase[]
+  /** 进化尝试记录（最近 10 条，含被评测门禁拒绝的候选） */
+  evolutionLog?: ExpertEvolutionEntry[]
 }
 
 export interface ExpertLLMConfig {
@@ -58,6 +79,8 @@ export interface CompileOptions {
   /** 测试用：覆盖技能根目录 */
   skillsDir?: string
   note?: string
+  /** 是否让 LLM 自动生成评测用例（默认 true；仅 LLM 可用时生效） */
+  generateCases?: boolean
 }
 
 export interface RefineOptions {
@@ -66,6 +89,15 @@ export interface RefineOptions {
   notes?: string
   maxChars?: number
   note?: string
+}
+
+export interface EvolveResult {
+  applied: boolean
+  reason: string
+  expert: ExpertProfile
+  currentPassed?: number
+  candidatePassed?: number
+  total?: number
 }
 
 export const DEFAULT_EXPERT_MAX_CHARS = 8000
@@ -341,6 +373,69 @@ async function distillWithLLM(
   return runExpertLLM(llm, system, user, maxChars)
 }
 
+function parseEvalCases(text: string): ExpertEvalCase[] {
+  const raw = String(text)
+    .trim()
+    .replace(/^```(?:json)?\s*\n/i, '')
+    .replace(/\n```\s*$/, '')
+    .trim()
+  let data: unknown
+  try {
+    data = JSON.parse(raw)
+  } catch {
+    const start = raw.indexOf('[')
+    const end = raw.lastIndexOf(']')
+    if (start < 0 || end <= start) return []
+    try {
+      data = JSON.parse(raw.slice(start, end + 1))
+    } catch {
+      return []
+    }
+  }
+  const list = Array.isArray(data) ? data : []
+  const out: ExpertEvalCase[] = []
+  const toList = (v: unknown): string[] =>
+    Array.isArray(v)
+      ? v
+          .map((x) => String(x).trim())
+          .filter(Boolean)
+          .slice(0, 8)
+      : []
+  for (const item of list) {
+    if (out.length >= 5) break
+    const rec = (item || {}) as Record<string, unknown>
+    const input = String(rec.input || '').trim()
+    if (!input) continue
+    out.push({
+      id: `auto-${out.length + 1}`,
+      input,
+      mustInclude: toList(rec.mustInclude),
+      mustNotInclude: toList(rec.mustNotInclude),
+    })
+  }
+  return out
+}
+
+/**
+ * 让 LLM 根据内化手册自动出题，作为后续进化的评测门禁。
+ * 要求输出可直接做子串校验的确定性断言，避免主观评分。
+ */
+async function generateEvalCases(
+  skill: Skill,
+  prompt: string,
+  llm: ExpertLLMConfig | undefined
+): Promise<ExpertEvalCase[]> {
+  if (!llm || !llm.provider || !llm.model) return []
+  const system =
+    '你是评测设计者。根据一份专家内化手册设计 3-5 个能自动校验的自测题。' +
+    '输出一个 JSON 数组，每项形如 {"input":"用户问题","mustInclude":["输出中必须出现的确定短语"],"mustNotInclude":["输出中不应出现的短语"]}。' +
+    'mustInclude 必须是确定的事实/格式/专有名词，不依赖主观评价；不要输出 JSON 以外的内容。'
+  const user =
+    `技能：${skill.name}\n描述：${skill.description}\n\n内化手册：\n${prompt.slice(0, 8000)}\n\n请输出 3-5 个自测题的 JSON 数组。`
+  const text = await runExpertLLM(llm, system, user, 4000)
+  return parseEvalCases(text)
+}
+
 /**
  * 把技能内化为专家（compile）：
  * - 有完整 LLM 配置且 useLLM !== false 时用 LLM 蒸馏，失败自动回退确定性压缩
@@ -358,9 +453,13 @@ export async function compileExpertFromSkill(
 
   let prompt = ''
   let promptNote = opts.note || ''
+  let usedLLM = false
   if (opts.useLLM !== false) {
     prompt = await distillWithLLM(skill, materials, opts.llm, maxChars)
-    if (prompt) promptNote = promptNote || 'llm-distill'
+    if (prompt) {
+      promptNote = promptNote || 'llm-distill'
+      usedLLM = true
+    }
   }
   if (!prompt) {
     prompt = condenseDeterministic(skill, materialNames, maxChars)
@@ -374,6 +473,12 @@ export async function compileExpertFromSkill(
   const id = sanitizeExpertId(skill.name)
   const existing = getExpert(id)
   const now = new Date().toISOString()
+  // 自动出题（仅 LLM 内化时）：已有手动/历史用例不覆盖
+  let generatedCases: ExpertEvalCase[] = []
+  if (usedLLM && opts.generateCases !== false) {
+    generatedCases = await generateEvalCases(skill, prompt, opts.llm)
+  }
+  const cases = existing?.cases?.length ? existing.cases : generatedCases
 
   if (existing && existing.prompt === prompt) {
     const refreshed: ExpertProfile = {
@@ -385,6 +490,7 @@ export async function compileExpertFromSkill(
       allowedTools: skill.tools,
       triggers: skill.triggers,
       model: skill.model || existing.model,
+      cases,
       updatedAt: now,
     }
     saveExpert(refreshed)
@@ -405,6 +511,7 @@ export async function compileExpertFromSkill(
     createdAt: existing?.createdAt || now,
     updatedAt: now,
     promptNote,
+    cases,
     history: existing
       ? [
           ...existing.history,
@@ -421,16 +528,10 @@ export async function compileExpertFromSkill(
   return profile
 }
 
-/**
- * 用最近对话/用户补充经验迭代专家手册（一步一步养专家）：
- * 保留有效部分 + 吸收本次暴露的经验/纠偏，产出新版本；旧版进 history 可回滚。
- */
-export async function refineExpert(
-  expertId: string,
-  opts: RefineOptions = {}
-): Promise<ExpertProfile> {
-  const expert = getExpert(expertId)
-  if (!expert) throw new Error(`未找到专家：${expertId}`)
+async function proposeRefinement(
+  expert: ExpertProfile,
+  opts: RefineOptions
+): Promise<{ prompt: string; note: string }> {
   if (!opts.llm || !opts.llm.provider || !opts.llm.model) {
     throw new Error('进化专家需要完整的 LLM 配置（provider/model）')
   }
@@ -463,14 +564,30 @@ export async function refineExpert(
     `请输出完整新版内化手册，严格不超过 ${maxChars} 个字符。`
   const nextPrompt = stripSkillRouting(await runExpertLLM(opts.llm, system, user, maxChars))
   if (!nextPrompt) throw new Error('LLM 未返回可用的内化手册')
-  if (nextPrompt === expert.prompt) return expert
-
-  const now = new Date().toISOString()
   const note =
     opts.note ||
     (opts.notes && opts.notes.trim()
       ? `refine: ${opts.notes.trim().slice(0, 80)}`
-      : `refine from session ${opts.sessionId}`);
+      : `refine from session ${opts.sessionId}`)
+  return { prompt: nextPrompt, note }
+}
+
+/**
+ * 用最近对话/用户补充经验迭代专家手册（一步一步养专家）：
+ * 保留有效部分 + 吸收本次暴露的经验/纠偏，产出新版本；旧版进 history 可回滚。
+ */
+export async function refineExpert(
+  expertId: string,
+  opts: RefineOptions = {}
+): Promise<ExpertProfile> {
+  const expert = getExpert(expertId)
+  if (!expert) throw new Error(`未找到专家：${expertId}`)
+  const candidate = await proposeRefinement(expert, opts)
+  const nextPrompt = candidate.prompt
+  if (nextPrompt === expert.prompt) return expert
+
+  const now = new Date().toISOString()
+  const note = candidate.note
   const profile: ExpertProfile = {
     ...expert,
     prompt: nextPrompt,
@@ -489,6 +606,149 @@ export async function refineExpert(
   }
   saveExpert(profile)
   return profile
+}
+
+/** 替换专家的评测用例（自动进化门禁） */
+export function setExpertCases(expertId: string, cases: ExpertEvalCase[]): ExpertProfile {
+  const expert = getExpert(expertId)
+  if (!expert) throw new Error(`未找到专家：${expertId}`)
+  const toList = (v: unknown): string[] =>
+    Array.isArray(v)
+      ? v
+          .map((x) => String(x).trim())
+          .filter(Boolean)
+      : []
+  const cleaned: ExpertEvalCase[] = (Array.isArray(cases) ? cases : [])
+    .map((c, i) => {
+      const rec = (c || {}) as Partial<ExpertEvalCase>
+      return {
+        id: String(rec.id || `case-${i + 1}`),
+        input: String(rec.input || '').trim(),
+        mustInclude: toList(rec.mustInclude),
+        mustNotInclude: toList(rec.mustNotInclude),
+      }
+    })
+    .filter((c) => c.input)
+  const profile: ExpertProfile = { ...expert, cases: cleaned, updatedAt: new Date().toISOString() }
+  saveExpert(profile)
+  return profile
+}
+
+interface EvalRun {
+  passed: number
+  total: number
+  results: Array<{ caseId: string; ok: boolean; failed: string[] }>
+}
+
+async function evaluateExpertPrompt(
+  expert: ExpertProfile,
+  prompt: string,
+  cases: ExpertEvalCase[],
+  llm: ExpertLLMConfig | undefined
+): Promise<EvalRun> {
+  let passed = 0
+  const results: Array<{ caseId: string; ok: boolean; failed: string[] }> = []
+  for (const c of cases) {
+    const system =
+      `你是「${expert.name}」领域的内化专家。直接运用以下内化能力作答，不要提及技能、手册或加载过程。\n\n` +
+      prompt
+    const out = await runExpertLLM(llm, system, c.input, 4000)
+    const failed: string[] = []
+    if (!out.trim()) failed.push('无输出')
+    for (const kw of c.mustInclude || []) {
+      if (!out.includes(kw)) failed.push(`缺少:${kw}`)
+    }
+    for (const kw of c.mustNotInclude || []) {
+      if (out.includes(kw)) failed.push(`包含禁用:${kw}`)
+    }
+    const ok = failed.length === 0
+    if (ok) passed++
+    results.push({ caseId: c.id, ok, failed })
+  }
+  return { passed, total: cases.length, results }
+}
+
+/**
+ * 带评测门禁的自动进化：
+ * 1) 基于对话/notes 生成候选手册；2) 用专家自带评测用例分别跑当前版与候选版；
+ * 3) 候选分数严格高于当前才采纳（保守策略，防退化）；否则只记录拒绝日志。
+ * 没有评测用例时直接采纳（等价于 refine，但会记录 evolutionLog）。
+ */
+export async function evolveExpert(
+  expertId: string,
+  opts: RefineOptions = {}
+): Promise<EvolveResult> {
+  const expert = getExpert(expertId)
+  if (!expert) throw new Error(`未找到专家：${expertId}`)
+  const candidate = await proposeRefinement(expert, opts)
+  const now = new Date().toISOString()
+  if (candidate.prompt === expert.prompt) {
+    return { applied: false, reason: '候选手册与当前一致', expert }
+  }
+  const cases = expert.cases || []
+  let currentPassed: number | undefined
+  let candidatePassed: number | undefined
+  let total: number | undefined
+  let reason = '无评测用例，直接采纳'
+  if (cases.length) {
+    const cur = await evaluateExpertPrompt(expert, expert.prompt, cases, opts.llm)
+    const cand = await evaluateExpertPrompt(expert, candidate.prompt, cases, opts.llm)
+    currentPassed = cur.passed
+    candidatePassed = cand.passed
+    total = cases.length
+    if (cand.passed <= cur.passed) {
+      reason =
+        cand.passed < cur.passed
+          ? `评测退步 ${cand.passed}/${total} < ${cur.passed}/${total}，拒绝采纳`
+          : `评测未提升 ${cand.passed}/${total} = ${cur.passed}/${total}，保持当前版本`
+      const log: ExpertEvolutionEntry = {
+        at: now,
+        applied: false,
+        reason,
+        sessionId: opts.sessionId,
+        currentPassed,
+        candidatePassed,
+        total,
+      }
+      const updated: ExpertProfile = {
+        ...expert,
+        evolutionLog: [...(expert.evolutionLog || []), log].slice(-10),
+      }
+      saveExpert(updated)
+      return { applied: false, reason, expert: updated, currentPassed, candidatePassed, total }
+    }
+    reason = `评测 ${cand.passed}/${total} > ${cur.passed}/${total}，采纳`
+  }
+  const profile: ExpertProfile = {
+    ...expert,
+    prompt: candidate.prompt,
+    version: expert.version + 1,
+    updatedAt: now,
+    promptNote: candidate.note,
+    history: [
+      ...expert.history,
+      {
+        version: expert.version,
+        at: expert.updatedAt,
+        note: expert.promptNote,
+        prompt: expert.prompt,
+      },
+    ].slice(-MAX_HISTORY),
+    evolutionLog: [
+      ...(expert.evolutionLog || []),
+      {
+        at: now,
+        applied: true,
+        reason,
+        sessionId: opts.sessionId,
+        currentPassed,
+        candidatePassed,
+        total,
+      },
+    ].slice(-10),
+  }
+  saveExpert(profile)
+  return { applied: true, reason, expert: profile, currentPassed, candidatePassed, total }
 }
 
 /** 回滚到历史版本（生成一个新版本，便于继续向前演进） */

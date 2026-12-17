@@ -7,6 +7,7 @@ import {
   compileExpert,
   refineExpert,
   rollbackExpert,
+  evolveExpert,
 } from '../../api'
 
 export interface SkillTabProps {
@@ -115,6 +116,36 @@ export function SkillTab({ config, setConfig, skills }: SkillTabProps) {
     }
   }
 
+  const handleEvolve = async (expert: ExpertInfo) => {
+    if (!llm || !llm.provider || !llm.model) {
+      setMessage('请先在「模型」页配置模型，再进化专家')
+      return
+    }
+    if (!config.sessionId && !notes.trim()) {
+      setMessage('当前没有对话记录，请先写一段补充经验再进化')
+      return
+    }
+    setBusy(`evolve:${expert.id}`)
+    setMessage('')
+    try {
+      const res = await evolveExpert(expert.id, {
+        llm,
+        sessionId: config.sessionId || undefined,
+        notes: notes.trim() || undefined,
+      })
+      await refreshExperts()
+      setMessage(
+        res.applied
+          ? `评测进化已采纳：${expert.name} v${res.expert.version}（${res.reason}）`
+          : `候选未采纳：${res.reason}`
+      )
+    } catch (e) {
+      setMessage('评测进化失败：' + (e instanceof Error ? e.message : String(e)))
+    } finally {
+      setBusy(null)
+    }
+  }
+
   return (
     <div className="space-y-3">
       <div className="text-xs font-medium" style={{ color: 'var(--text-tertiary)' }}>
@@ -135,6 +166,16 @@ export function SkillTab({ config, setConfig, skills }: SkillTabProps) {
                 <div style={{ color: 'var(--text-tertiary)' }}>
                   v{activeExpert.version} · 手册 {activeExpert.prompt.length} 字 ·{' '}
                   {activeExpert.promptNote || '内化'}
+                </div>
+                <div style={{ color: 'var(--text-tertiary)' }}>
+                  评测用例 {activeExpert.cases?.length || 0} 条
+                  {activeExpert.evolutionLog?.length
+                    ? ` · 最近进化：${
+                        activeExpert.evolutionLog[activeExpert.evolutionLog.length - 1].applied
+                          ? '已采纳'
+                          : '已拒绝'
+                      }（${activeExpert.evolutionLog[activeExpert.evolutionLog.length - 1].reason}）`
+                    : ''}
                 </div>
               </div>
               <button
@@ -159,6 +200,16 @@ export function SkillTab({ config, setConfig, skills }: SkillTabProps) {
                 {activeExpert.prompt}
               </pre>
             </details>
+            <label className="flex items-start gap-1.5 pt-1 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={config.expertAutoEvolve}
+                onChange={(e) => setConfig({ expertAutoEvolve: e.target.checked })}
+              />
+              <span style={{ color: 'var(--text-secondary)' }}>
+                自动进化：对话出现错误/用户纠正信号时后台带评测门禁进化（需已有评测用例）
+              </span>
+            </label>
           </>
         ) : (
           <div style={{ color: 'var(--text-tertiary)' }}>
@@ -225,6 +276,9 @@ export function SkillTab({ config, setConfig, skills }: SkillTabProps) {
             {expert && (
               <div className="mt-1 opacity-70 text-[10px]">
                 {expert.prompt.length} 字 · 更新 {expert.updatedAt.slice(0, 10)}
+                {expert.cases?.length
+                  ? ` · 评测用例 ${expert.cases.length} 条`
+                  : ' · 暂无评测用例（LLM 重新内化会自动出题）'}
               </div>
             )}
             <div className="flex flex-wrap gap-1.5 mt-2">
@@ -263,6 +317,19 @@ export function SkillTab({ config, setConfig, skills }: SkillTabProps) {
                   }}
                 >
                   {busy === `refine:${expert.id}` ? '进化中…' : '用对话进化'}
+                </button>
+              )}
+              {expert && (
+                <button
+                  onClick={() => handleEvolve(expert)}
+                  disabled={busy !== null}
+                  className="px-2 py-1 rounded-lg disabled:opacity-50"
+                  style={{
+                    background: isActive ? 'rgba(255,255,255,0.2)' : 'var(--bg-secondary)',
+                    color: isActive ? '#fff' : 'var(--text)',
+                  }}
+                >
+                  {busy === `evolve:${expert.id}` ? '评测中…' : '评测进化'}
                 </button>
               )}
             </div>

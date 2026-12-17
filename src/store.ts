@@ -53,6 +53,8 @@ export interface AppConfig {
   activeSkills: string[]
   /** 当前内化专家 id（单一专家；非空时后端忽略 activeSkills 并注入内化手册） */
   expertId: string
+  /** 专家自动进化：对话出现错误/用户纠正信号时后台带评测门禁进化（需专家有评测用例） */
+  expertAutoEvolve: boolean
   systemPrompt: string
   roleId: string | null
   models: ModelEntry[]
@@ -98,6 +100,7 @@ function defaultConfig(): AppConfig {
     webWorkspace: '',
     activeSkills: [],
     expertId: '',
+    expertAutoEvolve: false,
     systemPrompt: '',
     roleId: null,
     models: [],

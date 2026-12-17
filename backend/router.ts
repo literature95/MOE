@@ -28,8 +28,10 @@ import {
   refineExpert,
   rollbackExpert,
   deleteExpert,
+  evolveExpert,
+  setExpertCases,
 } from './experts/manager'
-import type { ExpertLLMConfig } from './experts/manager'
+import type { ExpertLLMConfig, ExpertEvalCase } from './experts/manager'
 import { respondPermission, getPermissionManager } from './permissions'
 import { releasePlanState } from './tools/plan-mode'
 import { getResumeStatus, clearActiveTurn } from './store/session'
@@ -248,6 +250,7 @@ async function dispatch(req: DispatchRequest): Promise<DispatchResult> {
       llm?: ExpertLLMConfig
       use_llm?: boolean
       max_chars?: number
+      generate_cases?: boolean
     }
     const skillName = String(b.skill_name || '').trim()
     if (!skillName) return { status: 200, data: { ok: false, error: 'skill_name required' } }
@@ -256,6 +259,7 @@ async function dispatch(req: DispatchRequest): Promise<DispatchResult> {
         useLLM: b.use_llm !== false,
         llm: b.llm,
         maxChars: typeof b.max_chars === 'number' ? b.max_chars : undefined,
+        generateCases: b.generate_cases !== false,
       })
       return { status: 200, data: { ok: true, expert } }
     } catch (e) {
@@ -290,6 +294,37 @@ async function dispatch(req: DispatchRequest): Promise<DispatchResult> {
     }
     try {
       const expert = rollbackExpert(String(b.expert_id), Number(b.version))
+      return { status: 200, data: { ok: true, expert } }
+    } catch (e) {
+      return { status: 200, data: { ok: false, error: String((e as Error).message || e) } }
+    }
+  }
+  if (p === '/api/experts/evolve' && method === 'POST') {
+    const b = (body || {}) as {
+      expert_id?: string
+      session_id?: string
+      notes?: string
+      llm?: ExpertLLMConfig
+      max_chars?: number
+    }
+    if (!b.expert_id) return { status: 200, data: { ok: false, error: 'expert_id required' } }
+    try {
+      const result = await evolveExpert(String(b.expert_id), {
+        llm: b.llm,
+        sessionId: b.session_id || undefined,
+        notes: b.notes || undefined,
+        maxChars: typeof b.max_chars === 'number' ? b.max_chars : undefined,
+      })
+      return { status: 200, data: { ok: true, ...result } }
+    } catch (e) {
+      return { status: 200, data: { ok: false, error: String((e as Error).message || e) } }
+    }
+  }
+  if (p === '/api/experts/cases' && method === 'POST') {
+    const b = (body || {}) as { expert_id?: string; cases?: ExpertEvalCase[] }
+    if (!b.expert_id) return { status: 200, data: { ok: false, error: 'expert_id required' } }
+    try {
+      const expert = setExpertCases(String(b.expert_id), Array.isArray(b.cases) ? b.cases : [])
       return { status: 200, data: { ok: true, expert } }
     } catch (e) {
       return { status: 200, data: { ok: false, error: String((e as Error).message || e) } }

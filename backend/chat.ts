@@ -10,7 +10,7 @@ import type { LLMUsage } from './models/llm'
 import type { SessionUsageSummary } from './types'
 import { loadSkillsFromDir, matchTriggers, buildSystemPrompt, buildExpertSystemPrompt } from './skills/manager'
 import type { Skill } from './skills/manager'
-import { getExpert } from './experts/manager'
+import { getExpert, evolveExpert } from './experts/manager'
 import { loadMessages, toUsageInfo } from './store/memory'
 import type { ChatMessage } from './store/memory'
 import { saveActiveTurn, saveTurn, saveSummary, saveSessionUsage, savePermissionMode, getResumeStatus, readSessionFile } from './store/session'
@@ -43,6 +43,8 @@ interface ChatConfig {
   active_skills?: string[]
   /** 专家 id（单一内化专家；设置后忽略 active_skills 与 triggers，不再注入 skill_* 工具） */
   expert_id?: string
+  /** 专家自动进化：对话出现错误/纠正信号时，后台用评测门禁尝试进化（需专家已有评测用例） */
+  expert_auto_evolve?: boolean
   system_prompt?: string
   memory_mode?: string
   memory_turns?: number
@@ -67,6 +69,8 @@ const TRUNCATED_TOOL_FAILURE = '响应达到输出上限，参数可能不完整
 const NOTA_TOOL_DENIED = '工具调用被 Nota hook 拦截'
 const MAX_OUTPUT_TOKENS = 65536
 const DEFAULT_MAX_TURNS = 100
+// 用户纠正/不满信号（触发专家自动进化；是否真的采纳仍由评测门禁决定）
+const EXPERT_CORRECTION_RE = /(不对|错了|不是这样|应该是|纠正|重新|重做|别这样|不要这样|不好|修正|改一下)/
 
 interface WireToolCall {
   id: string
@@ -350,6 +354,35 @@ async function* streamChat(
   const batchTools = [...baseBatchTools, agentTool]
   const abortSignal = signal || new AbortController().signal
   let upgradedMaxTokens = false
+
+  // 专家自动进化（后台、不阻塞当前流）：仅在出现错误或用户纠正信号时触发，
+  // 且必须已有评测用例（无用例不做无门禁的自动改提示词）；结果写入 evolutionLog。
+  const maybeAutoEvolve = (reason: string): void => {
+    if (!expertProfile || !config.expert_auto_evolve) return
+    if (!expertProfile.cases?.length) {
+      console.log(`[expert] auto-evolve skipped (no eval cases): ${reason}`)
+      return
+    }
+    if (!config.provider || !llmConfig.model) return
+    void evolveExpert(expertProfile.id, {
+      llm: {
+        provider: config.provider,
+        base_url: config.base_url,
+        api_key: config.api_key,
+        model: llmConfig.model,
+        temperature: config.temperature,
+      },
+      sessionId: finalSessionId,
+    })
+      .then((r) => {
+        console.log(
+          `[expert] auto-evolve (${reason}): applied=${r.applied} reason=${r.reason}${
+            r.total ? ` score=${r.candidatePassed}/${r.total} vs ${r.currentPassed}/${r.total}` : ''
+          }`
+        )
+      })
+      .catch((e) => console.warn('[expert] auto-evolve failed:', (e as Error).message))
+  }
 
   // §10 Layer 5 权限：permission_request 事件先入队，在 yield 点整体冲刷（先弹窗后执行）
   const permissionQueue: ChatEvent[] = []
@@ -846,6 +879,7 @@ async function* streamChat(
     } else if (runError) {
       console.error('[chat] error:', runError)
       yield { type: 'error', message: runError }
+      maybeAutoEvolve('error')
     } else {
       // T2.5：收尾不再 saveMessages 原子重写覆盖——saveTurn 已 append 完整 turn 事件
       // （含 tool_calls / tool_result 工具痕迹，过滤首条 system）；旧版 saveMessages 会把
@@ -864,6 +898,7 @@ async function* streamChat(
           yield { type: 'choices', choices }
         }
       }
+      if (EXPERT_CORRECTION_RE.test(message)) maybeAutoEvolve('user-correction')
       yield { type: 'done', usage: sessionUsage ? toUsageInfo(sessionUsage) : undefined }
     }
   } catch (e) {

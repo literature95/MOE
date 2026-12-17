@@ -268,6 +268,23 @@ export async function fetchSkills(): Promise<Skill[]> {
 
 // ============ 专家内化（技能作为训练数据 → 内化手册注入系统提示）============
 
+export interface ExpertEvalCase {
+  id?: string
+  input: string
+  mustInclude?: string[]
+  mustNotInclude?: string[]
+}
+
+export interface ExpertEvolutionLog {
+  at: string
+  applied: boolean
+  reason: string
+  sessionId?: string
+  currentPassed?: number
+  candidatePassed?: number
+  total?: number
+}
+
 export interface ExpertInfo {
   id: string
   name: string
@@ -283,6 +300,8 @@ export interface ExpertInfo {
   updatedAt: string
   promptNote?: string
   history?: Array<{ version: number; at: string; note: string }>
+  cases?: ExpertEvalCase[]
+  evolutionLog?: ExpertEvolutionLog[]
 }
 
 export interface ExpertLLMRequest {
@@ -345,6 +364,60 @@ export async function rollbackExpert(expertId: string, version: number): Promise
     { body: { expert_id: expertId, version } }
   )
   if (!data.ok || !data.expert) throw new Error(data.error || '回滚失败')
+  return data.expert
+}
+
+/** 带评测门禁的进化：候选手册需在专家自带评测用例上严格优于当前版才会被采纳 */
+export async function evolveExpert(
+  expertId: string,
+  opts: { llm: ExpertLLMRequest; sessionId?: string; notes?: string; maxChars?: number }
+): Promise<{
+  applied: boolean
+  reason: string
+  expert: ExpertInfo
+  currentPassed?: number
+  candidatePassed?: number
+  total?: number
+}> {
+  const data = await request<{
+    ok?: boolean
+    error?: string
+    applied?: boolean
+    reason?: string
+    expert?: ExpertInfo
+    currentPassed?: number
+    candidatePassed?: number
+    total?: number
+  }>('POST', '/api/experts/evolve', {
+    body: {
+      expert_id: expertId,
+      llm: opts.llm,
+      session_id: opts.sessionId,
+      notes: opts.notes,
+      max_chars: opts.maxChars,
+    },
+  })
+  if (!data.ok || !data.expert) throw new Error(data.error || '进化失败')
+  return {
+    applied: !!data.applied,
+    reason: data.reason || '',
+    expert: data.expert,
+    currentPassed: data.currentPassed,
+    candidatePassed: data.candidatePassed,
+    total: data.total,
+  }
+}
+
+export async function saveExpertCases(
+  expertId: string,
+  cases: ExpertEvalCase[]
+): Promise<ExpertInfo> {
+  const data = await request<{ ok?: boolean; expert?: ExpertInfo; error?: string }>(
+    'POST',
+    '/api/experts/cases',
+    { body: { expert_id: expertId, cases } }
+  )
+  if (!data.ok || !data.expert) throw new Error(data.error || '保存评测用例失败')
   return data.expert
 }
 
