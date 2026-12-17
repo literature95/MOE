@@ -141,10 +141,10 @@ npm run dev
 ```bash
 npm install
 npm run dev:electron        # 自动 build:backend + build:electron → spawn daemon → 开窗
-# 启动后弹出设置向导（每次启动都弹）→ 选模型/角色/记忆/技能 → 点完成进入主界面 → 发消息
+# 首次启动（未完成引导且尚无模型）弹出设置向导 → 选模型/角色/记忆/技能 → 点完成进入主界面 → 发消息
 ```
 
-> **首向导行为**：`src/App.tsx` 中 `showSetup` 初值为 `true`，每次启动都弹出 4 步向导（模型 → 角色 → 记忆 → 技能），用户点「完成」后关闭进入主界面。向导用于快速引导新用户配置，已配置的用户可快速点完跳过。
+> **首向导行为**：`src/App.tsx` 只在「后端就绪 + 配置已 bootstrap + `setupCompleted=false` + `models` 为空」时自动弹出 4 步向导（模型 → 角色 → 记忆 → 技能）；点「开始使用」会写入 `setupCompleted=true` 并在后续启动直接进入主界面。已有模型配置的老用户不再被向导挡住。后端连接/配置拉取期间显示加载态，`ChatPage` 在两端就绪后才挂载（避免技能/历史请求打空）。
 
 > **模型选中态**：Step 0「已有模型」列表点击某条卡片后，`selectedModelId` 标记当前选中项，卡片背景变蓝（`var(--accent)` #6366f1）、边框同色、文字反白，便于辨识当前正在编辑的模型；未选中项保持默认卡片色（`var(--card-bg)`）。
 
@@ -290,6 +290,8 @@ function configureDispatcher(config?: { proxy?; connectTimeout?; headersTimeout?
 | `error`      | `message`      | 错误（流不中断，继续可收）        |
 | `done`       | —              | 流结束                            |
 
+> **实时流式**：后端 `streamChat`/`runTurn` 逐 token 直通（`forward`/`drain` 实时转发，不再 `collect` 缓冲整轮响应），HTTP SSE 首帧 `flushHeaders()+setNoDelay(true)`；前端按 `requestAnimationFrame` 批量合并 token 刷新、`MessageBubble`/侧边面板 `memo` 隔离重渲染，仅贴底时自动滚动（用户上翻查看历史不打断）。
+
 ---
 
 ## 6. 行为限制与失败模式
@@ -340,7 +342,7 @@ function configureDispatcher(config?: { proxy?; connectTimeout?; headersTimeout?
 - **供应链硬化**（对齐 Pi 工程纪律）：直接依赖全部精确锁定（`.npmrc` `save-exact=true`，无 `^`/`~`）；`package-lock.json` 是依赖事实基准；`.npmrc` 另设 `min-release-age=2` 拒绝解析"同日发布"的依赖（npm 11 会提示 Unknown config 属正常，行为仍生效）
 - **lockfile 闸门**：暂存 `package-lock.json` 提交时若无 `MOE_ALLOW_LOCKFILE_CHANGE=1` 环境变量则直接拒绝，依赖变更必须有意识提交
 - **hooks 换行**：`.gitattributes` 强制钩子脚本 LF（`eol=lf`），防止 Windows 检出 CRLF 破坏 `/bin/sh`
-- 仓库已配置版本化 pre-commit 钩子（`scripts/hooks/pre-commit`），提交前自动执行 `check:lockfile` + `check:providers`（seed 与生成产物一致性）+ `build:backend` + 全量测试套件（`test.js` 532 断言 + `verify-tools.js` 286 断言，共 818）+ `check-readme-numbers`（文档断言数门禁，P1-5）
+- 仓库已配置版本化 pre-commit 钩子（`scripts/hooks/pre-commit`），提交前自动执行 `check:lockfile` + `check:providers`（seed 与生成产物一致性）+ `build:backend` + 全量测试套件（`test.js` 536 断言 + `verify-tools.js` 286 断言，共 822）+ `check-readme-numbers`（文档断言数门禁，P1-5）
 - 启用方式（克隆后执行一次）：`git config core.hooksPath scripts/hooks`
 - 目的：杜绝修订记录"全绿"声明与实际测试结果脱节（历史教训见 TURN-BASED-LOOP.md §20 "修复"行）
 
@@ -442,7 +444,7 @@ MOE/
 │   ├── webview-inject.ts   # 网页视图工具栏注入脚本（@ts-nocheck，纯字符串生成器）
 │   └── webview-preload.ts  # 网页视图 preload（选择器/元素拾取）
 ├── src/                    # React 前端
-│   ├── App.tsx             # 根组件 + 启动设置向导（每次启动弹出，点完成关闭）
+│   ├── App.tsx             # 根组件 + 首次启动向导（已有模型配置时自动跳过）+ 后端就绪门控
 │   ├── api.ts              # API 客户端：isIPCMode 检测，IPC/HTTP 双通道统一 request<T>
 │   ├── electron.d.ts       # window.electronAPI 全局类型声明（ElectronApi 接口）
 │   ├── store.ts            # Zustand 状态管理
@@ -502,7 +504,7 @@ MOE/
 │   ├── hooks/
 │   │   ├── postSamplingHooks.ts  # T1.3 采样后副动作注册表（记忆提取/摘要/审计，失败隔离）
 │   │   └── nota.ts         # Nota 生命周期钩子：三语义执行器（emit 通知 / serial 决策链 / waterfall 值链）
-│   ├── test.ts             # 后端冒烟测试脚本（532 断言）
+│   ├── test.ts             # 后端冒烟测试脚本（536 断言）
 │   ├── verify-tools.ts     # 工具适配验证脚本（286 断言：元数据一致性 + 动态注册 + 落盘 + MCP 端到端）
 │   └── vendor/cbor/        # CBOR 编解码（pi 项目严格 RFC 8949 子集，MIT，零依赖）
 │       ├── encoder.ts

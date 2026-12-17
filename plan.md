@@ -295,3 +295,13 @@
 **待执行子步骤**：T2.2a–f（见上方子步骤表）。
 
 **遗留问题收尾**：plan.md 原「遗留问题」中"memory_mode 的 basic 与 summary 尚未区分——待 T2.1/T2.2 深化"一项，T2.1 已完成 basic/summary 区分（[36] 段断言），本条标注为已解决；T2.2 不再涉及 memory_mode 区分。
+
+---
+
+### 交互体验 / 零延迟优化（2026-12-17）
+
+- **实时流式修复**：`backend/chat.ts` 与 `backend/agent.ts` 移除 `collect()` 整轮缓冲，改为 `forward`/`drain` 逐 token 转发（首 token 不再等待整轮生成完成）；HTTP SSE 增加 `flushHeaders()` + `setNoDelay(true)` + `X-Accel-Buffering: no`。
+- **启动体验**：`src/App.tsx` 启动向导仅在首次（`setupCompleted=false` 且无模型）自动弹出，已有模型配置的老用户直接进入主界面；`ChatPage` 在后端就绪 + 配置 bootstrap 完成后才挂载；健康检查轮询 1s → 250ms。
+- **渲染与交互**：`ChatPage` 改逐字段 store 订阅 + token rAF 批处理 + 贴底滚动（用户上翻不抢滚动）；面板组件 `memo` 隔离；`InputArea` 修复无响应的权限按钮（显示实际权限模式并打开设置）与 `+` 按钮（打开工作区）、占位文案去掉未实现的 `/` 指令。
+- **类型修复**：`src/electron.d.ts` 补 `webview.setVisible`/`onZoomChanged`/`open(): Promise<void>`，`BrowserPanel` 可选链修复（前端 `tsc --noEmit` 恢复 0 错）。
+- **验证**：`test.ts` 新增 [50] 流式实时性 4 断言；`test.js` 536 通过 0 失败；`verify-tools.js` 286 通过 0 失败；三处 `tsc --noEmit` 全部 0 错；`npm run lint` 0 error（17 存量 warning）。

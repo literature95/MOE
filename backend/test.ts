@@ -2957,6 +2957,63 @@ async function main(): Promise<void> {
     '装配后 config 可被 streamChat 循环消费'
   )
 
+  // [50] 流式实时性：token 按到达节奏逐 token 上送，不缓冲整轮响应
+  console.log('\n[50] 流式实时性')
+  let liveResponseDone = false
+  const liveServer = http.createServer((_req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+    res.write(
+      'data: ' +
+        JSON.stringify({ choices: [{ index: 0, delta: { content: 'A' }, finish_reason: null }] }) +
+        '\n\n'
+    )
+    setTimeout(() => {
+      res.write(
+        'data: ' +
+          JSON.stringify({
+            choices: [{ index: 0, delta: { content: 'B' }, finish_reason: null }],
+          }) +
+          '\n\n'
+      )
+      res.write(
+        'data: ' + JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] }) + '\n\n'
+      )
+      res.end()
+      liveResponseDone = true
+    }, 300)
+  })
+  await new Promise<void>((r) => liveServer.listen(0, '127.0.0.1', r))
+  const liveUrl = `http://127.0.0.1:${(liveServer.address() as { port: number }).port}`
+  const liveCfg = buildChatConfig({
+    provider: 'openai',
+    base_url: liveUrl,
+    api_key: 'mock',
+    model: 'mock-model',
+    memory_mode: 'off',
+  })
+  const liveSid = 'live-' + Date.now()
+  const liveArrivals: Array<{ content: string; at: number; serverDone: boolean }> = []
+  let liveDone = false
+  for await (const evt of streamChat('hi', liveSid, liveCfg, new AbortController().signal)) {
+    if (evt.type === 'token') {
+      liveArrivals.push({ content: evt.content, at: Date.now(), serverDone: liveResponseDone })
+    }
+    if (evt.type === 'done') liveDone = true
+  }
+  assert(liveArrivals.length === 2, '两个 token 事件都被转发')
+  assert(
+    liveArrivals[0]?.content === 'A' && liveArrivals[0]?.serverDone === false,
+    '首 token 在 LLM 响应完成前到达客户端（实时流式，不缓冲整轮）'
+  )
+  assert(
+    liveArrivals[1]?.content === 'B' && liveArrivals[1].at - liveArrivals[0].at >= 150,
+    '后续 token 按到达节奏增量下发'
+  )
+  assert(liveDone, '流正常以 done 结束')
+  const liveFile = sessionPath(liveSid)
+  if (fs.existsSync(liveFile)) fs.rmSync(liveFile, { force: true })
+  await new Promise<void>((r) => liveServer.close(() => r()))
+
   // 清理
   try {
     fs.rmSync(tmpDir, { recursive: true })

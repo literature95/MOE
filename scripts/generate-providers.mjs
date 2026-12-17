@@ -256,7 +256,9 @@ async function main() {
   if (checkMode) {
     let current = ''
     try {
-      current = readFileSync(OUT_FILE, 'utf-8')
+      // Windows 检出（core.autocrlf=true）会把生成文件转成 CRLF；比较前统一为 LF，
+      // 避免行尾差异被误报为「seed 改动未重新生成」而卡住 pre-commit。
+      current = readFileSync(OUT_FILE, 'utf-8').replace(/\r\n/g, '\n')
     } catch {
       current = ''
     }

@@ -39,6 +39,12 @@ export function InputArea({
   onToggleWebview,
 }: InputAreaProps) {
   const modelPickerRef = useRef<HTMLDivElement>(null)
+  const permissionLabels: Record<AppConfig['permissionMode'], string> = {
+    default: '逐条询问',
+    auto: '自动放行',
+    bypass: '全部放行',
+    plan: '计划模式',
+  }
 
   useEffect(() => {
     if (!showModelPicker) return
@@ -68,7 +74,7 @@ export function InputArea({
               onChange={(e) => setInputText(e.target.value)}
               onKeyDown={handleKeyDown}
               rows={2}
-              placeholder="今天帮你做些什么？ @ 引用对话文件，/ 调用技能与指令"
+              placeholder="输入消息，Enter 发送，Shift+Enter 换行"
               className="w-full text-sm bg-transparent resize-none text-left leading-relaxed focus:outline-none focus:ring-0 focus:border-transparent"
               style={{
                 color: 'var(--text)',
@@ -84,9 +90,10 @@ export function InputArea({
           <div className="flex items-center justify-between px-3 py-2">
             {/* 添加按钮 */}
             <button
-              onClick={() => {}}
+              onClick={onOpenEnvironment}
               className="shrink-0 w-8 h-8 rounded-xl transition-all hover:opacity-70 flex items-center justify-center"
               style={{ background: 'var(--bg-secondary)', color: 'var(--text-tertiary)' }}
+              title="打开工作区文件"
             >
               <span className="text-lg font-medium">+</span>
             </button>
@@ -154,12 +161,13 @@ export function InputArea({
             </span>
           </button>
           <button
-            onClick={() => {}}
+            onClick={onOpenSettings}
             className="shrink-0 px-3 py-1.5 rounded-lg text-xs transition-all hover:opacity-70 flex items-center gap-1.5"
             style={{ background: 'var(--bg-secondary)', color: 'var(--text-tertiary)' }}
+            title="点击打开权限设置"
           >
             <span>🔒</span>
-            <span>默认权限</span>
+            <span>{permissionLabels[config.permissionMode] || '逐条询问'}</span>
           </button>
         </div>
 

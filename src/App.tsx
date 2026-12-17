@@ -16,8 +16,12 @@ import ChatPage from './pages/ChatPage'
 export default function App() {
   const { dark, backendReady, setBackendReady, config, setConfig, bootstrapped, bootstrapConfig } =
     useStore()
-  // 每次启动都弹首向导，用户点「完成」后关闭（恢复重构前行为）
-  const [showSetup, setShowSetup] = useState(true)
+  // 启动向导只在首次（未完成引导且没有任何模型）自动弹出；
+  // 已完成引导或已有模型配置时直接进入主界面，不再每次启动都挡住用户。
+  const [setupDismissed, setSetupDismissed] = useState(false)
+  const bootReady = backendReady && bootstrapped
+  const showSetup =
+    bootReady && !config.setupCompleted && config.models.length === 0 && !setupDismissed
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', dark)
@@ -32,7 +36,8 @@ export default function App() {
           setBackendReady(true)
           return
         }
-        await new Promise((r) => setTimeout(r, 1000))
+        // 快速轮询（250ms）：后端通常几十到几百毫秒内就绪，避免首屏空等 1 秒
+        await new Promise((r) => setTimeout(r, 250))
       }
     }
     poll()
@@ -67,26 +72,31 @@ export default function App() {
   return (
     <div className="h-full w-full flex flex-col" style={{ background: 'var(--bg)' }}>
       <div className="flex-1 min-h-0 overflow-hidden">
-        <ChatPage />
-      </div>
-      {showSetup && (
-        <FirstTimeSetup config={config} setConfig={setConfig} onDone={() => setShowSetup(false)} />
-      )}
-      {!showSetup && !backendReady && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center"
-          style={{ background: 'var(--bg)' }}
-        >
-          <div className="text-center space-y-3">
-            <div
-              className="w-6 h-6 border-2 border-t-transparent rounded-full animate-spin mx-auto"
-              style={{ borderColor: 'var(--accent)', borderTopColor: 'transparent' }}
-            />
-            <div className="text-sm" style={{ color: 'var(--text-tertiary)' }}>
-              后端连接中...
+        {bootReady ? (
+          <ChatPage />
+        ) : (
+          <div className="h-full w-full flex items-center justify-center">
+            <div className="text-center space-y-3">
+              <div
+                className="w-6 h-6 border-2 border-t-transparent rounded-full animate-spin mx-auto"
+                style={{ borderColor: 'var(--accent)', borderTopColor: 'transparent' }}
+              />
+              <div className="text-sm" style={{ color: 'var(--text-tertiary)' }}>
+                后端连接中...
+              </div>
             </div>
           </div>
-        </div>
+        )}
+      </div>
+      {showSetup && (
+        <FirstTimeSetup
+          config={config}
+          setConfig={setConfig}
+          onDone={() => {
+            setConfig({ setupCompleted: true })
+            setSetupDismissed(true)
+          }}
+        />
       )}
     </div>
   )

@@ -65,7 +65,7 @@ export function BrowserPanel({ url, onClose, appendToInput }: BrowserPanelProps)
     document.body.style.cursor = 'col-resize'
     document.body.style.userSelect = 'none'
     // 隐藏原生 WebContentsView：否则它拦截鼠标事件，document 上的 mousemove/mouseup 收不到
-    if (isElectronEnv) window.electronAPI?.webview.setVisible(false)
+    if (isElectronEnv) window.electronAPI?.webview?.setVisible(false)
     document.addEventListener('mousemove', onResizeMove)
     document.addEventListener('mouseup', onResizeEnd)
     // 鼠标拖出窗口时 mouseup 可能丢失 → blur 兜底结束拖拽并恢复视图
@@ -89,7 +89,7 @@ export function BrowserPanel({ url, onClose, appendToInput }: BrowserPanelProps)
     document.removeEventListener('mouseup', onResizeEnd)
     window.removeEventListener('blur', onResizeEnd)
     // 恢复视图：ResizeObserver 随后把新 bounds 同步给主进程
-    if (isElectronEnv) window.electronAPI?.webview.setVisible(true)
+    if (isElectronEnv) window.electronAPI?.webview?.setVisible(true)
   }
 
   useEffect(() => {
@@ -110,13 +110,13 @@ export function BrowserPanel({ url, onClose, appendToInput }: BrowserPanelProps)
   // 缩放同步到 WebContentsView（Electron 模式，走主进程 setZoomFactor）
   useEffect(() => {
     if (!isElectronEnv) return
-    window.electronAPI?.webview.setZoom(zoom)
+    window.electronAPI?.webview?.setZoom(zoom)
   }, [zoom, isElectronEnv])
 
   // Electron 模式：页面内 Ctrl+滚轮（webview-preload 捕获 → 主进程缩放）→ 回传同步 UI 显示
   useEffect(() => {
     if (!isElectronEnv) return
-    return window.electronAPI?.webview.onZoomChanged((factor) => {
+    return window.electronAPI?.webview?.onZoomChanged((factor) => {
       if (typeof factor === 'number' && factor > 0) setZoom(factor)
     })
   }, [isElectronEnv])
@@ -186,7 +186,7 @@ export function BrowserPanel({ url, onClose, appendToInput }: BrowserPanelProps)
     // Electron：命令式导航（主进程 WebContentsView，setBounds 精确控制内部视口）
     if (isElectronEnv) {
       lastNavUrlRef.current = target
-      window.electronAPI?.webview.navigate(target)
+      window.electronAPI?.webview?.navigate(target)
     }
   }, [isElectronEnv])
 
@@ -204,7 +204,7 @@ export function BrowserPanel({ url, onClose, appendToInput }: BrowserPanelProps)
     if (!content) return
 
     let closed = false
-    let offNav: (() => void) | null = null
+    let offNav: (() => void) | undefined
     let resizeObserver: ResizeObserver | null = null
 
     // 内容区左侧保留 8px 给拖拽手柄（WebContentsView 从手柄右侧开始，避免把手柄盖住）
@@ -226,13 +226,16 @@ export function BrowserPanel({ url, onClose, appendToInput }: BrowserPanelProps)
       pendingUrlRef.current = null
       lastNavUrlRef.current = initUrl
       // open 完成后再设初始缩放（webView 此时才存在；open 前的 setZoom 会被主进程丢弃）
-      void window.electronAPI?.webview.open(initUrl, computeBounds()).then(() => {
-        if (!closed) window.electronAPI?.webview.setZoom(zoom)
-      })
+      const wv = window.electronAPI?.webview
+      if (wv) {
+        void wv.open(initUrl, computeBounds()).then(() => {
+          if (!closed) wv.setZoom(zoom)
+        })
+      }
       console.log('[BrowserPanel] WebContentsView opened:', initUrl, computeBounds())
 
       // 导航状态回传（主进程 did-navigate / page-title-updated）
-      offNav = window.electronAPI?.webview.onNavigated((data) => {
+      offNav = window.electronAPI?.webview?.onNavigated((data) => {
         const d = data as { url: string; title: string; canGoBack: boolean; canGoForward: boolean }
         if (closed) return
         if (d.url && d.url !== 'about:blank') setAddressBar(d.url)
@@ -244,7 +247,7 @@ export function BrowserPanel({ url, onClose, appendToInput }: BrowserPanelProps)
       // 容器尺寸变化 → 同步 WebContentsView bounds（内部视口随 setBounds 精确更新）
       resizeObserver = new ResizeObserver(() => {
         if (closed) return
-        window.electronAPI?.webview.resize(computeBounds())
+        window.electronAPI?.webview?.resize(computeBounds())
       })
       resizeObserver.observe(content)
     })
@@ -254,7 +257,7 @@ export function BrowserPanel({ url, onClose, appendToInput }: BrowserPanelProps)
       cancelAnimationFrame(frameId)
       offNav?.()
       resizeObserver?.disconnect()
-      window.electronAPI?.webview.close()
+      window.electronAPI?.webview?.close()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isElectronEnv])
@@ -275,7 +278,7 @@ export function BrowserPanel({ url, onClose, appendToInput }: BrowserPanelProps)
 
   const goBack = () => {
     if (isElectronEnv) {
-      window.electronAPI?.webview.goBack()
+      window.electronAPI?.webview?.goBack()
     } else {
       if (historyIndex <= 0) return
       const newIdx = historyIndexRef.current - 1
@@ -287,7 +290,7 @@ export function BrowserPanel({ url, onClose, appendToInput }: BrowserPanelProps)
 
   const goForward = () => {
     if (isElectronEnv) {
-      window.electronAPI?.webview.goForward()
+      window.electronAPI?.webview?.goForward()
     } else {
       if (historyIndex >= historyRef.current.length - 1) return
       const newIdx = historyIndexRef.current + 1
@@ -299,7 +302,7 @@ export function BrowserPanel({ url, onClose, appendToInput }: BrowserPanelProps)
 
   const reload = () => {
     if (isElectronEnv) {
-      window.electronAPI?.webview.reload()
+      window.electronAPI?.webview?.reload()
     } else if (currentUrl) {
       loadUrl(currentUrl, false)
     }

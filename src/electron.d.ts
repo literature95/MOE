@@ -45,7 +45,7 @@ interface WebviewRect {
 }
 
 interface ElectronWebview {
-  open(url: string, bounds: WebviewRect): void
+  open(url: string, bounds: WebviewRect): Promise<void>
   navigate(url: string): void
   setPicker(enabled: boolean): void
   getState(): Promise<{
@@ -61,10 +61,14 @@ interface ElectronWebview {
   onElement(cb: (data: unknown) => void): () => void
   resize(rect: WebviewRect): void
   close(): void
+  // 拖拽面板宽度时临时隐藏原生 WebContentsView，避免它拦截鼠标事件
+  setVisible(visible: boolean): void
   goBack(): void
   goForward(): void
   reload(): void
   setZoom(factor: number): void
+  // 页面内 Ctrl+滚轮缩放后由主进程回传最新缩放系数（同步 UI 显示）
+  onZoomChanged(cb: (factor: number) => void): () => void
 }
 
 // ===== 双通道 API 命名空间（named pipe + CBOR，Electron 模式）=====

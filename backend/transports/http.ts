@@ -94,8 +94,13 @@ function startHttpTransport(port = 8720): http.Server {
             'Content-Type': 'text/event-stream',
             'Cache-Control': 'no-cache',
             Connection: 'keep-alive',
+            // 禁用反向代理缓冲（若部署在 nginx 等之后），确保 token 即刻下发
+            'X-Accel-Buffering': 'no',
             ...CORS_HEADERS,
           })
+          // 零延迟：立即冲刷响应头并禁用 Nagle，首个事件到达客户端不等批次合并
+          res.flushHeaders()
+          res.socket?.setNoDelay(true)
           // §8.3 HTTP 链路：客户端断开 → abort 循环（含进行中的 LLM 请求）
           const controller = new AbortController()
           res.on('close', () => {

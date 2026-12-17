@@ -495,13 +495,12 @@ async function* streamChat(
     return { fullContent, wireCalls, reason }
   }
 
-  // 迭代一个 async generator，转发 yield 并取 return 值
-  async function collect<Y, R>(gen: AsyncGenerator<Y, R>): Promise<{ events: Y[]; value: R }> {
-    const events: Y[] = []
+  // 迭代一个 async generator，实时转发每个 yield（token 立即上送，不等待整轮完成）并取 return 值
+  async function* forward<Y, R>(gen: AsyncGenerator<Y, R>): AsyncGenerator<Y, R> {
     while (true) {
       const it = await gen.next()
-      if (it.done) return { events, value: it.value }
-      events.push(it.value)
+      if (it.done) return it.value
+      yield it.value
     }
   }
 
@@ -519,9 +518,7 @@ async function* streamChat(
         msgs.push({ role: 'user', content: RESUME_META_PROMPT })
       }
       attempt++
-      const outcome = await collect(streamAssistant(msgs))
-      for (const ev of outcome.events) yield ev
-      const r = outcome.value
+      const r = yield* forward(streamAssistant(msgs))
       msgs.push({ role: 'assistant', content: r.fullContent, tool_calls: r.wireCalls.length ? r.wireCalls : undefined })
       if (r.reason !== 'length') return r
     }
@@ -679,9 +676,8 @@ async function* streamChat(
         }
 
         // ③ 流式 LLM 响应（含 stopReason）
-        const outcome = await collect(streamAssistant(messages))
-        for (const ev of outcome.events) yield ev
-        const { fullContent, wireCalls, reason } = outcome.value
+        const outcome = yield* forward(streamAssistant(messages))
+        const { fullContent, wireCalls, reason } = outcome
         yield* flushPartials()
 
         // ④ assistant 消息始终在调用提取前 push（§8.4）
@@ -714,9 +710,7 @@ async function* streamChat(
         // ⑤ length 三级恢复
         let finalCalls = wireCalls
         if (reason === 'length') {
-          const rec = await collect(recoverFromLength(messages))
-          for (const ev of rec.events) yield ev
-          const r = rec.value
+          const r = yield* forward(recoverFromLength(messages))
           if (r.reason === 'aborted') {
             aborted = true
             finishTurn()
