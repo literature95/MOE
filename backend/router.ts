@@ -22,6 +22,14 @@ import { getUsage } from './models/usage'
 import { getLLM } from './models/llm'
 import { loadSkillsFromDir } from './skills/manager'
 import { getSkillsDir } from './paths'
+import {
+  listExperts,
+  compileExpertFromSkill,
+  refineExpert,
+  rollbackExpert,
+  deleteExpert,
+} from './experts/manager'
+import type { ExpertLLMConfig } from './experts/manager'
 import { respondPermission, getPermissionManager } from './permissions'
 import { releasePlanState } from './tools/plan-mode'
 import { getResumeStatus, clearActiveTurn } from './store/session'
@@ -218,6 +226,79 @@ async function dispatch(req: DispatchRequest): Promise<DispatchResult> {
         })),
       },
     }
+  }
+
+  // ===== 专家内化（Expert cultivation）=====
+  // 技能是训练数据；compile 蒸馏成内化手册，refine 用对话/反馈迭代，rollback 回滚。
+  if (p === '/api/experts' && method === 'GET') {
+    return {
+      status: 200,
+      data: {
+        experts: listExperts().map((e) => ({
+          ...e,
+          // 列表不返回历史版本的全文（避免响应过大），只保留版本元数据
+          history: e.history.map((h) => ({ version: h.version, at: h.at, note: h.note })),
+        })),
+      },
+    }
+  }
+  if (p === '/api/experts/compile' && method === 'POST') {
+    const b = (body || {}) as {
+      skill_name?: string
+      llm?: ExpertLLMConfig
+      use_llm?: boolean
+      max_chars?: number
+    }
+    const skillName = String(b.skill_name || '').trim()
+    if (!skillName) return { status: 200, data: { ok: false, error: 'skill_name required' } }
+    try {
+      const expert = await compileExpertFromSkill(skillName, {
+        useLLM: b.use_llm !== false,
+        llm: b.llm,
+        maxChars: typeof b.max_chars === 'number' ? b.max_chars : undefined,
+      })
+      return { status: 200, data: { ok: true, expert } }
+    } catch (e) {
+      return { status: 200, data: { ok: false, error: String((e as Error).message || e) } }
+    }
+  }
+  if (p === '/api/experts/refine' && method === 'POST') {
+    const b = (body || {}) as {
+      expert_id?: string
+      session_id?: string
+      notes?: string
+      llm?: ExpertLLMConfig
+      max_chars?: number
+    }
+    if (!b.expert_id) return { status: 200, data: { ok: false, error: 'expert_id required' } }
+    try {
+      const expert = await refineExpert(String(b.expert_id), {
+        llm: b.llm,
+        sessionId: b.session_id || undefined,
+        notes: b.notes || undefined,
+        maxChars: typeof b.max_chars === 'number' ? b.max_chars : undefined,
+      })
+      return { status: 200, data: { ok: true, expert } }
+    } catch (e) {
+      return { status: 200, data: { ok: false, error: String((e as Error).message || e) } }
+    }
+  }
+  if (p === '/api/experts/rollback' && method === 'POST') {
+    const b = (body || {}) as { expert_id?: string; version?: number }
+    if (!b.expert_id || !Number.isFinite(Number(b.version))) {
+      return { status: 200, data: { ok: false, error: 'expert_id and version required' } }
+    }
+    try {
+      const expert = rollbackExpert(String(b.expert_id), Number(b.version))
+      return { status: 200, data: { ok: true, expert } }
+    } catch (e) {
+      return { status: 200, data: { ok: false, error: String((e as Error).message || e) } }
+    }
+  }
+  if (p === '/api/experts' && method === 'DELETE') {
+    const id = q.id || ''
+    if (!id) return { status: 200, data: { ok: false, error: 'id required' } }
+    return { status: 200, data: { ok: deleteExpert(id) } }
   }
 
   if (p === '/api/models/usage' && method === 'GET') {

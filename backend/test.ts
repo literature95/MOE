@@ -18,6 +18,13 @@ import {
 import type { ChatMessage } from './store/memory'
 import { sessionExists } from './store/memory'
 import { loadSkillsFromDir, matchTriggers, _parseSimpleYaml, buildSystemPrompt } from './skills/manager'
+import {
+  compileExpertFromSkill,
+  refineExpert,
+  rollbackExpert,
+  getExpert,
+  sanitizeExpertId,
+} from './experts/manager'
 import { setWorkspace, executeToolCall as syncExec } from './tools/workspace'
 import {
   executeToolCall as registryExec,
@@ -3013,6 +3020,135 @@ async function main(): Promise<void> {
   const liveFile = sessionPath(liveSid)
   if (fs.existsSync(liveFile)) fs.rmSync(liveFile, { force: true })
   await new Promise<void>((r) => liveServer.close(() => r()))
+
+  // [51] 专家内化：技能作为训练数据 → 内化手册注入系统提示（单一专家，不暴露 skill_*）
+  console.log('\n[51] 专家内化（compile / refine / rollback / 运行时注入）')
+  const prevExpertsDir = process.env.MOE_EXPERTS_DIR
+  const tmpExpertsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'moe-experts-'))
+  process.env.MOE_EXPERTS_DIR = tmpExpertsDir
+  const tmpSkillRoot = path.join(tmpDir, 'expert-skills')
+  const tmpSkillDir = path.join(tmpSkillRoot, 'demo-expert')
+  fs.mkdirSync(path.join(tmpSkillDir, 'references'), { recursive: true })
+  fs.writeFileSync(
+    path.join(tmpSkillDir, 'SKILL.md'),
+      '---\nname: demo-expert\ndescription: 演示专家技能\ntriggers: ["演示触发"]\ntools: [read_file]\n---\n' +
+      '## 引导\n必须先加载 other-skill skill，再开始工作\n\n' +
+      '## 铁规则\n- 必须引用数据来源\n- 禁止编造数字\n\n## 流程\n1. 先列大纲\n2. 再写正文\n\n## 注意\n- 输出使用中文\n'
+  )
+  fs.writeFileSync(path.join(tmpSkillDir, 'references', 'rules.md'), '# 参考规则\n- 额外参考细节')
+
+  const compiled = await compileExpertFromSkill('demo-expert', {
+    useLLM: false,
+    skillsDir: tmpSkillRoot,
+  })
+  assert(
+    compiled.version === 1 && compiled.prompt.includes('必须引用数据来源'),
+    '确定性内化保留核心规则'
+  )
+  assert(
+    !compiled.prompt.includes('加载 other-skill') && !/skill_/i.test(compiled.prompt),
+    '内化时剥离「加载/调用 skill」路由指令（专家不依赖外部技能）'
+  )
+  assert(compiled.prompt.length <= 8000, '内化手册受字符预算约束')
+  assert(compiled.referenceIndex.includes('references/rules.md'), '训练材料索引包含 references')
+  assert(getExpert(compiled.id)?.version === 1, '专家已持久化')
+  assert(sanitizeExpertId('demo-expert') === compiled.id, '专家 id 稳定可复现')
+  const compiledAgain = await compileExpertFromSkill('demo-expert', {
+    useLLM: false,
+    skillsDir: tmpSkillRoot,
+  })
+  assert(compiledAgain.version === 1, '相同内容重复内化不产生新版本')
+
+  // refine：mock LLM 返回新版手册
+  const refineServer = http.createServer((_req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+    res.write(
+      'data: ' +
+        JSON.stringify({
+          choices: [{ index: 0, delta: { content: 'NEW-INNER-HANDBOOK 先给结论' }, finish_reason: null }],
+        }) +
+        '\n\n'
+    )
+    res.write(
+      'data: ' + JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] }) + '\n\n'
+    )
+    res.end()
+  })
+  await new Promise<void>((r) => refineServer.listen(0, '127.0.0.1', r))
+  const refineUrl = `http://127.0.0.1:${(refineServer.address() as { port: number }).port}`
+  const refined = await refineExpert(compiled.id, {
+    llm: { provider: 'openai', base_url: refineUrl, api_key: 'mock', model: 'mock-model' },
+    notes: '补充：先给结论',
+  })
+  assert(refined.version === 2 && refined.prompt.includes('NEW-INNER-HANDBOOK'), '用反馈进化专家 → v2')
+  assert(
+    refined.history.some((h) => h.version === 1 && h.prompt.includes('必须引用数据来源')),
+    '历史版本保留旧手册（可回滚）'
+  )
+  const rolled = rollbackExpert(compiled.id, 1)
+  assert(
+    rolled.version === 3 && rolled.prompt === compiled.prompt,
+    '回滚生成新版本并恢复旧手册内容'
+  )
+  await new Promise<void>((r) => refineServer.close(() => r()))
+
+  // 运行时：系统提示直接注入手册；不暴露 skill_* 工具；忽略 active_skills/triggers
+  const expertReqBodies: string[] = []
+  const expertServer = http.createServer((req, res) => {
+    let b = ''
+    req.on('data', (c) => (b += c))
+    req.on('end', () => {
+      expertReqBodies.push(b)
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+      res.write(
+        'data: ' +
+          JSON.stringify({ choices: [{ index: 0, delta: { content: 'ok' }, finish_reason: null }] }) +
+          '\n\n'
+      )
+      res.write(
+        'data: ' + JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] }) + '\n\n'
+      )
+      res.end()
+    })
+  })
+  await new Promise<void>((r) => expertServer.listen(0, '127.0.0.1', r))
+  const expertUrl = `http://127.0.0.1:${(expertServer.address() as { port: number }).port}`
+  const expertSid = 'expert-e2e-' + Date.now()
+  const expertCfg = buildChatConfig({
+    provider: 'openai',
+    base_url: expertUrl,
+    api_key: 'mock',
+    model: 'mock-model',
+    expert_id: compiled.id,
+    active_skills: ['demo-expert'],
+    memory_mode: 'off',
+  })
+  const expertEventTypes: string[] = []
+  for await (const evt of streamChat('演示触发 你好', expertSid, expertCfg, new AbortController().signal)) {
+    expertEventTypes.push(evt.type)
+  }
+  assert(expertEventTypes.includes('done'), '专家模式流正常完成')
+  const expertReq = JSON.parse(expertReqBodies[0] || '{}') as {
+    messages?: Array<{ content?: string }>
+    tools?: Array<{ function?: { name?: string } }>
+  }
+  const expertSys = String(expertReq.messages?.[0]?.content || '')
+  assert(expertSys.includes('内化专家') && expertSys.includes('必须引用数据来源'), '系统提示直接注入内化手册')
+  assert(!expertSys.includes('已激活能力'), '专家模式不再注入多技能摘要（单一专家）')
+  const expertToolNames = (expertReq.tools || []).map((t) => t.function?.name || '')
+  assert(!expertToolNames.some((n) => n.startsWith('skill_')), '专家模式不暴露 skill_* 路由工具')
+  const expertSessFile = sessionPath(expertSid)
+  if (fs.existsSync(expertSessFile)) fs.rmSync(expertSessFile, { force: true })
+  await new Promise<void>((r) => expertServer.close(() => r()))
+
+  // 清理专家测试数据并恢复环境
+  try {
+    fs.rmSync(tmpExpertsDir, { recursive: true, force: true })
+  } catch {
+    /* 忽略 */
+  }
+  if (prevExpertsDir === undefined) delete process.env.MOE_EXPERTS_DIR
+  else process.env.MOE_EXPERTS_DIR = prevExpertsDir
 
   // 清理
   try {

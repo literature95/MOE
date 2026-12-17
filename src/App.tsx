@@ -5,9 +5,12 @@ import {
   fetchSkills,
   fetchProviders,
   fetchSessions,
+  fetchExperts,
+  compileExpert,
   type Skill,
   type ProviderInfo,
   type SessionInfo,
+  type ExpertInfo,
 } from './api'
 
 import { loadRoles, bootstrapRoles, type Role } from './roles'
@@ -118,6 +121,8 @@ function FirstTimeSetup({ config, setConfig, onDone }: FirstTimeSetupProps) {
   const [newApiKey, setNewApiKey] = useState('')
   const [newModel, setNewModel] = useState('gpt-4o')
   const [sessions, setSessions] = useState<SessionInfo[]>([])
+  const [experts, setExperts] = useState<ExpertInfo[]>([])
+  const [expertBusy, setExpertBusy] = useState<string | null>(null)
   const [activeCategory, setActiveCategory] = useState<string>('official')
   const [selectedModelId, setSelectedModelId] = useState<string | null>(null)
 
@@ -128,6 +133,9 @@ function FirstTimeSetup({ config, setConfig, onDone }: FirstTimeSetupProps) {
       .catch(() => {})
     fetchSkills()
       .then(setSkills)
+      .catch(() => {})
+    fetchExperts()
+      .then(setExperts)
       .catch(() => {})
   }, [])
 
@@ -176,6 +184,26 @@ function FirstTimeSetup({ config, setConfig, onDone }: FirstTimeSetupProps) {
     setNewModel(info.default_model || 'gpt-4o')
   }
 
+  // 首启向导第 4 步：单一专家选择。点击技能即（确定性、瞬时）内化并设为当前专家。
+  const chooseExpert = async (skillName: string) => {
+    if (expertBusy) return
+    const existing = experts.find((e) => e.sourceSkill === skillName)
+    if (existing) {
+      setConfig({ expertId: existing.id, activeSkills: [] })
+      return
+    }
+    setExpertBusy(skillName)
+    try {
+      const expert = await compileExpert(skillName, { useLLM: false })
+      setExperts((prev) => [...prev.filter((e) => e.id !== expert.id), expert])
+      setConfig({ expertId: expert.id, activeSkills: [] })
+    } catch (e) {
+      console.warn('[setup] 内化专家失败:', e)
+    } finally {
+      setExpertBusy(null)
+    }
+  }
+
   const categoryLabels: Record<string, string> = {
     official: '官方 API',
     cn_official: '国内官方',
@@ -197,7 +225,7 @@ function FirstTimeSetup({ config, setConfig, onDone }: FirstTimeSetupProps) {
       >
         <h1 className="text-lg font-semibold mb-1">MOE Agent</h1>
         <p className="text-xs mb-4" style={{ color: 'var(--text-tertiary)' }}>
-          {['选择一个模型开始', '选择角色设定', '配置记忆方式', '配置可用技能'][step]}
+          {['选择一个模型开始', '选择角色设定', '配置记忆方式', '选择或内化一位专家'][step]}
         </p>
 
         {/* 步骤指示器 */}
@@ -507,11 +535,11 @@ function FirstTimeSetup({ config, setConfig, onDone }: FirstTimeSetupProps) {
             </div>
           )}
 
-          {/* Step 3: 技能 */}
+          {/* Step 3: 专家（单选；技能作为训练数据，点击即内化） */}
           {step === 3 && (
             <div className="space-y-3">
               <div className="text-xs font-medium" style={{ color: 'var(--text-tertiary)' }}>
-                可用能力
+                选择专家（单选，点击即内化技能）
               </div>
               {skills.length === 0 ? (
                 <div className="text-xs" style={{ color: 'var(--text-tertiary)' }}>
@@ -519,16 +547,13 @@ function FirstTimeSetup({ config, setConfig, onDone }: FirstTimeSetupProps) {
                 </div>
               ) : (
                 skills.map((s) => {
-                  const active = config.activeSkills.includes(s.name)
+                  const expert = experts.find((e) => e.sourceSkill === s.name)
+                  const active = !!expert && config.expertId === expert.id
                   return (
                     <button
                       key={s.name}
-                      onClick={() => {
-                        const updated = active
-                          ? config.activeSkills.filter((n: string) => n !== s.name)
-                          : [...config.activeSkills, s.name]
-                        setConfig({ activeSkills: updated })
-                      }}
+                      onClick={() => chooseExpert(s.name)}
+                      disabled={expertBusy !== null}
                       className={`w-full text-left px-3 py-2.5 rounded-xl text-sm mb-1 transition-all ${active ? '' : 'opacity-60 hover:opacity-100'}`}
                       style={{
                         background: active ? 'var(--accent)' : 'var(--card-bg)',
@@ -539,38 +564,23 @@ function FirstTimeSetup({ config, setConfig, onDone }: FirstTimeSetupProps) {
                       <div className="flex items-center gap-2">
                         <span>{active ? '●' : '○'}</span>
                         <span className="font-medium">{s.name}</span>
+                        {expert && (
+                          <span className="text-[10px] opacity-70">
+                            v{expert.version} · {expert.prompt.length} 字
+                          </span>
+                        )}
+                        {expertBusy === s.name && (
+                          <span className="text-[10px] opacity-70">内化中…</span>
+                        )}
                       </div>
                       <div className="text-xs mt-0.5 ml-5 opacity-80">{s.description}</div>
-                      {s.tools && s.tools.length > 0 && (
-                        <div className="flex gap-1 mt-1 ml-5 flex-wrap">
-                          {s.tools.map((t: string) => (
-                            <span
-                              key={t}
-                              className="text-[10px] px-1 rounded"
-                              style={{ background: 'var(--bg-secondary)' }}
-                            >
-                              🔧 {t}
-                            </span>
-                          ))}
-                        </div>
-                      )}
-                      {s.triggers && s.triggers.length > 0 && (
-                        <div className="flex gap-1 mt-0.5 ml-5 flex-wrap">
-                          {s.triggers.map((t: string) => (
-                            <span
-                              key={t}
-                              className="text-[10px] px-1 rounded"
-                              style={{ background: 'var(--bg-secondary)' }}
-                            >
-                              ⚡ {t}
-                            </span>
-                          ))}
-                        </div>
-                      )}
                     </button>
                   )
                 })
               )}
+              <div className="text-[10px]" style={{ color: 'var(--text-tertiary)' }}>
+                专家会直接内化技能内容（不再每次调用技能）；后续可在「设置 → 专家」里用对话持续进化。
+              </div>
             </div>
           )}
         </div>

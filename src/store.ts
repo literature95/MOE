@@ -51,6 +51,8 @@ export interface AppConfig {
   folderWorkspace: string
   webWorkspace: string
   activeSkills: string[]
+  /** 当前内化专家 id（单一专家；非空时后端忽略 activeSkills 并注入内化手册） */
+  expertId: string
   systemPrompt: string
   roleId: string | null
   models: ModelEntry[]
@@ -95,6 +97,7 @@ function defaultConfig(): AppConfig {
     folderWorkspace: '',
     webWorkspace: '',
     activeSkills: [],
+    expertId: '',
     systemPrompt: '',
     roleId: null,
     models: [],

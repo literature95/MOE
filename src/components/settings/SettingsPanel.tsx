@@ -108,7 +108,7 @@ export function SettingsPanel({ config, setConfig, skills, onClose }: SettingsPa
                 color: activeTab === tab ? '#fff' : 'var(--text)',
               }}
             >
-              {{ model: '模型', role: '角色', memory: '记忆', permission: '权限', skill: '技能', mcp: 'MCP', context: '上下文' }[tab]}
+              {{ model: '模型', role: '角色', memory: '记忆', permission: '权限', skill: '专家', mcp: 'MCP', context: '上下文' }[tab]}
             </button>
           ))}
         </div>

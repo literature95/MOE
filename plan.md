@@ -305,3 +305,15 @@
 - **渲染与交互**：`ChatPage` 改逐字段 store 订阅 + token rAF 批处理 + 贴底滚动（用户上翻不抢滚动）；面板组件 `memo` 隔离；`InputArea` 修复无响应的权限按钮（显示实际权限模式并打开设置）与 `+` 按钮（打开工作区）、占位文案去掉未实现的 `/` 指令。
 - **类型修复**：`src/electron.d.ts` 补 `webview.setVisible`/`onZoomChanged`/`open(): Promise<void>`，`BrowserPanel` 可选链修复（前端 `tsc --noEmit` 恢复 0 错）。
 - **验证**：`test.ts` 新增 [50] 流式实时性 4 断言；`test.js` 536 通过 0 失败；`verify-tools.js` 286 通过 0 失败；三处 `tsc --noEmit` 全部 0 错；`npm run lint` 0 error（17 存量 warning）。
+
+---
+
+### 专家内化（Expert cultivation，2026-12-17）
+
+> 用户目标：技能只是训练数据，专家要真正"养"出来、把技能内化成本能；不能让一个专家挂一堆 skills 把上下文撑爆，也不能离开 skill 就不会干活。
+
+- **新增 `backend/experts/manager.ts`**：`compileExpertFromSkill`（LLM 蒸馏或确定性压缩成内化手册，默认 ≤8000 字符，references 索引，内容不变不涨版本）、`refineExpert`（最近对话/notes → 新版本，旧版进 history 保留 5 个）、`rollbackExpert`、`listExperts/getExpert/saveExpert/deleteExpert`；持久化 `~/.moe-agent/experts/<id>.json`（`MOE_EXPERTS_DIR` 可覆盖）。
+- **运行时单一专家**：`config.expert_id` 命中后 `buildExpertSystemPrompt` 直接注入内化手册；忽略 `active_skills`/triggers（不再多技能摘要）；过滤全部 `skill_*` 工具；手册随 system 消息跨压缩保留；专家不存在时回退旧模式并告警。
+- **API**：`GET /api/experts`、`POST /api/experts/compile|refine|rollback`、`DELETE /api/experts?id=`。
+- **前端**：`AppConfig.expertId`（ChatPage 传 `expert_id`）；设置「技能」页改「专家」页（内化/重新内化、设为当前专家、用对话进化、查看手册、回滚历史）；首启向导第 4 步改单选专家（点击即确定性瞬时内化）。
+- **验证**：`test.ts` 新增 [51] 14 断言（确定性内化/路由指令剥离/预算/索引/持久化/id 稳定/幂等/refine 版本/回滚/系统提示注入/不注入多技能/不暴露 skill_*）；`test.js` 550 通过 0 失败；`verify-tools.js` 286 通过 0 失败；三处 `tsc --noEmit` 0 错。

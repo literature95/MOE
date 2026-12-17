@@ -8,8 +8,9 @@ import type { LLMMessage, ToolDef as LLMToolDef } from './models/llm'
 import { recordUsage, recordSessionUsage, getSessionUsage, loadSessionUsage } from './models/usage'
 import type { LLMUsage } from './models/llm'
 import type { SessionUsageSummary } from './types'
-import { loadSkillsFromDir, matchTriggers, buildSystemPrompt } from './skills/manager'
+import { loadSkillsFromDir, matchTriggers, buildSystemPrompt, buildExpertSystemPrompt } from './skills/manager'
 import type { Skill } from './skills/manager'
+import { getExpert } from './experts/manager'
 import { loadMessages, toUsageInfo } from './store/memory'
 import type { ChatMessage } from './store/memory'
 import { saveActiveTurn, saveTurn, saveSummary, saveSessionUsage, savePermissionMode, getResumeStatus, readSessionFile } from './store/session'
@@ -40,6 +41,8 @@ interface ChatConfig {
   max_tokens?: number
   workspace?: string
   active_skills?: string[]
+  /** 专家 id（单一内化专家；设置后忽略 active_skills 与 triggers，不再注入 skill_* 工具） */
+  expert_id?: string
   system_prompt?: string
   memory_mode?: string
   memory_turns?: number
@@ -159,7 +162,13 @@ async function* streamChat(
   signal?: AbortSignal
 ): AsyncGenerator<ChatEvent> {
   const customPrompt = config.system_prompt || ''
-  const activeSkillNames = config.active_skills || []
+  // 专家内化模式：技能是训练数据，内化手册直接注入系统提示；一个会话只认一个专家。
+  // 未指定专家时回退旧的多技能模式（active_skills + triggers），保持向后兼容。
+  const expertProfile = config.expert_id ? getExpert(String(config.expert_id)) : null
+  if (config.expert_id && !expertProfile) {
+    console.warn(`[expert] 未找到专家（回退旧技能模式）: ${config.expert_id}`)
+  }
+  const activeSkillNames = expertProfile ? [] : config.active_skills || []
 
   // T1.6 技能工具：注入当前 LLM 配置，skill_<name> 工具调用时 fork 子代理复用同一配置
   setSkillLLMConfig({
@@ -171,37 +180,49 @@ async function* streamChat(
     max_tokens: config.max_tokens,
   })
 
-  // 加载技能 + 匹配 triggers
-  const rootSkills = getSkillsDir()
-  const allSkills: Skill[] = fs.existsSync(rootSkills) ? loadSkillsFromDir(rootSkills) : []
-  const autoActivated = matchTriggers(message, allSkills)
-  const mergedNames = [...new Set([...activeSkillNames, ...autoActivated])]
-  const activeSkills = allSkills.filter((s) => mergedNames.includes(s.name))
-
-  if (autoActivated.length) {
+  const activeSkills: Skill[] = []
+  let modelOverride: string | null = null
+  if (expertProfile) {
+    modelOverride = expertProfile.model || null
+    console.log(
+      `[expert] active: ${expertProfile.name} v${expertProfile.version} | internalized ${expertProfile.prompt.length} chars`
+    )
+  } else {
+    // 加载技能 + 匹配 triggers（旧模式：技能作为按需工具，仅未启用专家时生效）
+    const rootSkills = getSkillsDir()
+    const allSkills: Skill[] = fs.existsSync(rootSkills) ? loadSkillsFromDir(rootSkills) : []
+    const autoActivated = matchTriggers(message, allSkills)
+    const mergedNames = [...new Set([...activeSkillNames, ...autoActivated])]
     for (const s of allSkills) {
-      if (autoActivated.includes(s.name)) {
-        const matchedKw = s.triggers.filter((t) => t && message.toLowerCase().includes(t.toLowerCase()))
-        console.log(`[skill] activated: ${s.name} | trigger: ${matchedKw} | inject_len: ${s.instructions.length}`)
+      if (mergedNames.includes(s.name)) activeSkills.push(s)
+    }
+
+    if (autoActivated.length) {
+      for (const s of allSkills) {
+        if (autoActivated.includes(s.name)) {
+          const matchedKw = s.triggers.filter((t) => t && message.toLowerCase().includes(t.toLowerCase()))
+          console.log(`[skill] activated: ${s.name} | trigger: ${matchedKw} | inject_len: ${s.instructions.length}`)
+        }
+      }
+    } else if (activeSkillNames.length) {
+      console.log(`[skill] manual activation: ${activeSkillNames}`)
+    } else {
+      console.log('[skill] no activation')
+    }
+
+    // 技能 model 覆盖
+    for (const s of activeSkills) {
+      if (s.model) {
+        modelOverride = s.model
+        console.log(`[skill] model override: ${s.model} (from ${s.name})`)
+        break
       }
     }
-  } else if (activeSkillNames.length) {
-    console.log(`[skill] manual activation: ${activeSkillNames}`)
-  } else {
-    console.log('[skill] no activation')
   }
 
-  // 技能 model 覆盖
-  let modelOverride: string | null = null
-  for (const s of activeSkills) {
-    if (s.model) {
-      modelOverride = s.model
-      console.log(`[skill] model override: ${s.model} (from ${s.name})`)
-      break
-    }
-  }
-
-  const systemPrompt = buildSystemPrompt(customPrompt, activeSkills)
+  const systemPrompt = expertProfile
+    ? buildExpertSystemPrompt(customPrompt, expertProfile)
+    : buildSystemPrompt(customPrompt, activeSkills)
 
   const workspace = config.workspace || ''
   if (workspace) {
@@ -213,7 +234,11 @@ async function* streamChat(
   // 无论有无工作区都装配工具：getAllTools 自动按 needsWorkspace 过滤
   //  - 有工作区：全部工具可见（含 read_file / write_file / grep 等）
   //  - 无工作区：仅非工作区依赖工具可见（web_search / web_fetch / bash / ask_user 等）
-  const workspaceTools = getAllTools(workspace || undefined)
+  let workspaceTools = getAllTools(workspace || undefined)
+  if (expertProfile) {
+    // 专家已内化能力：不再派发 skill_* 路由工具（"什么都去找技能" + 每个技能一个工具 schema 的上下文膨胀）
+    workspaceTools = workspaceTools.filter((t) => t.category !== 'skill')
+  }
   const workspaceToolDesc = getToolDescriptions(workspaceTools)
 
   const memoryMode = config.memory_mode || 'off'

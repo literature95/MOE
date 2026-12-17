@@ -264,6 +264,7 @@ export default function ChatPage() {
             temperature: config.temperature,
             workspace: config.workspace,
             active_skills: config.activeSkills,
+            expert_id: config.expertId,
             system_prompt: config.systemPrompt,
             memory_mode: config.memoryMode,
             memory_turns: config.memoryTurns,
