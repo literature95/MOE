@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react'
 import { ArrowLeft, ArrowRight, RotateCw, ExternalLink, X, FileText } from 'lucide-react'
 import { webFetchContent, setCurrentBrowserUrl } from '../../api'
-import { ZOOM_MIN, ZOOM_MAX, ZOOM_STEP, DEFAULT_ZOOM } from '../../constants'
+import { ZOOM_MIN, ZOOM_MAX, ZOOM_STEP, DEFAULT_ZOOM, PANEL_MIN_WIDTH } from '../../constants'
+import { useResizablePanel } from '../../hooks/useResizablePanel'
 
 // 内置浏览器面板：地址栏输入网址 + Electron <webview> 渲染网页（被拦截时回退到后端抓取的纯文本）
 // Electron 模式下使用命令式 webview.loadURL() 导航，避免 React src prop 导致的重复重建与导航冲突
@@ -51,54 +52,19 @@ export function BrowserPanel({ url, onClose, appendToInput }: BrowserPanelProps)
   const lastNavUrlRef = useRef<string>('')
 
   // 可拖拽宽度：左侧拖拽手柄自由调节面板宽度（不限制最大；仅保留极小下界防止面板拖消失）
-  const PANEL_MIN_WIDTH = 40
-  const [panelWidth, setPanelWidth] = useState(700)
-  const draggingRef = useRef(false)
-  const startXRef = useRef(0)
-  const startWidthRef = useRef(0)
-
-  const onResizeStart = (e: React.MouseEvent) => {
-    e.preventDefault()
-    e.stopPropagation()
-    draggingRef.current = true
-    startXRef.current = e.clientX
-    startWidthRef.current = panelWidth
-    document.body.style.cursor = 'col-resize'
-    document.body.style.userSelect = 'none'
-    // 隐藏原生 WebContentsView：否则它拦截鼠标事件，document 上的 mousemove/mouseup 收不到
-    if (isElectronEnv) window.electronAPI?.webview?.setVisible(false)
-    document.addEventListener('mousemove', onResizeMove)
-    document.addEventListener('mouseup', onResizeEnd)
-    // 鼠标拖出窗口时 mouseup 可能丢失 → blur 兜底结束拖拽并恢复视图
-    window.addEventListener('blur', onResizeEnd)
-  }
-
-  const onResizeMove = (e: MouseEvent) => {
-    if (!draggingRef.current) return
-    // 面板在右侧，向左拖增大宽度 → (startX - clientX)
-    const delta = startXRef.current - e.clientX
-    const next = Math.max(PANEL_MIN_WIDTH, startWidthRef.current + delta)
-    setPanelWidth(next)
-  }
-
-  const onResizeEnd = () => {
-    if (!draggingRef.current) return
-    draggingRef.current = false
-    document.body.style.cursor = ''
-    document.body.style.userSelect = ''
-    document.removeEventListener('mousemove', onResizeMove)
-    document.removeEventListener('mouseup', onResizeEnd)
-    window.removeEventListener('blur', onResizeEnd)
-    // 恢复视图：ResizeObserver 随后把新 bounds 同步给主进程
-    if (isElectronEnv) window.electronAPI?.webview?.setVisible(true)
-  }
-
-  useEffect(() => {
-    return () => {
-      document.removeEventListener('mousemove', onResizeMove)
-      document.removeEventListener('mouseup', onResizeEnd)
-    }
-  }, [])
+  const { width: panelWidth, onResizeStart } = useResizablePanel({
+    initialWidth: 700,
+    minWidth: PANEL_MIN_WIDTH,
+    side: 'right',
+    onDragStart: () => {
+      // 隐藏原生 WebContentsView：否则它拦截鼠标事件，document 上的 mousemove/mouseup 收不到
+      if (isElectronEnv) window.electronAPI?.webview?.setVisible(false)
+    },
+    onDragEnd: () => {
+      // 恢复视图：ResizeObserver 随后把新 bounds 同步给主进程
+      if (isElectronEnv) window.electronAPI?.webview?.setVisible(true)
+    },
+  })
 
   // 网页缩放：Ctrl + 鼠标滚轮缩放网页内容
   // iframe 用 CSS zoom（Chromium 原生支持）；Electron webview 用原生 setZoomFactor

@@ -10,6 +10,8 @@ import {
 import FileTree from '../FileTree'
 import { WebPreview } from '../chat/WebPreview'
 import { type AppConfig } from '../../store'
+import { useResizablePanel } from '../../hooks/useResizablePanel'
+import { PANEL_MIN_WIDTH } from '../../constants'
 
 /** 从 webkitRelativePath 列表（如 "MOE/src/index.tsx"）构建 TreeNode 树（浏览器模式 fallback） */
 function buildTreeFromRelativePaths(paths: string[]): TreeNode[] {
@@ -104,46 +106,11 @@ export function EnvironmentPanel({
   const webviewOpenedRef = useRef(false)
 
   // 可拖拽宽度：右侧拖拽手柄自由调节面板宽度（不限制最大；仅保留极小下界防止面板拖消失）
-  const PANEL_MIN_WIDTH = 40
-  const [panelWidth, setPanelWidth] = useState(200)
-  const resizingRef = useRef(false)
-  const resizeStartXRef = useRef(0)
-  const resizeStartWidthRef = useRef(0)
-
-  const onResizeStart = (e: React.MouseEvent) => {
-    e.preventDefault()
-    e.stopPropagation()
-    resizingRef.current = true
-    resizeStartXRef.current = e.clientX
-    resizeStartWidthRef.current = panelWidth
-    document.body.style.cursor = 'col-resize'
-    document.body.style.userSelect = 'none'
-    document.addEventListener('mousemove', onResizeMove)
-    document.addEventListener('mouseup', onResizeEnd)
-  }
-
-  const onResizeMove = (e: MouseEvent) => {
-    if (!resizingRef.current) return
-    // 面板在左侧，向右拖增大宽度 → (clientX - startX)
-    const delta = e.clientX - resizeStartXRef.current
-    const next = Math.max(PANEL_MIN_WIDTH, resizeStartWidthRef.current + delta)
-    setPanelWidth(next)
-  }
-
-  const onResizeEnd = () => {
-    resizingRef.current = false
-    document.body.style.cursor = ''
-    document.body.style.userSelect = ''
-    document.removeEventListener('mousemove', onResizeMove)
-    document.removeEventListener('mouseup', onResizeEnd)
-  }
-
-  useEffect(() => {
-    return () => {
-      document.removeEventListener('mousemove', onResizeMove)
-      document.removeEventListener('mouseup', onResizeEnd)
-    }
-  }, [])
+  const { width: panelWidth, onResizeStart } = useResizablePanel({
+    initialWidth: 200,
+    minWidth: PANEL_MIN_WIDTH,
+    side: 'left',
+  })
 
   const isWeb = config.workspace?.startsWith('http://') || config.workspace?.startsWith('https://')
   const isElectron = !!window.electronAPI

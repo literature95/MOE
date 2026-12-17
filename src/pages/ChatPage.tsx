@@ -23,6 +23,7 @@ import { MessageBubble } from '../components/chat/MessageBubble'
 import { EnvironmentPanel } from '../components/workspace/EnvironmentPanel'
 import { BrowserPanel } from '../components/workspace/BrowserPanel'
 import { SettingsPanel } from '../components/settings/SettingsPanel'
+import { useResizablePanel } from '../hooks/useResizablePanel'
 
 export default function ChatPage() {
   const store = useStore()
@@ -66,46 +67,12 @@ export default function ChatPage() {
   const [selectedFiles, setSelectedFiles] = useState<Set<string>>(new Set())
   const [webviewActive, setWebviewActive] = useState(false)
 
-  // 文件编辑器面板宽度：右侧拖拽手柄自由调节（不限制最大；仅保留极小下界防止面板拖消失）
-  const [editorPanelWidth, setEditorPanelWidth] = useState(400)
-  const editorResizingRef = useRef(false)
-  const editorStartXRef = useRef(0)
-  const editorStartWidthRef = useRef(0)
-
-  const onEditorResizeStart = (e: React.MouseEvent) => {
-    e.preventDefault()
-    e.stopPropagation()
-    editorResizingRef.current = true
-    editorStartXRef.current = e.clientX
-    editorStartWidthRef.current = editorPanelWidth
-    document.body.style.cursor = 'col-resize'
-    document.body.style.userSelect = 'none'
-    document.addEventListener('mousemove', onEditorResizeMove)
-    document.addEventListener('mouseup', onEditorResizeEnd)
-  }
-
-  const onEditorResizeMove = (e: MouseEvent) => {
-    if (!editorResizingRef.current) return
-    // 面板在左侧，向右拖增大宽度 → (clientX - startX)
-    const delta = e.clientX - editorStartXRef.current
-    const next = Math.max(40, editorStartWidthRef.current + delta)
-    setEditorPanelWidth(next)
-  }
-
-  const onEditorResizeEnd = () => {
-    editorResizingRef.current = false
-    document.body.style.cursor = ''
-    document.body.style.userSelect = ''
-    document.removeEventListener('mousemove', onEditorResizeMove)
-    document.removeEventListener('mouseup', onEditorResizeEnd)
-  }
-
-  useEffect(() => {
-    return () => {
-      document.removeEventListener('mousemove', onEditorResizeMove)
-      document.removeEventListener('mouseup', onEditorResizeEnd)
-    }
-  }, [])
+  // 文件编辑器面板宽度：右侧拖拽手柄自由调节（仅保留极小下界防止面板拖消失）
+  const { width: editorPanelWidth, onResizeStart: onEditorResizeStart } = useResizablePanel({
+    initialWidth: 400,
+    minWidth: 40,
+    side: 'left',
+  })
   // 内置浏览器面板：大模型调用 web_fetch 时自动打开对应网址
   const [browserUrl, setBrowserUrl] = useState('')
   // §10.4 权限弹窗：permission_request 事件驱动；流式循环被后端 await 阻塞时仍可交互
