@@ -325,6 +325,47 @@ export async function saveFileContent(
   if (!data.ok) throw new Error(data.error || '写入失败')
 }
 
+// ============ 工作模式输入文档 ============
+
+export const WORK_INPUT_FILE = 'input.md'
+
+export const WORK_INPUT_TEMPLATE = `# 输入文档
+
+请在这里写下对项目文档的编辑要求，例如：
+
+- 修改某个文档的……
+- 新增一个文档说明……
+
+（停止输入 5 秒后会自动保存，并触发 AI 按本文件的内容修改项目中的输出文档）
+`
+
+/**
+ * 选择工作区后确保根目录存在 input.md：
+ * 已存在则直接复用（不覆盖），不存在则创建默认模板。
+ */
+export async function ensureWorkInputDoc(
+  wsPath: string
+): Promise<{ ok: boolean; inputPath: string; created: boolean }> {
+  if (!wsPath) return { ok: false, inputPath: '', created: false }
+  try {
+    const existing = await fetchFileContent(wsPath, WORK_INPUT_FILE)
+    if (existing !== undefined) return { ok: true, inputPath: WORK_INPUT_FILE, created: false }
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e)
+    if (!msg.includes('file not found')) {
+      console.warn('[work] check input.md failed:', msg)
+      return { ok: false, inputPath: '', created: false }
+    }
+  }
+  try {
+    await saveFileContent(wsPath, WORK_INPUT_FILE, WORK_INPUT_TEMPLATE)
+    return { ok: true, inputPath: WORK_INPUT_FILE, created: true }
+  } catch (e) {
+    console.warn('[work] create input.md failed:', e)
+    return { ok: false, inputPath: '', created: false }
+  }
+}
+
 // ============ 模型 ============
 
 export async function fetchProviders(): Promise<Record<string, ProviderInfo>> {

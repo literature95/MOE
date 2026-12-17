@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import {
   fetchFileTree,
+  ensureWorkInputDoc,
   searchWorkspace,
   searchWorkspaceContent,
   webFetchContent,
@@ -326,13 +327,19 @@ export function EnvironmentPanel({
       const dir = await ea.openDir()
       if (dir) {
         closeWebview()
-        setConfig({ workspace: dir, folderWorkspace: dir })
+        // 选择工作区后自动确保根目录 input.md 存在，并绑定为工作模式输入文档
+        const r = await ensureWorkInputDoc(dir)
+        setConfig({
+          workspace: dir,
+          folderWorkspace: dir,
+          workInputPath: r.ok ? r.inputPath : '',
+        })
       }
     } else {
       const inp = document.createElement('input')
       inp.type = 'file'
       inp.webkitdirectory = true
-      inp.onchange = () => {
+      inp.onchange = async () => {
         if (inp.files && inp.files.length > 0) {
           const first = inp.files[0]
           const fp = (first as File & { path?: string }).path || ''
@@ -340,10 +347,12 @@ export function EnvironmentPanel({
             ? fp.substring(0, fp.length - first.name.length).replace(/[/\\]$/, '')
             : first.webkitRelativePath.split('/')[0]
           closeWebview()
+          const r = await ensureWorkInputDoc(fullPath)
           setConfig({
             workspace: fullPath,
             folderWorkspace: fullPath,
             workspaceFiles: Array.from(inp.files).map((f) => f.webkitRelativePath || f.name),
+            workInputPath: r.ok ? r.inputPath : '',
           })
         }
       }
