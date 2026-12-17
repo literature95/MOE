@@ -81,4 +81,12 @@ MOE Agent 目前只有开发态源码运行方式（`npm run dev:electron` / `np
   2. `dist/backend/**` 解包后 daemon 无法从 asar 内解析唯一外部依赖 `undici`（零依赖），已把 `node_modules/undici/**` 一并加入 `asarUnpack`。
   3. `vite build`（`outDir: dist`）默认 `emptyOutDir` 会清空 tsc 刚产出的 `dist/electron`、`dist/backend`，已设 `emptyOutDir: false`；同时 `build:backend`/`build:electron` 加 `--force`，规避 `tsc --noEmit -p`（composite）污染 `.tsbuildinfo` 导致 `tsc -b` 跳过 emit 的陷阱。
   4. NSIS 工具链默认走 GitHub 直连会失败，`scripts/dist-win.mjs` 设置 `ELECTRON_BUILDER_BINARIES_MIRROR` 走 npmmirror，保证 `npm run dist:win` 可重复成功。
-- 环境注意：本机 `core.autocrlf=true`，`backend/models/providers.generated.ts` 检出为 CRLF，而 `check:providers` 生成器输出 LF，直接运行会误报不一致（内容本身一致）。重装/校验时需以 LF 归一化为准。
+- 环境注意：本机 `core.autocrlf=true`，`backend/models/providers.generated.ts` 检出为 CRLF，而 `check:providers` 生成器输出 LF，直接运行会误报不一致（内容本身一致）。重装/校验时需以 LF 归一化为准。同类问题影响 `prettier --check`（全仓 CRLF 文件均报 warn），属本机检出环境，非代码缺陷。
+
+### 最终包（2026-12-17）
+
+- 重构 A–E 全部完成并逐 Task 提交：删 `TitleBar`、集中常量、三处拖拽合并为 `useResizablePanel`、`SetupWizard`/`useChatStream`/`PermissionDialog`/`SessionRestore` 抽出、`window.electronAPI` 类型补全（前端 tsc 从 18 error 降到 0）、DOM 抓图改事件驱动+防抖。
+- 全量验证通过：前端/后端/electron 三处 `tsc --noEmit` 全 0 error；`npm run lint` 0 error（14 存量 warning）；`npm test` 后端 532+286 断言全通过。
+- 最终包重新生成，前端产物哈希较基线变化（`index-BNQ_UPLv.js` vs 基线 `index-GihF-n1H.js`），确认含重构代码；结构校验（daemon/undici/skills/icon/asar 入口）全部通过。
+- GUI 冒烟：由用户在最终包上运行确认。
+- tag：`v0.1.0`（首个可分发桌面端版本）。

@@ -136,6 +136,19 @@ npm run start-backend      # 等价于 node start-backend.js
 npm run dev
 ```
 
+### 3.4 打包分发（Windows x64）
+
+```bash
+npm install
+npm run dist:win        # = npm run build && node scripts/dist-win.mjs
+```
+
+产物在 `dist-package/`：
+- `MOE-Agent-Setup-0.1.0.exe` —— NSIS 安装包（可选安装目录、创建桌面/开始菜单快捷方式）
+- `win-unpacked/MOE Agent.exe` —— 免安装版，双击直接运行
+
+打包布局：`electron-builder.yml` 为唯一配置源；`dist/backend/**` 与其唯一外部依赖 `undici` 解包到 `resources/app.asar.unpacked/`，`skills/` 与 `icon.png` 外置到 `resources/`；主进程以 `app.isPackaged` 区分路径，daemon 经 `MOE_RESOURCES_PATH` 环境变量获知资源根。`scripts/dist-win.mjs` 设置 `ELECTRON_BUILDER_BINARIES_MIRROR` 走 npmmirror，避免 NSIS 工具链直连 GitHub 失败。打包版 DevTools Network 同样不应出现 `127.0.0.1:8720`。
+
 **最小化执行路径**（首次跑通）：
 
 ```bash
@@ -441,16 +454,20 @@ MOE/
 │   ├── preload.ts          # 注入 window.electronAPI（api 命名空间 + webview）
 │   ├── webview-inject.ts   # 网页视图工具栏注入脚本（@ts-nocheck，纯字符串生成器）
 │   └── webview-preload.ts  # 网页视图 preload（选择器/元素拾取）
+├── electron-builder.yml    # 打包配置唯一来源（asar + asarUnpack/extraResources + NSIS/dir）
 ├── src/                    # React 前端
-│   ├── App.tsx             # 根组件 + 启动设置向导（每次启动弹出，点完成关闭）
+│   ├── App.tsx             # 根组件（dark/健康轮询/bootstrap/flush + 首向导开关 + ChatPage）
 │   ├── api.ts              # API 客户端：isIPCMode 检测，IPC/HTTP 双通道统一 request<T>
-│   ├── electron.d.ts       # window.electronAPI 全局类型声明（ElectronApi 接口）
-│   ├── store.ts            # Zustand 状态管理
+│   ├── constants.ts        # 缩放/面板宽度集中常量（浏览器模式兜底值）
+│   ├── electron.d.ts       # window.electronAPI 全局类型声明（含 window/menu/api/webview/constants）
+│   ├── store.ts            # Zustand 状态管理（AppState 已导出供 hook 复用）
 │   ├── roles.ts            # 内置角色定义
-│   ├── pages/              # ChatPage：会话编排 + 流式收发
+│   ├── hooks/              # useResizablePanel（三处面板拖拽去重）+ useChatStream（流式收发/权限/恢复）
+│   ├── pages/              # ChatPage：会话编排 + UI 布局（流式逻辑在 useChatStream）
 │   └── components/
-│       ├── chat/           # InputArea / MessageBubble / MemoryRing / WebPreview
-│       ├── workspace/      # EnvironmentPanel（文件树 + 网页工作区，左栏）+ BrowserPanel（内置浏览器面板，右栏 Globe 触发，iframe + 文本兜底 + web_fetch 联动）
+│       ├── setup/          # SetupWizard（4 步首向导，从 App 抽出）
+│       ├── chat/           # InputArea / MessageBubble / MemoryRing / WebPreview / PermissionDialog / SessionRestore
+│       ├── workspace/      # EnvironmentPanel（文件树 + 网页工作区，左栏）+ BrowserPanel（内置 WebContentsView，iframe + 文本兜底 + web_fetch 联动）
 │       ├── settings/       # SettingsPanel（Model/Role/Memory/Skill Tab，停靠式右栏 w-[300px]）
 │       ├── FileTree.tsx
 │       └── FileEditor.tsx
@@ -509,8 +526,10 @@ MOE/
 │       ├── decoder.ts
 │       ├── options.ts
 │       └── LICENSE
-├── dist/                   # 编译产物（gitignore）：dist/backend/ + dist/electron/（tsc -b，含 .js + .d.ts）+ index.html + assets/（vite build）
-├── scripts/                # 生成/钩子脚本：generate-providers.mjs（提供商目录生成器，--refresh 拉 models.dev / --check 校验）+ hooks/pre-commit
+├── dist/                   # 编译产物（gitignore）：dist/backend/ + dist/electron/（tsc -b，含 .js + .d.ts）+ index.html + assets/（vite build，emptyOutDir:false 不清空 tsc 产物）
+├── dist-package/            # 打包产物（gitignore）：MOE-Agent-Setup-<ver>.exe + win-unpacked/（免安装版）
+├── docs/superpowers/        # 设计文档（specs/）+ 实施计划（plans/）
+├── scripts/                # generate-providers.mjs（目录生成器）+ dist-win.mjs（Windows 打包入口，设置 npmmirror 二进制镜像）+ hooks/pre-commit
 ├── resources/              # 应用资源（icon.png 应用图标，BrowserWindow icon 引用）
 ├── skills/                 # 用户技能目录（每个子目录含 SKILL.md）
 ├── eslint.config.mjs       # ESLint 9 flat config
@@ -541,12 +560,11 @@ MOE/
 - **提交规范**：Conventional Commits（`feat:` / `fix:` / `docs:` / `refactor:` 等）
 - **后续计划**：
   - `@` 提及补全（文件路径 / 技能名）
-  - Webview 拖拽调整大小
   - 文件编辑器语法高亮
   - 多会话管理（重命名、删除、导出）
   - 技能市场与插件体系
   - LSP 集成 / Worktree 隔离（暂缓，见 §11.4）
-- **已完成里程碑**：内置工具集扩展（12 → 31 工具 + MCP 动态工具，分 5 阶段，详见 [plan.md](plan.md) 与 §11）；代理环境变量透传（`HTTP_PROXY`/`HTTPS_PROXY` → undici Dispatcher，见 §8.1）；内置浏览器面板（右栏 Globe 按钮触发，地址栏输入网址 + iframe 渲染完整网页，被 `X-Frame-Options`/CSP 拦截时 4s 超时回退后端 `/api/web/fetch` 纯文本兜底，大模型调用 `web_fetch` 工具时通过 `tool_start` 事件自动打开对应网址，见 [BrowserPanel.tsx](src/components/workspace/BrowserPanel.tsx)）
+- **已完成里程碑**：内置工具集扩展（12 → 31 工具 + MCP 动态工具，分 5 阶段，详见 [plan.md](plan.md) 与 §11）；代理环境变量透传（`HTTP_PROXY`/`HTTPS_PROXY` → undici Dispatcher，见 §8.1）；内置浏览器面板（右栏 Globe 按钮触发，Electron 模式用原生 `WebContentsView` 渲染，浏览器模式回退 iframe + 后端 `/api/web/fetch` 纯文本，大模型调用 `web_fetch`/`open_browser` 时经 `tool_start` 事件自动打开网址，见 [BrowserPanel.tsx](src/components/workspace/BrowserPanel.tsx)；DOM 快照改为事件驱动 + 防抖）；**桌面端打包分发**（`npm run dist:win` 产出 Windows x64 NSIS 安装包 + 免安装版，见 §3.4）；面板拖拽统一为 `useResizablePanel`，聊天流/首向导/权限弹窗/恢复条拆分为独立 hook 与组件。
 
 ---
 
