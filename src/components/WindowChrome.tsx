@@ -10,10 +10,7 @@ const noDragStyle = { WebkitAppRegion: 'no-drag' } as CSSProperties
 // frameless 模式下的自定义标题栏：包含菜单 + 窗口控制按钮
 export default function WindowChrome() {
   const [isMax, setIsMax] = useState(false)
-  const api = (window as unknown as { electronAPI?: {
-    window: { minimize: () => void; toggleMaximize: () => void; close: () => void; onStateChange: (cb: (v: boolean) => void) => () => void }
-    menu: { popup: (label: string, pos: { dx: number; dy: number }) => void }
-  } }).electronAPI
+  const api = window.electronAPI
 
   useEffect(() => {
     if (!api?.window?.onStateChange) return
@@ -23,6 +20,7 @@ export default function WindowChrome() {
 
   // 非 Electron 环境不显示
   if (!api?.window) return null
+  const win = api.window
 
   const onMenu = (label: string, e: MouseEvent<HTMLButtonElement>) => {
     if (!api?.menu) return
@@ -80,13 +78,13 @@ export default function WindowChrome() {
         className="flex"
         style={{ WebkitAppRegion: 'no-drag', height: '100%' } as React.CSSProperties}
       >
-        <ChromeButton onClick={() => api.window.minimize()} title="最小化">
+        <ChromeButton onClick={() => win.minimize()} title="最小化">
           <Minus size={14} />
         </ChromeButton>
-        <ChromeButton onClick={() => api.window.toggleMaximize()} title={isMax ? '还原' : '最大化'}>
+        <ChromeButton onClick={() => win.toggleMaximize()} title={isMax ? '还原' : '最大化'}>
           {isMax ? <Copy size={12} /> : <Square size={12} />}
         </ChromeButton>
-        <ChromeButton onClick={() => api.window.close()} title="关闭" danger>
+        <ChromeButton onClick={() => win.close()} title="关闭" danger>
           <X size={14} />
         </ChromeButton>
       </div>
