@@ -105,3 +105,9 @@
 - 前端：`tsc --noEmit -p tsconfig.json`、`npm run lint`。
 - 全量：`npm test`（含 verify-tools）、`npm run dist:win` 重新产出免安装版 `dist-package/win-unpacked/` 与安装包。
 - README 同步工作模式说明、接口表与断言数字。
+
+## 10. 实施记录
+
+- 已实现：`backend/work-history.ts`、`backend/work.ts`、`/api/work/*` 路由、`/api/work/run` SSE 与 IPC `stream:start`（`work: true`）、`src/pages/WorkModePage.tsx`、`src/components/work/FilePickerModal.tsx`、`src/components/work/HistoryDrawer.tsx`、模式切换栏。
+- 验证：`tsc --noEmit`（前端/backend/electron）0 错误；`npm run lint` 0 error（14 既有 warning）；`npm test` 通过（test.js 563 断言 + verify-tools.js 286 断言，共 849）；`npm run dist:win` 重新产出 `dist-package/MOE-Agent-Setup-0.1.0.exe` 与免安装版 `dist-package/win-unpacked/MOE Agent.exe`。
+- 已知限制：AI 运行期间不锁右侧编辑；若用户正在输入且 AI 同时覆盖同一文件，以磁盘最新内容为准（覆盖前旧内容已入历史可恢复）。
