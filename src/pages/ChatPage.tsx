@@ -1,19 +1,6 @@
 import { useEffect, useRef, useState, useCallback } from 'react'
-import { useStore, type Choice, getActiveModel } from '../store'
-import {
-  chatStream,
-  fetchSkills,
-  fetchFileContent,
-  fetchMessages,
-  respondPermission,
-  getResumeStatus,
-  discardResume,
-  formatCost,
-  formatTokens,
-  type Skill,
-  type ResumeStatus,
-  type SessionUsageSummary,
-} from '../api'
+import { useStore } from '../store'
+import { fetchSkills, fetchFileContent, formatCost, formatTokens, type Skill } from '../api'
 
 import { Zap, Settings, Globe } from 'lucide-react'
 import WindowChrome from '../components/WindowChrome'
@@ -24,43 +11,22 @@ import { EnvironmentPanel } from '../components/workspace/EnvironmentPanel'
 import { BrowserPanel } from '../components/workspace/BrowserPanel'
 import { SettingsPanel } from '../components/settings/SettingsPanel'
 import { useResizablePanel } from '../hooks/useResizablePanel'
+import { useChatStream } from '../hooks/useChatStream'
+import { PermissionDialog } from '../components/chat/PermissionDialog'
+import { SessionRestore } from '../components/chat/SessionRestore'
 
 export default function ChatPage() {
   const store = useStore()
-  const {
-    config,
-    setConfig,
-    messages,
-    addMessage,
-    setMessages,
-    appendToken,
-    updateLastMessage,
-    appendToolStep,
-    updateLastToolStep,
-    finalizeRunningTools,
-    streaming,
-    setStreaming,
-    resetMessages,
-  } = store
+  const { config, setConfig, messages, streaming, resetMessages } = store
 
   const [leftOpen, setLeftOpen] = useState(false)
   const [rightOpen, setRightOpen] = useState(false)
   const [workOpen, setWorkOpen] = useState(false)
-  // T1.2 本次会话累计用量（done 事件携带）；切换会话时清零
-  const [sessionUsage, setSessionUsage] = useState<SessionUsageSummary | null>(null)
   const [skills, setSkills] = useState<Skill[]>([])
   const [inputText, setInputText] = useState('')
   const [showModelPicker, setShowModelPicker] = useState(false)
   const msgEndRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
-  const abortRef = useRef<AbortController | null>(null)
-  const stoppedByUserRef = useRef(false)
-  // 懒生成 sessionId 时置 true，让下方 fetchMessages effect 跳过本次，避免返回 [] 清空刚发的消息
-  const justGeneratedRef = useRef(false)
-  // 记录已加载过历史的 sessionId，做幂等守卫，挡 StrictMode 双触发与无关重渲染
-  const lastLoadedSidRef = useRef<string | null>(null)
-  // §14.2 崩溃恢复：会话有遗留 activeTurn 时显示恢复条（进程崩溃现场）
-  const [resumeInfo, setResumeInfo] = useState<ResumeStatus | null>(null)
 
   const [openFiles, setOpenFiles] = useState<Array<{ path: string; content: string }>>([])
   const [activeFileIndex, setActiveFileIndex] = useState(0)
@@ -75,14 +41,29 @@ export default function ChatPage() {
   })
   // 内置浏览器面板：大模型调用 web_fetch 时自动打开对应网址
   const [browserUrl, setBrowserUrl] = useState('')
-  // §10.4 权限弹窗：permission_request 事件驱动；流式循环被后端 await 阻塞时仍可交互
-  const [permission, setPermission] = useState<{
-    requestId: string
-    name: string
-    args?: Record<string, unknown>
-    reason: string
-  } | null>(null)
-  const [rememberChoice, setRememberChoice] = useState(false)
+
+  // 聊天流式逻辑（抽出到 hook）：历史/恢复/权限/用量/发送
+  const {
+    sessionUsage,
+    permission,
+    rememberChoice,
+    setRememberChoice,
+    resumeInfo,
+    sendMessage,
+    handleStop,
+    handlePermission,
+    handleResume,
+    handleDiscardResume,
+    handleChoiceSelect,
+  } = useChatStream({
+    config,
+    actions: store,
+    onBrowserUrl: (url) => {
+      setBrowserUrl(url)
+      setWorkOpen(true)
+    },
+  })
+
 
   useEffect(() => {
     msgEndRef.current?.scrollIntoView({ behavior: 'smooth' })
@@ -95,186 +76,8 @@ export default function ChatPage() {
     fetchSkills().then(setSkills)
   }, [])
 
-  // 加载历史消息：懒生成 sessionId 时跳过（避免 fetchMessages 返回 [] 清空刚发的消息）；
-  // 同 sessionId 幂等，挡 StrictMode 双触发与无关重渲染
-  useEffect(() => {
-    if (justGeneratedRef.current) {
-      justGeneratedRef.current = false
-      lastLoadedSidRef.current = config.sessionId
-      return
-    }
-    if (config.memoryMode === 'off') {
-      lastLoadedSidRef.current = null
-      return
-    }
-    if (!config.sessionId) return
-    if (lastLoadedSidRef.current === config.sessionId) return
-    lastLoadedSidRef.current = config.sessionId
-    fetchMessages(config.sessionId).then((msgs) => {
-      setMessages(msgs)
-    })
-  }, [config.sessionId, config.memoryMode, setMessages])
-
-  // §14.2 崩溃恢复检测：memoryMode 开启且存在崩溃遗留 turn 时提示恢复
-  useEffect(() => {
-    if (config.memoryMode === 'off' || !config.sessionId) return
-    let cancelled = false
-    getResumeStatus(config.sessionId).then((info) => {
-      if (!cancelled) setResumeInfo(info && info.resume_available ? info : null)
-    })
-    return () => {
-      cancelled = true
-    }
-  }, [config.sessionId, config.memoryMode])
-
-  // T1.2 切换会话时清零用量展示（done 事件会在新一轮结束覆盖）
-  useEffect(() => {
-    setSessionUsage(null)
-  }, [config.sessionId])
-
   const appendToInput = useCallback((text: string) => {
     setInputText((prev) => (prev ? prev + '\n\n' : '') + text)
-  }, [])
-
-  const sendMessage = async (text: string, opts?: { resume?: boolean }) => {
-    if (!text.trim() || streaming) return
-    const activeModel = getActiveModel(config)
-    // §14.2 崩溃恢复：resume=true 时后端以 activeTurn 现场为上下文基座继续（不走 LLM 重放）
-    const resume = opts?.resume === true
-    if (resume) setResumeInfo(null)
-    // 懒生成 sessionId：首次发消息时绑定，避免空串发到后端落盘成 sessions/.json 孤儿会话
-    let sid = config.sessionId
-    if (!sid) {
-      sid = crypto.randomUUID()
-      justGeneratedRef.current = true
-      setConfig({ sessionId: sid })
-    }
-    addMessage({ role: 'user', content: text })
-    addMessage({ role: 'assistant', content: '' })
-    setStreaming(true)
-    stoppedByUserRef.current = false
-    const controller = new AbortController()
-    abortRef.current = controller
-    // 空闲超时：每收到一个流式事件就重置，长生成不会被误杀；
-    // 只有超过 IDLE_TIMEOUT_MS 完全没收到任何数据时才判定超时
-    const IDLE_TIMEOUT_MS = 120_000
-    let timeout = setTimeout(() => controller.abort(), IDLE_TIMEOUT_MS)
-    const resetIdleTimeout = () => {
-      clearTimeout(timeout)
-      timeout = setTimeout(() => controller.abort(), IDLE_TIMEOUT_MS)
-    }
-    try {
-      const stream = chatStream(
-        {
-          message: text,
-          session_id: sid,
-          config: {
-            provider: activeModel?.provider ?? '',
-            base_url: activeModel?.baseUrl ?? '',
-            api_key: activeModel?.apiKey ?? '',
-            model: activeModel?.model ?? '',
-            temperature: config.temperature,
-            workspace: config.workspace,
-            active_skills: config.activeSkills,
-            system_prompt: config.systemPrompt,
-            memory_mode: config.memoryMode,
-            memory_turns: config.memoryTurns,
-            contextWindow: config.contextWindow,
-            permission_mode: config.permissionMode,
-            resume,
-          },
-        },
-        controller.signal
-      )
-      let fullContent = ''
-      let choices: Choice[] | undefined
-      for await (const event of stream) {
-        resetIdleTimeout()
-        if (event.type === 'token') {
-          fullContent += event.content
-          appendToken(event.content)
-        } else if (event.type === 'choices') choices = event.choices
-        else if (event.type === 'tool_start') {
-          appendToolStep({ name: event.name, args: event.args, status: 'running' })
-          // 大模型调用 web_fetch / open_browser 时，自动在右侧浏览器面板打开网址
-          if ((event.name === 'web_fetch' || event.name === 'open_browser') && event.args?.url) {
-            setBrowserUrl(String(event.args.url))
-            setWorkOpen(true)
-          }
-        } else if (event.type === 'tool_end')
-          updateLastToolStep({ result: event.result, ok: event.ok, status: 'done' })
-        else if (event.type === 'session') {
-          // 后端回传实际使用的 sessionId（防御纵深：前端懒生成失败/绕过时由后端兜底）
-          if (!sid) {
-            sid = event.session_id
-            setConfig({ sessionId: sid })
-          }
-        } else if (event.type === 'permission_request') {
-          setPermission({
-            requestId: event.request_id,
-            name: event.name,
-            args: event.args,
-            reason: event.reason,
-          })
-          setRememberChoice(false)
-        } else if (event.type === 'done') {
-          setSessionUsage(event.usage ?? null)
-        } else if (event.type === 'error') throw new Error(event.message)
-      }
-      const stripped = fullContent.replace(/```choices\n[\s\S]*?\n```\n?/g, '').trim()
-      updateLastMessage(stripped, choices)
-    } catch (e: unknown) {
-      finalizeRunningTools()
-      const isAbort = e instanceof Error && (e.name === 'AbortError' || /abort/i.test(e.message))
-      if (isAbort) {
-        if (stoppedByUserRef.current) {
-          const partial = useStore.getState().messages.at(-1)?.content || ''
-          updateLastMessage(partial + (partial ? '\n\n' : '') + '_(已停止)_')
-        } else {
-          updateLastMessage('错误: 响应超时（长时间未收到数据），请检查模型配置或网络')
-        }
-      } else {
-        updateLastMessage(`错误: ${e instanceof Error ? e.message : String(e)}`)
-      }
-    } finally {
-      clearTimeout(timeout)
-      abortRef.current = null
-      setStreaming(false)
-    }
-  }
-
-  const handleStop = () => {
-    stoppedByUserRef.current = true
-    abortRef.current?.abort()
-  }
-
-  const handlePermission = async (allow: boolean) => {
-    const p = permission
-    if (!p) return
-    setPermission(null)
-    setRememberChoice(false)
-    try {
-      await respondPermission(p.requestId, allow, rememberChoice)
-    } catch {
-      // 响应失败：后端 60s 超时会按模式回退（default→deny），忽略
-    }
-  }
-
-  // §14.2 崩溃恢复：恢复续跑（后端以 activeTurn 现场为基座，不走 LLM 重放）
-  const handleResume = () => {
-    sendMessage('（恢复会话）请从上次中断的地方继续，完成未完成的工作。', { resume: true })
-  }
-
-  // §14.2 崩溃恢复：放弃现场（清 activeTurn，避免下次仍提示）
-  const handleDiscardResume = async () => {
-    if (config.sessionId) await discardResume(config.sessionId)
-    setResumeInfo(null)
-  }
-
-  const sendMessageRef = useRef(sendMessage)
-  sendMessageRef.current = sendMessage
-  const handleChoiceSelect = useCallback((id: string) => {
-    sendMessageRef.current(`我选择 ${id}`)
   }, [])
 
   const handleSend = () => {
@@ -357,58 +160,13 @@ export default function ChatPage() {
     <div className="h-full flex flex-col">
       {/* frameless 自定义标题栏（仅在 Electron 中显示） */}
       <WindowChrome />
-      {/* §10.4 权限弹窗：流式循环被后端 await 阻塞期间仍可交互 */}
       {permission && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <div
-            className="w-full max-w-md rounded-2xl p-5 shadow-2xl border"
-            style={{ background: 'var(--bg-secondary)', borderColor: 'var(--border)' }}
-          >
-            <p className="text-sm font-medium mb-3" style={{ color: 'var(--text)' }}>
-              权限请求：<span className="font-mono">{permission.name}</span>
-            </p>
-            <p className="text-xs mb-3" style={{ color: 'var(--text-tertiary)' }}>
-              {permission.reason}
-            </p>
-            <pre
-              className="text-xs whitespace-pre-wrap break-all max-h-40 overflow-y-auto rounded-lg p-3 mb-4"
-              style={{
-                background: 'var(--bg)',
-                color: 'var(--text-secondary)',
-                border: '1px solid var(--border)',
-              }}
-            >
-              {JSON.stringify(permission.args, null, 2)}
-            </pre>
-            <label
-              className="flex items-center gap-2 text-xs mb-4 cursor-pointer"
-              style={{ color: 'var(--text-secondary)' }}
-            >
-              <input
-                type="checkbox"
-                checked={rememberChoice}
-                onChange={(e) => setRememberChoice(e.target.checked)}
-              />
-              记住我的选择
-            </label>
-            <div className="flex gap-2 justify-end">
-              <button
-                onClick={() => handlePermission(false)}
-                className="px-4 py-2 rounded-xl text-xs transition-all hover:opacity-70"
-                style={{ background: 'var(--bg)', color: 'var(--text)' }}
-              >
-                拒绝
-              </button>
-              <button
-                onClick={() => handlePermission(true)}
-                className="px-4 py-2 rounded-xl text-xs transition-all hover:opacity-70"
-                style={{ background: 'var(--accent)', color: '#fff' }}
-              >
-                允许
-              </button>
-            </div>
-          </div>
-        </div>
+        <PermissionDialog
+          permission={permission}
+          rememberChoice={rememberChoice}
+          setRememberChoice={setRememberChoice}
+          onDecide={handlePermission}
+        />
       )}
       <div className="flex-1 flex overflow-hidden">
         {leftOpen && (
@@ -521,41 +279,8 @@ export default function ChatPage() {
               <Settings size={18} />
             </button>
           </div>
-          {/* §14.2 崩溃恢复条：进程崩溃遗留的未完成 turn */}
           {resumeInfo && (
-            <div className="w-full max-w-2xl mx-auto mt-3 px-4 shrink-0">
-              <div
-                className="flex items-center justify-between gap-3 px-4 py-3 rounded-xl border text-xs"
-                style={{ background: 'var(--bg-secondary)', borderColor: 'var(--border)' }}
-              >
-                <div className="min-w-0">
-                  <p className="font-medium" style={{ color: 'var(--text)' }}>
-                    检测到未完成的会话（第 {resumeInfo.turn_n} 轮，可能因进程中断遗留）
-                  </p>
-                  {resumeInfo.last_message?.content && (
-                    <p className="truncate mt-0.5" style={{ color: 'var(--text-tertiary)' }}>
-                      {resumeInfo.last_message.content}
-                    </p>
-                  )}
-                </div>
-                <div className="flex gap-2 shrink-0">
-                  <button
-                    onClick={handleDiscardResume}
-                    className="px-3 py-1.5 rounded-lg transition-all hover:opacity-70"
-                    style={{ background: 'var(--bg)', color: 'var(--text-secondary)' }}
-                  >
-                    放弃
-                  </button>
-                  <button
-                    onClick={handleResume}
-                    className="px-3 py-1.5 rounded-lg transition-all hover:opacity-70"
-                    style={{ background: 'var(--accent)', color: '#fff' }}
-                  >
-                    恢复
-                  </button>
-                </div>
-              </div>
-            </div>
+            <SessionRestore info={resumeInfo} onResume={handleResume} onDiscard={handleDiscardResume} />
           )}
           {!hasMessages ? (
             <div className="flex-1 flex items-center justify-center px-4">

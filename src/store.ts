@@ -64,7 +64,7 @@ export interface AppConfig {
   setupCompleted: boolean
 }
 
-interface AppState {
+export interface AppState {
   messages: Message[]
   config: AppConfig
   dark: boolean
