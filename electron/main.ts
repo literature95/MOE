@@ -339,9 +339,13 @@ ipcMain.handle(
     // 当前内置浏览器页面渲染后 DOM 文本快照路径（后端 web_fetch 读渲染后 DOM 用）
     const CURRENT_DOM_PATH = path.join(os.tmpdir(), 'moe-browser-current.json')
 
-    // 导航完成后延迟等 JS 渲染，再截取当前页存临时文件（供后端 web_fetch 抓不到动态内容时用）
-    const scheduleCurrentShot = () => {
-      setTimeout(() => {
+    // 渲染稳定后抓当前页：事件驱动 + 单一可配置延时 + 防抖，避免慢页面抓空/连续导航重复抓
+    const RENDER_SETTLE_MS = Math.max(0, Number(process.env.MOE_RENDER_SETTLE_MS) || 1200)
+    let captureTimer: ReturnType<typeof setTimeout> | null = null
+    const captureCurrentPage = () => {
+      if (captureTimer) clearTimeout(captureTimer)
+      captureTimer = setTimeout(() => {
+        captureTimer = null
         if (!webView || webView.webContents.isDestroyed()) return
         webView.webContents
           .capturePage()
@@ -353,41 +357,37 @@ ipcMain.handle(
             }
           })
           .catch((e) => console.error('[main] capturePage failed:', e))
-      }, 1500)
-    }
-
-    // 导航完成后提取【渲染后 DOM】的纯文本（document.body.innerText）存临时文件。
-    // 这是动态页面抓取的正解：JS 已执行完，拿到的是实时文字而非静态 HTML 空壳。
-    const scheduleCurrentDom = () => {
-      setTimeout(async () => {
-        if (!webView || webView.webContents.isDestroyed()) return
-        try {
-          const text = await webView.webContents.executeJavaScript(
+        webView.webContents
+          .executeJavaScript(
             '(function(){try{return document.body?document.body.innerText:""}catch(e){return ""}})()',
             true
           )
-          const url = webView.webContents.getURL()
-          const title = webView.webContents.getTitle()
-          fs.writeFileSync(
-            CURRENT_DOM_PATH,
-            JSON.stringify({ url, title, body: String(text || '') })
-          )
-        } catch (e) {
-          console.error('[main] extract current DOM failed:', e)
-        }
-      }, 1200)
+          .then((text) => {
+            try {
+              fs.writeFileSync(
+                CURRENT_DOM_PATH,
+                JSON.stringify({
+                  url: webView!.webContents.getURL(),
+                  title: webView!.webContents.getTitle(),
+                  body: String(text || ''),
+                })
+              )
+            } catch (e) {
+              console.error('[main] extract current DOM failed:', e)
+            }
+          })
+          .catch((e) => console.error('[main] extract current DOM failed:', e))
+      }, RENDER_SETTLE_MS)
     }
 
     webView.webContents.on('did-finish-load', () => {
       injectToolbar()
       notifyNavState()
-      scheduleCurrentShot()
-      scheduleCurrentDom()
+      captureCurrentPage()
     })
     webView.webContents.on('did-navigate', () => {
       notifyNavState()
-      scheduleCurrentShot()
-      scheduleCurrentDom()
+      captureCurrentPage()
     })
     webView.webContents.on('did-navigate-in-page', notifyNavState)
     webView.webContents.on('page-title-updated', notifyNavState)
