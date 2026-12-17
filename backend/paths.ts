@@ -37,5 +37,8 @@ export function getProjectRoot(): string {
  * 保证两端读取同一目录，避免 Scheme B 重构后的路径漂移。
  */
 export function getSkillsDir(): string {
+  // 打包态：主进程 spawn daemon 时传入 MOE_RESOURCES_PATH，指向 extraResources 的 resources/
+  const packagedResources = process.env.MOE_RESOURCES_PATH
+  if (packagedResources) return path.join(packagedResources, 'skills')
   return path.join(getProjectRoot(), 'skills')
 }

@@ -21,8 +21,13 @@ let watchdogTimer: ReturnType<typeof setTimeout> | null = null
 // named pipe 路径：Windows 用 \\.\pipe\moe-agent，unix 用 /tmp/moe-agent.sock
 const PIPE_PATH = process.platform === 'win32' ? '\\\\.\\pipe\\moe-agent' : '/tmp/moe-agent.sock'
 
+// 生产态：daemon 与 skills 位于 asar 之外（见 electron-builder.yml 的 asarUnpack/extraResources）
+const RESOURCES = app.isPackaged ? process.resourcesPath : path.join(__dirname, '..', '..')
+
 function getDaemonJsPath(): string {
-  return path.join(__dirname, '..', 'backend', 'daemon.js')
+  return app.isPackaged
+    ? path.join(RESOURCES, 'app.asar.unpacked', 'dist', 'backend', 'daemon.js')
+    : path.join(__dirname, '..', 'backend', 'daemon.js')
 }
 
 function startDaemon(): void {
@@ -30,7 +35,11 @@ function startDaemon(): void {
   const daemonPath = getDaemonJsPath()
   // ELECTRON_RUN_AS_NODE：让 electron 进程以纯 node 方式运行脚本（dev/打包均可）
   const d = spawn(process.execPath, [daemonPath, '--pipe', PIPE_PATH], {
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+    env: {
+      ...process.env,
+      ELECTRON_RUN_AS_NODE: '1',
+      MOE_RESOURCES_PATH: RESOURCES,
+    },
     stdio: ['ignore', 'pipe', 'pipe'],
   })
   daemon = d
@@ -153,7 +162,7 @@ function createWindow(): void {
   Menu.setApplicationMenu(null)
   win = new BrowserWindow({
     title: 'MOE Agent',
-    icon: path.join(__dirname, '..', '..', 'resources', 'icon.png'),
+    icon: path.join(RESOURCES, app.isPackaged ? 'icon.png' : 'resources/icon.png'),
     // frameless: 彻底移除系统边框、菜单栏、分隔线；前端用 -webkit-app-region: drag 自定义拖动区
     frame: false,
     titleBarStyle: 'hidden',
@@ -168,8 +177,6 @@ function createWindow(): void {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      // 右侧浏览器面板依赖 <webview> 标签加载网页
-      webviewTag: true,
     },
     show: false,
     backgroundColor: '#fafafa',
@@ -486,6 +493,17 @@ ipcMain.on('webview:wheel-zoom', (_event, deltaY: unknown) => {
 
 app.whenReady().then(async () => {
   try {
+    // 0. 校验关键运行文件存在，缺失则显式报错（避免打包后静默白屏）
+    const indexHtml = path.join(__dirname, '..', 'index.html')
+    const required = [
+      getDaemonJsPath(),
+      indexHtml,
+      path.join(__dirname, 'preload.js'),
+      path.join(__dirname, 'webview-preload.js'),
+    ]
+    for (const f of required) {
+      if (!fs.existsSync(f)) throw new Error(`缺少运行所需文件：${f}`)
+    }
     // 1. spawn daemon 子进程（监听 named pipe）
     startDaemon()
     // 2. 主进程连接 pipe（daemon 起来前会自动重连）
