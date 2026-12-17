@@ -1,5 +1,6 @@
 # Prettier 忽略
 dist
+dist-package
 node_modules
 backend
 skills

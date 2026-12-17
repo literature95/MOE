@@ -1,5 +1,11 @@
 import { contextBridge, ipcRenderer } from 'electron'
 
+// mirror electron/main.ts —— Electron 进程隔离，preload 与主进程各持一份同源常量
+const ZOOM_MIN = 0.25
+const ZOOM_MAX = 3.0
+const ZOOM_STEP = 0.1
+const DEFAULT_ZOOM = 0.5
+
 // 流式事件订阅器：单通道汇聚，按 id 过滤交给回调
 type StreamPayload = { id: string; event?: unknown; error?: string | null }
 
@@ -33,6 +39,7 @@ interface ChatStreamBody {
 }
 
 contextBridge.exposeInMainWorld('electronAPI', {
+  constants: { ZOOM_MIN, ZOOM_MAX, ZOOM_STEP, DEFAULT_ZOOM },
   openDir: () => ipcRenderer.invoke('dialog:openDir'),
   openExternal: (url: string) => ipcRenderer.invoke('shell:openExternal', url),
   // ===== 窗口控制（frameless 顶栏自定义按钮）=====

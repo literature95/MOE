@@ -12,6 +12,7 @@ export default tseslint.config(
   {
     ignores: [
       'dist/**',
+      'dist-package/**',
       'node_modules/**',
       'backend/**',
       'skills/**',

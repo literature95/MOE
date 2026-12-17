@@ -6,28 +6,6 @@ declare global {
     electronAPI?: ElectronAPI
   }
 
-  // Electron <webview> 标签类型（渲染进程中的 Chromium 浏览器实例）
-  interface WebviewTag extends HTMLElement {
-    src: string
-    loadURL(url: string): void
-    getURL(): string
-    goBack(): void
-    goForward(): void
-    reload(): void
-    canGoBack(): boolean
-    canGoForward(): boolean
-    setZoomFactor(factor: number): void
-    getZoomFactor(callback: (factor: number) => void): void
-    setUserAgent(userAgent: string): void
-    getUserAgent(): string
-    addEventListener(type: string, listener: (...args: unknown[]) => void): void
-    removeEventListener(type: string, listener: (...args: unknown[]) => void): void
-  }
-
-  // webview 导航事件
-  interface NavigationEvent extends Event {
-    url: string
-  }
 }
 
 interface WebviewNavData {
@@ -45,9 +23,9 @@ interface WebviewRect {
 }
 
 interface ElectronWebview {
-  open(url: string, bounds: WebviewRect): void
-  navigate(url: string): void
-  setPicker(enabled: boolean): void
+  open(url: string, bounds: WebviewRect): Promise<unknown>
+  navigate(url: string): Promise<unknown>
+  setPicker(enabled: boolean): Promise<unknown>
   getState(): Promise<{
     active: boolean
     url: string
@@ -59,12 +37,14 @@ interface ElectronWebview {
   onNavigated(cb: (data: WebviewNavData) => void): () => void
   onSelection(cb: (data: unknown) => void): () => void
   onElement(cb: (data: unknown) => void): () => void
-  resize(rect: WebviewRect): void
-  close(): void
-  goBack(): void
-  goForward(): void
-  reload(): void
-  setZoom(factor: number): void
+  onZoomChanged(cb: (factor: number) => void): () => void
+  resize(rect: WebviewRect): Promise<unknown>
+  close(): Promise<unknown>
+  goBack(): Promise<unknown>
+  goForward(): Promise<unknown>
+  reload(): Promise<unknown>
+  setZoom(factor: number): Promise<unknown>
+  setVisible(visible: boolean): Promise<unknown>
 }
 
 // ===== 双通道 API 命名空间（named pipe + CBOR，Electron 模式）=====
@@ -112,12 +92,28 @@ interface ElectronMenu {
   popup(label: string, delta: { dx: number; dy: number }): void
 }
 
+interface ElectronWindowControls {
+  minimize(): void
+  toggleMaximize(): void
+  close(): void
+  onStateChange(cb: (isMaximized: boolean) => void): () => void
+}
+
+interface ElectronConstants {
+  ZOOM_MIN: number
+  ZOOM_MAX: number
+  ZOOM_STEP: number
+  DEFAULT_ZOOM: number
+}
+
 interface ElectronAPI {
   openDir(): Promise<string>
   openExternal(url: string): void
+  window?: ElectronWindowControls
   menu?: ElectronMenu
   api?: ElectronApi
   webview?: ElectronWebview
+  constants?: ElectronConstants
 }
 
 export {}
