@@ -104,6 +104,7 @@ interface ElectronConstants {
 
 interface ElectronAPI {
   openDir(): Promise<string>
+  openFile(): Promise<string | null>
   openExternal(url: string): void
   window?: ElectronWindowControls
   menu?: ElectronMenu

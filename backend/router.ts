@@ -524,6 +524,25 @@ async function dispatch(req: DispatchRequest): Promise<DispatchResult> {
     }
   }
 
+  // 系统文件选择器选中的绝对路径 → 校验是否在工作区内并转相对路径
+  if (p === '/api/workspace/rel' && method === 'GET') {
+    const wsPath = q.ws_path || ''
+    const absPath = q.abs_path || ''
+    if (!wsPath || !absPath) return { status: 200, data: { ok: false, path: '', error: 'missing params' } }
+    const base = path.resolve(wsPath)
+    const full = path.resolve(absPath)
+    const norm = (s: string) => (process.platform === 'win32' ? s.toLowerCase() : s)
+    const nb = norm(base)
+    const nf = norm(full)
+    if (nf !== nb && !nf.startsWith(nb + path.sep)) {
+      return { status: 200, data: { ok: false, path: '', error: 'outside workspace' } }
+    }
+    return {
+      status: 200,
+      data: { ok: true, path: path.relative(base, full).replace(/\\/g, '/'), error: '' },
+    }
+  }
+
   // ===== 工作模式：历史版本与手动保存 =====
   if (p === '/api/work/history' && method === 'GET') {
     const full = resolveWorkspaceFile(q.ws_path || '', q.file_path || '')

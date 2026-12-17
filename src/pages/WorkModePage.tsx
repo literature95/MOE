@@ -1,6 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { getActiveModel, type AppConfig } from '../store'
-import { fetchFileContent, saveFileContent, saveWorkFile, workStream } from '../api'
+import {
+  ensureWorkInputDoc,
+  fetchFileContent,
+  saveFileContent,
+  saveWorkFile,
+  toWorkspaceRelPath,
+  workStream,
+} from '../api'
 import { useResizablePanel } from '../hooks/useResizablePanel'
 import FilePickerModal from '../components/work/FilePickerModal'
 import HistoryDrawer from '../components/work/HistoryDrawer'
@@ -26,6 +33,18 @@ const TAB_SAVE_DEBOUNCE_MS = 800
 
 function errMsg(e: unknown): string {
   return e instanceof Error ? e.message : String(e)
+}
+
+function dirnameOf(p: string): string {
+  const idx = Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\'))
+  if (idx <= 0) return p
+  if (idx === 2 && p[1] === ':') return p.slice(0, 3)
+  return p.slice(0, idx)
+}
+
+function basenameOf(p: string): string {
+  const idx = Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\'))
+  return idx >= 0 ? p.slice(idx + 1) : p
 }
 
 /** 工作模式：左侧输入文档（停顿 5 秒自动保存并触发 AI），右侧编辑文档多标签页面（自动保存 + 历史版本） */
@@ -109,8 +128,8 @@ export default function WorkModePage({ config, setConfig, visible }: Props) {
   }, [])
 
   // 从磁盘加载/刷新某个输出文档到标签页
-  const loadTab = useCallback(async (path: string, activate: boolean) => {
-    const w = wsRef.current
+  const loadTab = useCallback(async (path: string, activate: boolean, wsOverride?: string) => {
+    const w = wsOverride || wsRef.current
     if (!w) return
     try {
       const content = await fetchFileContent(w, path)
@@ -317,6 +336,102 @@ export default function WorkModePage({ config, setConfig, visible }: Props) {
     }
   }
 
+  /** 切换工作区到 dir：清空右侧标签（旧相对路径失效），并按规则确保 input.md 存在 */
+  const switchWorkspaceTo = useCallback(async (dir: string): Promise<string> => {
+    if (inputTimerRef.current) {
+      clearTimeout(inputTimerRef.current)
+      inputTimerRef.current = null
+    }
+    for (const t of tabTimersRef.current.values()) clearTimeout(t)
+    tabTimersRef.current.clear()
+    setTabs([])
+    setActivePath('')
+    setRunError('')
+    setRunMessage('')
+    setRunStatus('idle')
+    const r = await ensureWorkInputDoc(dir).catch(() => ({ ok: false, inputPath: '', created: false }))
+    setConfig({
+      workspace: dir,
+      folderWorkspace: dir,
+      workInputPath: r.ok ? r.inputPath : '',
+    })
+    return r.ok ? r.inputPath : ''
+  }, [setConfig])
+
+  /** 工作模式内直接选择工作区文件夹（系统文件夹选择器） */
+  const chooseWorkspaceFolder = async () => {
+    const openDir = window.electronAPI?.openDir
+    if (!openDir) return
+    const dir = await openDir()
+    if (!dir) return
+    await switchWorkspaceTo(dir)
+  }
+
+  /** 选择输入文档：Electron 下走系统文件选择器，选定文件不在当前工作区时以文件所在目录作为工作区 */
+  const chooseInputDoc = async () => {
+    const openFile = window.electronAPI?.openFile
+    if (!openFile) {
+      setPicker('input')
+      return
+    }
+    const abs = await openFile()
+    if (!abs) return
+    const cur = wsRef.current
+    if (cur) {
+      try {
+        const r = await toWorkspaceRelPath(cur, abs)
+        if (r.ok && r.path) {
+          setConfig({ workInputPath: r.path })
+          return
+        }
+      } catch (_e) {
+        /* 回退到切换工作区 */
+      }
+    }
+    const dir = dirnameOf(abs)
+    const base = basenameOf(abs)
+    if (inputTimerRef.current) {
+      clearTimeout(inputTimerRef.current)
+      inputTimerRef.current = null
+    }
+    for (const t of tabTimersRef.current.values()) clearTimeout(t)
+    tabTimersRef.current.clear()
+    setTabs([])
+    setActivePath('')
+    setRunError('')
+    setRunMessage('')
+    setRunStatus('idle')
+    await ensureWorkInputDoc(dir).catch(() => null)
+    setConfig({ workspace: dir, folderWorkspace: dir, workInputPath: base })
+  }
+
+  /** 打开编辑文档：Electron 下走系统文件选择器，选定文件不在当前工作区时以文件所在目录作为工作区 */
+  const chooseOpenFile = async () => {
+    const openFile = window.electronAPI?.openFile
+    if (!openFile) {
+      setPicker('open')
+      return
+    }
+    const abs = await openFile()
+    if (!abs) return
+    const cur = wsRef.current
+    if (cur) {
+      try {
+        const r = await toWorkspaceRelPath(cur, abs)
+        if (r.ok && r.path) {
+          await loadTab(r.path, true)
+          return
+        }
+      } catch (_e) {
+        /* 回退到切换工作区 */
+      }
+    }
+    const dir = dirnameOf(abs)
+    const base = basenameOf(abs)
+    await switchWorkspaceTo(dir)
+    await loadTab(base, true, dir)
+  }
+
   const handleRestored = (content: string) => {
     const path = historyPath
     if (!path) return
@@ -336,9 +451,28 @@ export default function WorkModePage({ config, setConfig, visible }: Props) {
   return (
     <div className="flex-1 flex overflow-hidden" style={{ display: visible ? 'flex' : 'none' }}>
       {!ws ? (
-        <div className="flex-1 flex items-center justify-center px-4">
+        <div className="flex-1 flex flex-col items-center justify-center gap-3 px-4 text-center">
           <div className="text-sm" style={{ color: 'var(--text-tertiary)' }}>
-            请先在设置中选择工作区（项目目录），再使用工作模式
+            尚未选择工作区（项目目录）
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              onClick={() => void chooseWorkspaceFolder()}
+              className="px-3 py-1.5 rounded-lg text-xs text-white"
+              style={{ background: 'var(--accent)' }}
+            >
+              选择工作区文件夹
+            </button>
+            <button
+              onClick={() => void chooseInputDoc()}
+              className="px-3 py-1.5 rounded-lg text-xs"
+              style={{ background: 'var(--card-bg)', color: 'var(--text-secondary)' }}
+            >
+              从系统选择输入文档
+            </button>
+          </div>
+          <div className="text-[11px]" style={{ color: 'var(--text-tertiary)' }}>
+            选择工作区文件夹会自动创建并绑定 input.md；从系统选择输入文档时以其所在目录作为工作区
           </div>
         </div>
       ) : (
@@ -369,7 +503,7 @@ export default function WorkModePage({ config, setConfig, visible }: Props) {
                 </span>
                 <div className="flex items-center gap-1">
                   <button
-                    onClick={() => setPicker('input')}
+                    onClick={() => void chooseInputDoc()}
                     className="px-2 py-1 rounded text-xs transition-opacity hover:opacity-70"
                     style={{ background: 'var(--card-bg)', color: 'var(--text-secondary)' }}
                   >
@@ -415,7 +549,7 @@ export default function WorkModePage({ config, setConfig, visible }: Props) {
                   选择一份项目输入文档（其中写明编辑要求）
                 </div>
                 <button
-                  onClick={() => setPicker('input')}
+                  onClick={() => void chooseInputDoc()}
                   className="px-3 py-1.5 rounded-lg text-xs text-white"
                   style={{ background: 'var(--accent)' }}
                 >
@@ -475,7 +609,7 @@ export default function WorkModePage({ config, setConfig, visible }: Props) {
                 ))}
               </div>
               <button
-                onClick={() => setPicker('open')}
+                onClick={() => void chooseOpenFile()}
                 className="px-2.5 py-1 rounded text-xs shrink-0 transition-opacity hover:opacity-70"
                 style={{ background: 'var(--card-bg)', color: 'var(--text-secondary)' }}
               >

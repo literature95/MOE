@@ -577,6 +577,12 @@ ipcMain.handle('dialog:openDir', async () => {
   return result.canceled ? null : result.filePaths[0]
 })
 
+// 从系统文件选择器选择单个文件（工作模式输入文档 / 编辑文档）
+ipcMain.handle('dialog:openFile', async () => {
+  const result = await dialog.showOpenDialog({ properties: ['openFile'] })
+  return result.canceled ? null : result.filePaths[0]
+})
+
 // 仅允许 http/https 外链，防止 file:// 等协议被滥用
 ipcMain.handle('shell:openExternal', (_event, url: string) => {
   if (typeof url === 'string' && /^https?:\/\//i.test(url)) {

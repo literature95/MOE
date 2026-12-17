@@ -339,6 +339,19 @@ export const WORK_INPUT_TEMPLATE = `# 输入文档
 （停止输入 5 秒后会自动保存，并触发 AI 按本文件的内容修改项目中的输出文档）
 `
 
+/** 系统文件选择器选中的绝对路径 → 工作区相对路径（不在工作区内返回 ok:false） */
+export async function toWorkspaceRelPath(
+  wsPath: string,
+  absPath: string
+): Promise<{ ok: boolean; path: string; error: string }> {
+  const data = await request<{ ok?: boolean; path?: string; error?: string }>(
+    'GET',
+    '/api/workspace/rel',
+    { query: { ws_path: wsPath, abs_path: absPath } }
+  )
+  return { ok: data.ok === true, path: data.path || '', error: data.error || '' }
+}
+
 /**
  * 选择工作区后确保根目录存在 input.md：
  * 已存在则直接复用（不覆盖），不存在则创建默认模板。

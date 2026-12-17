@@ -39,6 +39,7 @@ interface ChatStreamBody {
 contextBridge.exposeInMainWorld('electronAPI', {
   constants: { ZOOM_MIN, ZOOM_MAX, ZOOM_STEP, DEFAULT_ZOOM },
   openDir: () => ipcRenderer.invoke('dialog:openDir'),
+  openFile: () => ipcRenderer.invoke('dialog:openFile'),
   openExternal: (url: string) => ipcRenderer.invoke('shell:openExternal', url),
   // ===== 窗口控制（frameless 顶栏自定义按钮）=====
   window: {

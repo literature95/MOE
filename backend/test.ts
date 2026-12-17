@@ -3041,6 +3041,30 @@ async function main(): Promise<void> {
   )
   assert(resolveWorkspaceFile(workWs, 'docs/out.md') !== null, 'resolveWorkspaceFile 允许工作区内路径')
 
+  // 系统文件选择器绝对路径 → 工作区相对路径
+  const relOk = await dispatch({
+    method: 'GET',
+    path: '/api/workspace/rel',
+    query: { ws_path: workWs, abs_path: path.join(workWs, 'docs/out.md') },
+    body: null,
+  })
+  assert(
+    (relOk.data as { ok: boolean; path: string }).ok === true &&
+      (relOk.data as { path: string }).path === 'docs/out.md',
+    'workspace/rel 将工作区内绝对路径转为相对路径'
+  )
+  const relOut = await dispatch({
+    method: 'GET',
+    path: '/api/workspace/rel',
+    query: { ws_path: workWs, abs_path: path.join(tmpDir, 'other.md') },
+    body: null,
+  })
+  assert(
+    (relOut.data as { ok: boolean; error: string }).ok === false &&
+      (relOut.data as { error: string }).error === 'outside workspace',
+    'workspace/rel 拒绝工作区外路径'
+  )
+
   // 上限 20 版 + 去重
   const capAbs = path.join(workWs, 'cap.md')
   fs.writeFileSync(capAbs, 'c0', 'utf-8')
