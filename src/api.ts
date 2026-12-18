@@ -424,11 +424,9 @@ export async function saveExpertCases(
 // ============ 工作区文件 ============
 
 export async function fetchFileTree(wsPath: string): Promise<TreeNode[]> {
-  const data = await request<{ tree?: TreeNode[]; error?: string }>(
-    'GET',
-    '/api/workspace/tree',
-    { query: { ws_path: wsPath } }
-  )
+  const data = await request<{ tree?: TreeNode[]; error?: string }>('GET', '/api/workspace/tree', {
+    query: { ws_path: wsPath },
+  })
   if (data.error) throw new Error(data.error)
   return data.tree || []
 }
@@ -530,9 +528,7 @@ const LEGACY_INPUT_TEMPLATE = `# 输入文档
 `
 
 export function isLegacyWorkInputTemplate(text: string): boolean {
-  return (
-    text === LEGACY_INPUT_TEMPLATE || text === LEGACY_INPUT_TEMPLATE.replace(/\n/g, '\r\n')
-  )
+  return text === LEGACY_INPUT_TEMPLATE || text === LEGACY_INPUT_TEMPLATE.replace(/\n/g, '\r\n')
 }
 
 /** 系统文件选择器选中的绝对路径 → 工作区相对路径（不在工作区内返回 ok:false） */
@@ -616,6 +612,89 @@ export async function fetchModelList(config: {
 
 export async function fetchUsage(): Promise<UsageInfo> {
   return request('GET', '/api/models/usage')
+}
+
+// ============ 本地模型路由 / 故障转移 / 聚合 ============
+
+export interface RoutingTarget {
+  entryId: string
+  model: string
+  label?: string
+}
+
+export interface RoutingRule {
+  id: string
+  failover: boolean
+  retries: number
+  timeoutMs: number
+  targets: RoutingTarget[]
+}
+
+export interface RoutingCircuitConfig {
+  failureThreshold: number
+  resetTimeoutMs: number
+  successThreshold: number
+}
+
+export interface RoutingConfig {
+  enabled: boolean
+  port: number
+  aggregate: boolean
+  routes: RoutingRule[]
+  circuit: RoutingCircuitConfig
+}
+
+export interface RoutingCatalogModel {
+  id: string
+  provider: string
+  entryId: string
+  model: string
+  label?: string
+  source: 'aggregate' | 'route'
+}
+
+export interface RoutingHealthItem {
+  key: string
+  state: 'closed' | 'open' | 'half_open'
+  failures: number
+  successes: number
+  openedAt?: number
+  lastError?: string
+  updatedAt: string
+}
+
+export interface RoutingEventItem {
+  at: string
+  model: string
+  action: 'failover' | 'error' | 'skip'
+  target?: string
+  error?: string
+}
+
+export interface RoutingSnapshot {
+  config: RoutingConfig
+  status: { running: boolean; port: number; baseUrl: string; error?: string }
+  models: RoutingCatalogModel[]
+  health: RoutingHealthItem[]
+  events: RoutingEventItem[]
+}
+
+export async function fetchRouting(): Promise<RoutingSnapshot> {
+  return request<RoutingSnapshot>('GET', '/api/routing')
+}
+
+export async function saveRouting(config: RoutingConfig): Promise<RoutingSnapshot> {
+  const data = await request<RoutingSnapshot & { ok?: boolean; error?: string }>(
+    'PUT',
+    '/api/routing',
+    { body: config }
+  )
+  if (data.ok === false) throw new Error(data.error || '保存路由配置失败')
+  return data
+}
+
+export async function resetRoutingHealth(): Promise<RoutingSnapshot> {
+  return request<RoutingSnapshot>('POST', '/api/routing/reset', { body: {} })
 }
 
 // ============ MCP（阶段 4）============
@@ -925,9 +1004,16 @@ export async function* workStream(
   signal?: AbortSignal
 ): AsyncGenerator<WorkStreamEvent> {
   if (isIPCMode()) {
-    yield* chatStreamIPC(body as unknown as Record<string, unknown>, signal) as AsyncGenerator<WorkStreamEvent>
+    yield* chatStreamIPC(
+      body as unknown as Record<string, unknown>,
+      signal
+    ) as AsyncGenerator<WorkStreamEvent>
   } else {
-    yield* sseStream(`${BASE}/api/work/run`, body as unknown as Record<string, unknown>, signal) as AsyncGenerator<WorkStreamEvent>
+    yield* sseStream(
+      `${BASE}/api/work/run`,
+      body as unknown as Record<string, unknown>,
+      signal
+    ) as AsyncGenerator<WorkStreamEvent>
   }
 }
 
@@ -938,7 +1024,10 @@ export interface WorkHistoryMeta {
   reason: 'ai' | 'manual' | 'restore'
 }
 
-export async function fetchWorkHistory(wsPath: string, filePath: string): Promise<WorkHistoryMeta[]> {
+export async function fetchWorkHistory(
+  wsPath: string,
+  filePath: string
+): Promise<WorkHistoryMeta[]> {
   const data = await request<{ versions?: WorkHistoryMeta[]; error?: string }>(
     'GET',
     '/api/work/history',

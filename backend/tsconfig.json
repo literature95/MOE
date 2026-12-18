@@ -34,6 +34,7 @@
     "models/**/*.ts",
     "hooks/**/*.ts",
     "experts/**/*.ts",
+    "routing/**/*.ts",
     "skills/**/*.ts",
     "store/**/*.ts",
     "transports/**/*.ts",

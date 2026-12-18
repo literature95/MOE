@@ -176,6 +176,23 @@ npm run dist:win        # = npm run build && build-launcher.mjs && scripts/dist-
 
 > **自动更新**：集成 `electron-updater`（`src/components/UpdateBanner.tsx` 显示下载进度与「重启并安装」；程序菜单帮助 →「检查更新」可手动触发，手动无更新/失败会短暂提示，自动检查失败仅写日志不打扰）。打包版启动 8 秒后检查一次、之后每 6 小时检查 GitHub Releases；下载完成后右下角提示，点击即 `quitAndInstall()`。`electron-builder.yml` 已配置 `publish: github (literature95/MOE)`，构建会生成 `latest.yml` 与 `resources/app-update.yml`；`latest.yml` 的 sha512/文件大小由 electron-builder 在签名后的安装包上计算（签名钩子先于更新元数据生成）。发布新版本流程：改 `package.json` 版本号 → `npm run dist:win` → 把 `dist-package/MOE-Agent-Setup-<ver>.exe`、`latest.yml`、`.blockmap` 上传到 GitHub Releases。
 
+### 3.5 本地模型路由 / 故障转移 / 聚合（参考 CC Switch）
+
+> 在设置面板「路由」页启用。网关只监听 `127.0.0.1`，默认端口 `8721`，暴露 OpenAI Chat Completions 兼容端点：
+>
+> - `GET http://127.0.0.1:8721/v1/models`
+> - `POST http://127.0.0.1:8721/v1/chat/completions`
+> - `GET http://127.0.0.1:8721/health`
+>
+> 外部客户端（或 MOE 自己）把 Base URL 设为 `http://127.0.0.1:8721/v1`、API Key 任意填（真实密钥留在本地配置里，由网关转发时注入），模型名使用 `/v1/models` 返回的 id。
+
+- **聚合（Aggregation）**：`aggregate=true` 时，`/v1/models` 把 `config.json` 中已配置的所有模型（`models[]` 每个条目的 `models` 列表）统一暴露为 `<provider>/<model>`（重名时追加 `@<entryId>` 或 `#2`）；按该模型名请求会直接路由到对应条目/提供商。显式路由名称优先级高于聚合模型。**聚合模型本身不做故障转移**（与 CC Switch 一致）。
+- **本地路由（Routing）**：显式路由 `{ id, failover, retries, timeoutMs, targets[] }` 对外暴露为模型名 `id`；每个 target 为 `{ entryId, model }`，指向 `config.models` 中某个已配置模型条目。请求按 targets 顺序发出。`failover=false` 只用第一个 target；`failover=true` 失败时按队列切换，`retries` 为全队列失败后的额外重跑轮数，`timeoutMs` 为单次上游「首个事件」超时（流式在首 token 前也可切换）。
+- **熔断器（Circuit Breaker）**：每个 target（`entryId::model`）独立计数：连续失败达到 `failureThreshold` → `open`（跳过该 target），等待 `resetTimeoutMs` 后进入 `half_open` 试探，连续成功达到 `successThreshold` → `closed`。失败/跳过/切换事件写入最近 100 条内存事件日志。
+- **上游协议**：网关内部复用 `getLLM`，因此 targets 可以是任意已配置提供商（OpenAI Chat 或 Anthropic Messages 格式），由 MOE 做上游格式转换；网关对外只提供 OpenAI Chat Completions 协议（`/v1/messages` 暂未暴露）。
+- **管理 API**：`GET /api/routing`（配置 + 网关状态 + 聚合模型目录 + 健康状态 + 事件）、`PUT /api/routing`（保存并热应用：启动/重启/停止监听）、`POST /api/routing/reset`（清空熔断状态与事件）。配置持久化 `~/.moe-agent/routing.json`（测试可用 `MOE_ROUTING_PATH` 覆盖；模型目标读取 `config.json`，测试可用 `MOE_CONFIG_PATH` 覆盖）。
+- **限制**：回环地址无鉴权；流式响应一旦已向客户端发送内容就无法再换 target（只在首字节前故障转移）；**不负责改写其他工具的配置文件**；`stop`/`n` 等 OpenAI 参数未全部透传。
+
 打包布局：`electron-builder.yml` 为唯一配置源；`dist/backend/**` 与其唯一外部依赖 `undici` 解包到 `resources/app.asar.unpacked/`，`skills/` 与 `icon.png` 外置到 `resources/`；主进程以 `app.isPackaged` 区分路径，daemon 经 `MOE_RESOURCES_PATH` 环境变量获知资源根。`scripts/dist-win.mjs` 设置 `ELECTRON_BUILDER_BINARIES_MIRROR` 走 npmmirror，避免 NSIS 工具链直连 GitHub 失败。打包版 DevTools Network 同样不应出现 `127.0.0.1:8720`。
 
 **最小化执行路径**（首次跑通）：
@@ -271,7 +288,7 @@ npm run dev:electron        # 自动 build:backend + build:electron → spawn da
 
 ### 5.1 HTTP 端点（standalone 模式）
 
-daemon 在两种传输层下暴露**同一套路由**（[backend/router.ts](backend/router.ts) 单一数据源，28 个非流式 + 1 个流式）：
+daemon 在两种传输层下暴露**同一套路由**（[backend/router.ts](backend/router.ts) 单一数据源，31 个非流式 + 1 个流式）：
 
 | 方法  | 路径                            | 入参                                                           | 出参                                                   |
 | ----- | ------------------------------- | -------------------------------------------------------------- | ------------------------------------------------------ |
@@ -287,6 +304,9 @@ daemon 在两种传输层下暴露**同一套路由**（[backend/router.ts](back
 | POST  | `/api/experts/cases`            | body: `{ expert_id, cases: ExpertEvalCase[] }`                | `{ ok, expert }`（设置评测用例）                       |
 | DELETE| `/api/experts`                  | query: `id`                                                    | `{ ok }`                                               |
 | GET   | `/api/models/usage`             | —                                                              | `UsageInfo`（by_model/by_provider/total_tokens...）    |
+| GET   | `/api/routing`                  | —                                                              | `{ config, status, models, health, events }`（本地路由状态，见 §3.5） |
+| PUT   | `/api/routing`                  | body: `RoutingConfig`                                          | `{ ok, config, status, models, health, events }`（保存并热应用） |
+| POST  | `/api/routing/reset`            | —                                                              | 清空熔断状态与事件后返回同上快照                       |
 | GET   | `/api/mcp/status`               | —                                                              | MCP 服务器连接状态 + 动态工具快照（见 §11.3）          |
 | GET   | `/api/config`                   | —                                                              | `ConfigData`                                           |
 | PUT   | `/api/config`                   | body: `ConfigData`                                             | `{ ok: true }`                                         |
@@ -448,7 +468,7 @@ function configureDispatcher(config?: { proxy?; connectTimeout?; headersTimeout?
 - **供应链硬化**（对齐 Pi 工程纪律）：直接依赖全部精确锁定（`.npmrc` `save-exact=true`，无 `^`/`~`）；`package-lock.json` 是依赖事实基准；`.npmrc` 另设 `min-release-age=2` 拒绝解析"同日发布"的依赖（npm 11 会提示 Unknown config 属正常，行为仍生效）
 - **lockfile 闸门**：暂存 `package-lock.json` 提交时若无 `MOE_ALLOW_LOCKFILE_CHANGE=1` 环境变量则直接拒绝，依赖变更必须有意识提交
 - **hooks 换行**：`.gitattributes` 强制钩子脚本 LF（`eol=lf`），防止 Windows 检出 CRLF 破坏 `/bin/sh`
-- 仓库已配置版本化 pre-commit 钩子（`scripts/hooks/pre-commit`），提交前自动执行 `check:lockfile` + `check:providers`（seed 与生成产物一致性）+ `build:backend` + 全量测试套件（`test.js` 660 断言 + `verify-tools.js` 286 断言，共 946）+ `check-readme-numbers`（文档断言数门禁，P1-5）
+- 仓库已配置版本化 pre-commit 钩子（`scripts/hooks/pre-commit`），提交前自动执行 `check:lockfile` + `check:providers`（seed 与生成产物一致性）+ `build:backend` + 全量测试套件（`test.js` 675 断言 + `verify-tools.js` 286 断言，共 961）+ `check-readme-numbers`（文档断言数门禁，P1-5）
 - 启用方式（克隆后执行一次）：`git config core.hooksPath scripts/hooks`
 - 目的：杜绝修订记录"全绿"声明与实际测试结果脱节（历史教训见 TURN-BASED-LOOP.md §20 "修复"行）
 
@@ -565,7 +585,7 @@ MOE/
 │       ├── chat/           # InputArea / MessageBubble / MemoryRing / WebPreview / PermissionDialog / SessionRestore
 │       ├── work/           # 工作模式：FilePickerModal（工作区文件选择弹窗）+ HistoryDrawer（历史版本预览/恢复侧栏）
 │       ├── workspace/      # EnvironmentPanel（文件树 + 网页工作区，左栏）+ BrowserPanel（内置 WebContentsView，iframe + 文本兜底 + web_fetch 联动）
-│       ├── settings/       # SettingsPanel（Model/Role/Memory/Skill Tab，停靠式右栏 w-[300px]）
+│       ├── settings/       # SettingsPanel（模型/角色/记忆/权限/专家/MCP/上下文/路由 Tab，停靠式右栏）
 │       ├── FileTree.tsx    # 资源管理器风格文件树（根节点/箭头懒加载/彩色类型图标/右侧选中圆点/文件行可拖拽引用/右键菜单重命名、删除、复制路径等）
 │       └── FileEditor.tsx
 ├── backend/                # Node.js 后端（全部 TypeScript，tsc in-place 编译）
@@ -618,10 +638,11 @@ MOE/
 │   │   ├── io.ts           # 原子 JSON 读写（临时文件 + rename）+ sessionId 净化
 │   │   ├── config.ts       # 配置存储 + 字段级合并（models 按 id upsert）
 │   │   └── memory.ts       # 会话记忆 + 摘要压缩
+│   ├── routing/gateway.ts  # 本地模型网关：/v1/models + /v1/chat/completions、聚合模型目录、故障转移队列、熔断器
 │   ├── hooks/
 │   │   ├── postSamplingHooks.ts  # T1.3 采样后副动作注册表（记忆提取/摘要/审计，失败隔离）
 │   │   └── nota.ts         # Nota 生命周期钩子：三语义执行器（emit 通知 / serial 决策链 / waterfall 值链）
-│   ├── test.ts             # 后端冒烟测试脚本（660 断言，含工作模式、文件夹引用、文件树重命名/删除与专家评测测试）
+│   ├── test.ts             # 后端冒烟测试脚本（675 断言，含工作模式、文件夹引用、文件树重命名/删除、专家评测与本地路由测试）
 │   ├── verify-tools.ts     # 工具适配验证脚本（286 断言：元数据一致性 + 动态注册 + 落盘 + MCP 端到端）
 │   └── vendor/cbor/        # CBOR 编解码（pi 项目严格 RFC 8949 子集，MIT，零依赖）
 │       ├── encoder.ts

@@ -39,6 +39,11 @@ import { getResumeStatus, clearActiveTurn } from './store/session'
 import { searchSessions } from './store/search'
 import { setCurrentBrowserUrl } from './tools/web-fetch'
 import {
+  getRoutingSnapshot,
+  updateRoutingConfig,
+  resetRoutingHealth,
+} from './routing/gateway'
+import {
   resolveWorkspaceFile,
   listWorkHistory,
   getWorkHistoryItem,
@@ -362,6 +367,23 @@ async function dispatch(req: DispatchRequest): Promise<DispatchResult> {
 
   if (p === '/api/models/usage' && method === 'GET') {
     return { status: 200, data: getUsage() }
+  }
+
+  // ===== 本地模型路由 / 故障转移 / 聚合 =====
+  if (p === '/api/routing' && method === 'GET') {
+    return { status: 200, data: getRoutingSnapshot() }
+  }
+  if (p === '/api/routing' && method === 'PUT') {
+    try {
+      await updateRoutingConfig(body || {})
+      return { status: 200, data: { ok: true, ...getRoutingSnapshot() } }
+    } catch (e) {
+      return { status: 200, data: { ok: false, error: String((e as Error).message || e) } }
+    }
+  }
+  if (p === '/api/routing/reset' && method === 'POST') {
+    resetRoutingHealth()
+    return { status: 200, data: { ok: true, ...getRoutingSnapshot() } }
   }
 
   // ===== MCP 状态（阶段 4）=====

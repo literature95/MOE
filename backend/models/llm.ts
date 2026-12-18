@@ -211,7 +211,11 @@ async function* _streamOpenAI(cfg: StreamConfig): AsyncGenerator<LLMEvent> {
 
   if (!resp.ok) {
     const errText = await resp.text().catch(() => '')
-    throw new Error(`OpenAI API ${resp.status}: ${errText.slice(0, 500)}`)
+    const err = new Error(`OpenAI API ${resp.status}: ${errText.slice(0, 500)}`) as Error & {
+      status?: number
+    }
+    err.status = resp.status
+    throw err
   }
 
   const reader = resp.body!.getReader()
@@ -411,7 +415,11 @@ async function* _streamAnthropic(cfg: StreamConfig): AsyncGenerator<LLMEvent> {
 
   if (!resp.ok) {
     const errText = await resp.text().catch(() => '')
-    throw new Error(`Anthropic API ${resp.status}: ${errText.slice(0, 500)}`)
+    const err = new Error(`Anthropic API ${resp.status}: ${errText.slice(0, 500)}`) as Error & {
+      status?: number
+    }
+    err.status = resp.status
+    throw err
   }
 
   const reader = resp.body!.getReader()

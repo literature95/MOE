@@ -5,7 +5,11 @@ import path from 'path'
 import os from 'os'
 import { readJson, writeJson, sanitizeSessionId } from './store/io'
 import { dispatch } from './router'
-import { mergeConfig } from './store/config'
+import { mergeConfig, saveConfig } from './store/config'
+import {
+  updateRoutingConfig,
+  getRoutingSnapshot,
+} from './routing/gateway'
 import {
   saveMessages,
   loadMessages,
@@ -4173,6 +4177,182 @@ async function main(): Promise<void> {
   if (prevExpertsDir === undefined) delete process.env.MOE_EXPERTS_DIR
   else process.env.MOE_EXPERTS_DIR = prevExpertsDir
 
+  // [53] 本地模型路由 / 故障转移 / 聚合（参考 CC Switch）
+  console.log('\n[53] 本地模型路由 / 故障转移 / 聚合')
+  const prevConfigPath = process.env.MOE_CONFIG_PATH
+  const prevRoutingPath = process.env.MOE_ROUTING_PATH
+  process.env.MOE_CONFIG_PATH = path.join(tmpDir, 'routing-config.json')
+  process.env.MOE_ROUTING_PATH = path.join(tmpDir, 'routing.json')
+
+  let primaryCalls = 0
+  let backupCalls = 0
+  const primaryServer = http.createServer((req, res) => {
+    primaryCalls++
+    req.resume()
+    res.writeHead(500, { 'Content-Type': 'application/json' })
+    res.end(JSON.stringify({ error: { message: 'primary down' } }))
+  })
+  const backupServer = http.createServer((req, res) => {
+    backupCalls++
+    req.resume()
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+    res.write(
+      'data: ' +
+        JSON.stringify({ choices: [{ index: 0, delta: { content: 'FALLBACK-OK' }, finish_reason: null }] }) +
+        '\n\n'
+    )
+    res.write(
+      'data: ' + JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] }) + '\n\n'
+    )
+    res.end()
+  })
+  await new Promise<void>((r) => primaryServer.listen(0, '127.0.0.1', r))
+  await new Promise<void>((r) => backupServer.listen(0, '127.0.0.1', r))
+  const primaryUrl = `http://127.0.0.1:${(primaryServer.address() as { port: number }).port}/v1`
+  const backupUrl = `http://127.0.0.1:${(backupServer.address() as { port: number }).port}/v1`
+  saveConfig({
+    models: [
+      {
+        id: 'entry-primary',
+        provider: 'openai',
+        label: 'Primary',
+        baseUrl: primaryUrl,
+        apiKey: 'key-primary',
+        model: 'm1',
+        models: ['m1'],
+      },
+      {
+        id: 'entry-backup',
+        provider: 'openai',
+        label: 'Backup',
+        baseUrl: backupUrl,
+        apiKey: 'key-backup',
+        model: 'm2',
+        models: ['m2'],
+      },
+    ],
+  })
+  const portProbe = http.createServer()
+  await new Promise<void>((r) => portProbe.listen(0, '127.0.0.1', r))
+  const gatewayPort = (portProbe.address() as { port: number }).port
+  await new Promise<void>((r) => portProbe.close(() => r()))
+  const routingCfg = {
+    enabled: true,
+    port: gatewayPort,
+    aggregate: true,
+    routes: [
+      {
+        id: 'smart',
+        failover: true,
+        retries: 0,
+        timeoutMs: 5000,
+        targets: [
+          { entryId: 'entry-primary', model: 'm1' },
+          { entryId: 'entry-backup', model: 'm2' },
+        ],
+      },
+    ],
+    circuit: { failureThreshold: 2, resetTimeoutMs: 60000, successThreshold: 1 },
+  }
+  const savedRouting = await updateRoutingConfig(routingCfg)
+  assert(savedRouting.enabled && savedRouting.port === gatewayPort, '路由配置保存并归一化')
+  const snap0 = getRoutingSnapshot()
+  assert(
+    snap0.status.running && snap0.status.baseUrl === `http://127.0.0.1:${gatewayPort}/v1`,
+    '本地网关监听指定端口'
+  )
+  assert(
+    snap0.models.some((m) => m.id === 'smart' && m.source === 'route') &&
+      snap0.models.some((m) => m.id === 'openai/m1' && m.source === 'aggregate') &&
+      snap0.models.some((m) => m.id === 'openai/m2' && m.source === 'aggregate'),
+    '聚合模型目录包含路由别名与已配置模型'
+  )
+  const gatewayBase = `http://127.0.0.1:${gatewayPort}`
+  const modelsRes = await fetch(`${gatewayBase}/v1/models`)
+  const modelsJson = (await modelsRes.json()) as { data?: Array<{ id: string }> }
+  assert(
+    Array.isArray(modelsJson.data) &&
+      modelsJson.data.some((m) => m.id === 'smart') &&
+      modelsJson.data.some((m) => m.id === 'openai/m2'),
+    '/v1/models 返回聚合模型列表'
+  )
+
+  const postChat = (body: Record<string, unknown>): Promise<Response> =>
+    fetch(`${gatewayBase}/v1/chat/completions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+  const chat1 = await postChat({ model: 'smart', messages: [{ role: 'user', content: 'hi' }] })
+  const chat1Json = (await chat1.json()) as { choices?: Array<{ message?: { content?: string } }> }
+  assert(
+    chat1.status === 200 && (chat1Json.choices?.[0]?.message?.content || '').includes('FALLBACK-OK'),
+    '主目标 500 → 自动故障转移到备用并返回内容'
+  )
+  assert(primaryCalls === 1 && backupCalls === 1, '故障转移按优先级调用主/备目标')
+
+  const chat2 = await postChat({ model: 'smart', messages: [{ role: 'user', content: 'hi2' }] })
+  await chat2.text()
+  const chat3 = await postChat({ model: 'smart', messages: [{ role: 'user', content: 'hi3' }] })
+  const chat3Json = (await chat3.json()) as { choices?: Array<{ message?: { content?: string } }> }
+  assert(
+    chat3.status === 200 && (chat3Json.choices?.[0]?.message?.content || '').includes('FALLBACK-OK'),
+    '主目标熔断后请求仍由备用成功服务'
+  )
+  assert(primaryCalls === 2 && backupCalls === 3, '熔断后跳过主目标，不再调用它')
+  const snapAfter = getRoutingSnapshot()
+  const primaryHealth = snapAfter.health.find((h) => h.key === 'entry-primary::m1')
+  assert(
+    primaryHealth?.state === 'open' && primaryHealth.failures >= 2,
+    '连续失败达到阈值触发熔断（open）'
+  )
+  assert(snapAfter.events.some((e) => e.action === 'failover'), '故障转移事件留痕')
+
+  const aggBefore = backupCalls
+  const aggRes = await postChat({ model: 'openai/m2', messages: [{ role: 'user', content: 'agg' }] })
+  const aggJson = (await aggRes.json()) as { choices?: Array<{ message?: { content?: string } }> }
+  assert(
+    aggRes.status === 200 &&
+      (aggJson.choices?.[0]?.message?.content || '').includes('FALLBACK-OK') &&
+      backupCalls === aggBefore + 1,
+    '聚合模型 openai/m2 直接路由到对应配置（无故障转移）'
+  )
+
+  const streamRes = await postChat({
+    model: 'smart',
+    stream: true,
+    messages: [{ role: 'user', content: 'stream' }],
+  })
+  const streamText = await streamRes.text()
+  assert(
+    streamRes.status === 200 &&
+      streamText.includes('FALLBACK-OK') &&
+      streamText.includes('data: [DONE]') &&
+      streamText.includes('chat.completion.chunk'),
+    '流式请求经故障转移输出 OpenAI SSE'
+  )
+  const notFound = await postChat({ model: 'no-such-model', messages: [{ role: 'user', content: 'x' }] })
+  assert(notFound.status === 404, '未知模型返回 404')
+  const routingApi = await dispatch({ method: 'GET', path: '/api/routing', query: {}, body: null })
+  const routingApiData = routingApi.data as {
+    status?: { running?: boolean }
+    models?: unknown[]
+  }
+  assert(
+    routingApiData.status?.running === true && (routingApiData.models?.length || 0) >= 3,
+    '/api/routing 返回网关状态与模型目录'
+  )
+
+  await updateRoutingConfig({ ...routingCfg, enabled: false })
+  const stoppedSnap = getRoutingSnapshot()
+  assert(stoppedSnap.status.running === false, '关闭路由后网关停止监听')
+  await new Promise<void>((r) => primaryServer.close(() => r()))
+  await new Promise<void>((r) => backupServer.close(() => r()))
+  if (prevConfigPath === undefined) delete process.env.MOE_CONFIG_PATH
+  else process.env.MOE_CONFIG_PATH = prevConfigPath
+  if (prevRoutingPath === undefined) delete process.env.MOE_ROUTING_PATH
+  else process.env.MOE_ROUTING_PATH = prevRoutingPath
+
   // 清理
   try {
     fs.rmSync(tmpDir, { recursive: true })
@@ -4188,4 +4368,3 @@ main().catch((e) => {
   console.error('验证脚本异常:', e)
   process.exit(1)
 })
-

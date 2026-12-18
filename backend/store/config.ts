@@ -16,12 +16,16 @@ interface HasId {
   [key: string]: unknown
 }
 
+function getConfigPath(): string {
+  return process.env.MOE_CONFIG_PATH || _CONFIG_PATH
+}
+
 function loadConfig(): ConfigData {
-  return readJson<ConfigData>(_CONFIG_PATH, {})
+  return readJson<ConfigData>(getConfigPath(), {})
 }
 
 function saveConfig(data: ConfigData): void {
-  writeJson(_CONFIG_PATH, data)
+  writeJson(getConfigPath(), data)
 }
 
 function loadRoles(): unknown[] {

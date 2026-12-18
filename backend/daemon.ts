@@ -3,6 +3,7 @@
 // Standalone 模式: node daemon.js --port 8720
 import { configureDispatcher } from './models/llm'
 import { startCronScheduler } from './tools/cron'
+import { startRoutingGateway } from './routing/gateway'
 
 // 解析命令行参数
 function parseArgs(argv: string[]): { pipe?: string; port?: number } {
@@ -34,11 +35,13 @@ async function main(): Promise<void> {
     // Electron 模式：named pipe + CBOR
     const { startPipeTransport } = await import('./transports/pipe')
     startPipeTransport(args.pipe)
+    startRoutingGateway()
     console.log(`daemon ready on pipe: ${args.pipe}`)
   } else if (args.port) {
     // Standalone 模式：HTTP + JSON
     const { startHttpTransport } = await import('./transports/http')
     startHttpTransport(args.port)
+    startRoutingGateway()
     console.log(`daemon ready on port: ${args.port}`)
   } else {
     console.error('Usage: node daemon.js --pipe <path> | --port <port>')

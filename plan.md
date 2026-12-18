@@ -332,3 +332,12 @@
 
 - 按用户要求把免安装版入口从 `MOE Agent.exe` 改为 **`MOE.exe`**：`electron-builder.yml` extraFiles 输出名、`Start-MOE-Agent.cmd`、`scripts/dist-win.mjs` 签名校验路径、README 同步；核心仍为 `MOE-Agent-Core.exe`。
 - 重新打包并验证：`win-unpacked` 仅存在 `MOE.exe`（包装器）与 `MOE-Agent-Core.exe`，无旧 `MOE Agent.exe`；`MOE.exe` 签名 `Valid`，直接双击可启动（DSH 环境沙箱失败后自动 `--no-sandbox` 回退，窗口标题 MOE Agent）；`latest.yml` 与安装包 sha512/大小一致。
+
+### 本地模型路由 / 故障转移 / 聚合（参考 CC Switch，2026-12-18）
+
+- **后端 `backend/routing/gateway.ts`**：本地 HTTP 网关（仅 127.0.0.1，默认 8721，配置 `~/.moe-agent/routing.json`，`MOE_ROUTING_PATH` 可覆盖；模型目标读 `config.json` 的 `models` 条目，`MOE_CONFIG_PATH` 可覆盖）。暴露 `GET /v1/models`、`POST /v1/chat/completions`、`GET /health`；内部复用 `getLLM`，因此上游 OpenAI/Anthropic 均可接入。
+- **聚合**：`aggregate=true` 时 `/v1/models` 列出所有已配置模型 `<provider>/<model>`（重名加 `@entryId`/`#2`）+ 显式路由名；按聚合模型请求直接路由到对应条目，不做故障转移。显式路由优先。
+- **故障转移与熔断**：路由 `{ id, failover, retries, timeoutMs, targets:[{entryId,model}] }`；priority 队列，失败自动切换（仅在尚未向客户端提交响应前，流式首 token 前可切换）；`retries` 额外全队列重跑轮数；每 target 独立熔断器（failureThreshold/resetTimeoutMs/successThreshold，closed→open→half_open→closed）；`getRoutingSnapshot` 返回 config/status/models/health/events。
+- **后端 API**：`GET /api/routing`、`PUT /api/routing`（保存并热应用，支持启动/重启/停止）、`POST /api/routing/reset`；daemon 启动时 `startRoutingGateway()` 按配置启动。
+- **前端**：`src/api.ts` 加 Routing 类型与 fetch/save/reset 函数；新增 `src/components/settings/RoutingTab.tsx`（开关、端口、聚合开关、熔断参数、路由/目标增删改排序、健康徽章、模型目录、事件日志）；SettingsPanel 新增「路由」Tab。
+- **验证**：`test.ts` 新增 [53] 15 断言（配置归一/网关监听/聚合目录/主目标 500→备目标成功/熔断后跳过主/事件留痕/聚合模型直连/流式 SSE/未知模型 404/管理 API/关闭监听），`test.js` 675 通过 0 失败，`verify-tools.js` 286 通过 0 失败；三处 `tsc --noEmit` 0 错、lint 0 error。
