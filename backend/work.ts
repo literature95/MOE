@@ -78,7 +78,7 @@ function buildSystemPrompt(mode: WorkAnalysisMode): string {
   return `你是工作模式的文档编辑助手。用户会要求你按一份输入文档对工作区文档进行编辑。
 请按以下规则工作：
 1. 全量模式下用户消息会给出【输入文档内容】；增量模式下给出【本次输入改动】、【上次运行摘要】与输入文档只读路径（必要时可用 read_file 查看全文）。请按其中的要求完成编辑。
-2. 用户消息末尾会给出【工作区文件清单】：动手前先查看清单。若工作区存在与任务相关的原始资料（HTML 快照、文本、Markdown、图片等），必须先使用 read_file / grep 读取并以其为事实依据，不得凭常识编造规则或数据；已有原始资料时不要用"待核实/示意"代替实际内容，并在文档中注明依据来源文件。输入文档中形如 @file:路径 的内容是对工作区已有文件的明确引用，必须用 read_file 读取后再处理；Markdown 图片引用会作为截图随消息附带，需结合图片内容分析。
+2. 用户消息末尾会给出【工作区文件清单】：动手前先查看清单。若工作区存在与任务相关的原始资料（HTML 快照、文本、Markdown、图片等），必须先使用 read_file / grep 读取并以其为事实依据，不得凭常识编造规则或数据；已有原始资料时不要用"待核实/示意"代替实际内容，并在文档中注明依据来源文件。输入文档中形如 @file:路径 的内容是对工作区已有文件的明确引用，必须用 read_file 读取后再处理；@file: 引用的图片文件与旧版 Markdown 图片引用会作为截图随消息附带，需结合图片内容分析。
 3. 同一主题优先用 edit_file 更新已有相关文档，不要反复新建近义名称的重复文档（例如 xxx-分析.md / xxx-分析与选题方案.md / xxx-选题推荐.md）；只有确实需要新主题或输入明确要求新建时才用 write_file 新建。
 4. 如果输入要求删除、改名或替换某个结论/名称，必须找到并修改所有相关现有文档，而不是只写一份新文档。
 5. 先用 read_file 读取相关现有文档，再用 write_file 或 edit_file 写入或修改目标文档；多份文档之间的结论、名称与数字必须保持一致。
@@ -132,15 +132,22 @@ export function buildWorkspaceListing(ws: string, inputRel: string): string {
   return lines.join('\n')
 }
 
-/** 从输入文档 Markdown 中提取本地图片引用路径（![alt](path)） */
+/** 从输入文档中提取本地图片引用路径（@file:图片路径 与旧版 Markdown 图片引用 ![alt](path)） */
 export function extractInputImageRefs(content: string): string[] {
   const refs: string[] = []
-  const re = /!\[[^\]]*\]\(\s*<?([^)\s>]+)>?(?:\s+["'][^"']*["'])?\s*\)/g
-  let m: RegExpExecArray | null
-  while ((m = re.exec(content)) !== null) {
-    const p = m[1].trim()
-    if (!p || /^(https?:|data:)/i.test(p)) continue
+  const add = (p: string) => {
+    if (!p || /^(https?:|data:)/i.test(p)) return
     if (!refs.includes(p)) refs.push(p)
+  }
+  const mdRe = /!\[[^\]]*\]\(\s*<?([^)\s>]+)>?(?:\s+["'][^"']*["'])?\s*\)/g
+  let m: RegExpExecArray | null
+  while ((m = mdRe.exec(content)) !== null) {
+    add(m[1].trim())
+  }
+  const fileRe = /@file:([^\s]+)/g
+  while ((m = fileRe.exec(content)) !== null) {
+    const p = m[1].trim()
+    if (/\.(png|jpe?g|gif|webp|bmp)$/i.test(p)) add(p)
   }
   return refs
 }

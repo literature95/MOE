@@ -57,30 +57,33 @@ function basenameOf(p: string): string {
 }
 
 const LOCAL_IMAGE_RE = /!\[[^\]]*\]\(\s*<?([^)\s>]+)>?(?:\s+["'][^"']*["'])?\s*\)/g
+const FILE_REF_RE = /@file:([^\s]+)/g
+const LOCAL_IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp|bmp|svg|ico)$/i
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024
-const IMAGE_FILE_EXT_RE = /\.(png|jpe?g|gif|webp|bmp)$/i
 const PREVIEW_IMAGE_RE = /\.(png|jpe?g|gif|webp|bmp|svg|ico)$/i
 const DRAG_FILE_MIME = 'application/x-moe-work-file'
 
-/** 文件引用文本：图片用 Markdown 图片（会作为截图附带），其他文件用 @file:路径 引用 */
-function fileRefMarkdown(path: string): string {
-  if (IMAGE_FILE_EXT_RE.test(path)) {
-    const name = basenameOf(path)
-    const target = /\s/.test(path) ? `<${path}>` : path
-    return `![${name}](${target})`
-  }
+/** 文件引用文本：文件与图片统一使用 @file:路径 引用（图片原图会作为截图附带并显示缩略图） */
+function fileRefText(path: string): string {
   return `@file:${path}`
 }
 
-/** 与后端 extractInputImageRefs 一致：提取输入文档中的本地图片引用路径 */
+/** 与后端 extractInputImageRefs 一致：提取输入文档中的本地图片引用路径（@file:图片 与旧版 Markdown 图片） */
 function extractLocalImageRefs(content: string): string[] {
   const refs: string[] = []
+  const add = (p: string) => {
+    if (!p || /^(https?:|data:)/i.test(p)) return
+    if (!refs.includes(p)) refs.push(p)
+  }
   let m: RegExpExecArray | null
   LOCAL_IMAGE_RE.lastIndex = 0
   while ((m = LOCAL_IMAGE_RE.exec(content)) !== null) {
+    add(m[1].trim())
+  }
+  const fileRe = new RegExp(FILE_REF_RE.source, 'g')
+  while ((m = fileRe.exec(content)) !== null) {
     const p = m[1].trim()
-    if (!p || /^(https?:|data:)/i.test(p)) continue
-    if (!refs.includes(p)) refs.push(p)
+    if (LOCAL_IMAGE_EXT_RE.test(p)) add(p)
   }
   return refs
 }
@@ -455,8 +458,10 @@ export default function WorkModePage({ config, setConfig, visible }: Props) {
     }
     const content = inputContentRef.current
     const el = inputAreaRef.current
-    const start = el ? el.selectionStart : content.length
-    const end = el ? el.selectionEnd : content.length
+    // 输入框未聚焦（拖拽文件、右键插入等）时追加到文本末尾，聚焦时插入到光标位置
+    const focused = !!el && document.activeElement === el
+    const start = el && focused ? el.selectionStart : content.length
+    const end = el && focused ? el.selectionEnd : content.length
     const before = content.slice(0, start)
     const after = content.slice(end)
     const lead = before && !before.endsWith('\n') ? '\n' : ''
@@ -477,7 +482,7 @@ export default function WorkModePage({ config, setConfig, visible }: Props) {
   /** 把资源管理器拖拽/勾选的文件路径插入输入文档作为引用 */
   const insertFileRefs = (paths: string[]) => {
     if (!paths.length) return
-    insertSnippets(paths.map(fileRefMarkdown))
+    insertSnippets(paths.map(fileRefText))
   }
 
   /** 资源管理器勾选文件后的「插入引用」动作 */
@@ -590,7 +595,7 @@ export default function WorkModePage({ config, setConfig, visible }: Props) {
             setRunError(`保存图片失败：${saved.error}`)
             continue
           }
-          snippets.push(`![${file.name || '截图'}](${saved.path})`)
+          snippets.push(`@file:${saved.path}`)
           setImageThumbs((prev) => {
             const next = { ...prev, [saved.path]: dataUrl }
             imageThumbsRef.current = next
@@ -1094,7 +1099,7 @@ export default function WorkModePage({ config, setConfig, visible }: Props) {
                   onPaste={handleInputPaste}
                   onDrop={handleInputDrop}
                   onDragOver={handleInputDragOver}
-                  placeholder="在这里输入编辑要求；点击「立即运行」启动 AI；可从左侧资源管理器拖拽文件到此处插入引用，截图可直接粘贴（Ctrl+V）或拖入图片（会作为截图附带）"
+                  placeholder="在这里输入编辑要求；点击「立即运行」启动 AI；可从左侧资源管理器拖拽文件/图片到此处插入 @file: 引用（图片会作为截图附带），截图可直接粘贴（Ctrl+V）或拖入图片"
                   spellCheck={false}
                   className="flex-1 w-full min-h-0 p-3 text-sm font-mono resize-none outline-none select-text"
                   style={{ background: 'var(--bg)', color: 'var(--text)' }}

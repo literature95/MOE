@@ -3380,6 +3380,19 @@ async function main(): Promise<void> {
     imgRefs.length === 1 && imgRefs[0] === 'input-assets/shot.png',
     'extractInputImageRefs 只提取本地图片引用'
   )
+  const atFileImgRefs = extractInputImageRefs(
+    '说明\n@file:input-assets/shot.png\n@file:notes.txt\n@file:docs/pic.JPG'
+  )
+  assert(
+    atFileImgRefs.length === 2 &&
+      atFileImgRefs[0] === 'input-assets/shot.png' &&
+      atFileImgRefs[1] === 'docs/pic.JPG',
+    'extractInputImageRefs 提取 @file: 图片引用并忽略非图片文件'
+  )
+  const dedupImgRefs = extractInputImageRefs(
+    '@file:input-assets/shot.png\n![截图](input-assets/shot.png)'
+  )
+  assert(dedupImgRefs.length === 1, '@file: 与 Markdown 图片引用同一图片时去重')
   const noVisionImages = loadInputImages(workWs, imgMd, false)
   assert(
     noVisionImages.totalRefs === 1 && noVisionImages.dataUrls.length === 0,
