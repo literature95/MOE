@@ -289,6 +289,10 @@ async function main(): Promise<void> {
   assert(allProviders.openai && allProviders.openai.api_format === 'openai_chat', 'openai 是 openai_chat 格式')
   assert(allProviders.anthropic && allProviders.anthropic.api_format === 'anthropic', 'anthropic 是 anthropic 格式')
   assert(getProviderInfo('deepseek')!.default_model === 'deepseek-chat', 'getProviderInfo 返回正确')
+  assert(
+    (getProviderInfo('deepseek')!.capabilities || []).includes('vision'),
+    'DeepSeek 提供商标记支持视觉（deepseek-flash 原生多模态）'
+  )
 
   // 获取模型列表：POST /api/models/list（mock 提供商 /models 接口）
   const mlSeen: Array<{ url: string; auth: string }> = []
@@ -3851,7 +3855,7 @@ async function main(): Promise<void> {
     work: true,
     ws_path: workWs,
     input_path: 'input/input.md',
-    config: { ...workRunCfg, provider: 'deepseek', vision: false },
+    config: { ...workRunCfg, provider: 'kimi', vision: false },
   })) {
     noVisionEvents.push(evt as unknown as Record<string, unknown>)
   }

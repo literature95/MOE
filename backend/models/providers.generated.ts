@@ -45,7 +45,7 @@ export const PROVIDERS: Record<string, ProviderInfo> = {
     base_url: 'https://api.deepseek.com',
     default_model: 'deepseek-chat',
     api_format: 'openai_chat',
-    capabilities: ['tool_calling'],
+    capabilities: ['vision', 'tool_calling'],
     icon: 'deepseek',
     icon_color: '#1E88E5',
     context_window: 131072,

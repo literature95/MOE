@@ -108,6 +108,8 @@ Layer 9  store/session.ts    JSONL append-only 会话存储 + turn 级 save poin
 
 **能力标记** `capabilities`：`vision`（图像输入）、`tool_calling`（函数调用）、`streaming`。Anthropic 格式由 [backend/models/llm.ts](backend/models/llm.ts) 的 `_streamAnthropic` 自动完成 OpenAI ↔ Anthropic 消息/tool 结果格式互转。
 
+**视觉能力判定**：工作模式按 `supportsVision = config.vision === true || 提供商 capabilities 包含 vision` 判断；`deepseek` 提供商已标记 `vision`（其 `deepseek-flash` / DeepSeek-V4.1-Flash 官方原生支持图像输入，兼容 OpenAI 的 `image_url` base64 data URL 多模态消息）。支持视觉时输入文档中的本地截图（`@file:` 图片引用）会作为多模态内容附带（最多 6 张、单张 ≤5MB），否则只推送 warning 提示且不附带图片。
+
 **模型列表获取与选择**：`POST /api/models/list { provider, base_url, api_key }` 会按协议请求提供商的 `GET /models`（OpenAI 兼容 `/models`，404/405 时回退 `/v1/models`；Anthropic 为 `/v1/models`，带 `x-api-key`/`anthropic-version`），统一返回 `{ ok, models: [{ id, name }], error }`；`name` 优先取接口 `display_name/displayName/name`，否则由 id 美化（如 `deepseek-v4.1-flash` → `DeepSeek V4.1 Flash`）。设置面板「测试并添加」与首启向导「添加并继续」不再要求手动选模型：点击后自动拉取该提供商全部模型，选一个默认模型做连通性测试后把**全部模型**一次性写入同一配置（`ModelEntry.models` 保存完整模型 id 列表，`model` 为当前选中项），并在「已添加的模型」显示模型数量。同一提供商 + Base URL + API Key 只保留一条模型配置（`upsertModelGroup`）；聊天输入栏的模型选择器打开时按已配置提供商的 Base URL / API Key 实时拉取列表（失败时回退配置里的全部已保存模型），按提供商分组（左对齐小写组名）展示美化后的模型名，当前模型右侧显示 ✓，切换模型名只更新该条配置的 `model` 字段并设为当前模型。
 
 ### 2.4 专家内化（Expert cultivation）
@@ -440,7 +442,7 @@ function configureDispatcher(config?: { proxy?; connectTimeout?; headersTimeout?
 - **供应链硬化**（对齐 Pi 工程纪律）：直接依赖全部精确锁定（`.npmrc` `save-exact=true`，无 `^`/`~`）；`package-lock.json` 是依赖事实基准；`.npmrc` 另设 `min-release-age=2` 拒绝解析"同日发布"的依赖（npm 11 会提示 Unknown config 属正常，行为仍生效）
 - **lockfile 闸门**：暂存 `package-lock.json` 提交时若无 `MOE_ALLOW_LOCKFILE_CHANGE=1` 环境变量则直接拒绝，依赖变更必须有意识提交
 - **hooks 换行**：`.gitattributes` 强制钩子脚本 LF（`eol=lf`），防止 Windows 检出 CRLF 破坏 `/bin/sh`
-- 仓库已配置版本化 pre-commit 钩子（`scripts/hooks/pre-commit`），提交前自动执行 `check:lockfile` + `check:providers`（seed 与生成产物一致性）+ `build:backend` + 全量测试套件（`test.js` 659 断言 + `verify-tools.js` 286 断言，共 945）+ `check-readme-numbers`（文档断言数门禁，P1-5）
+- 仓库已配置版本化 pre-commit 钩子（`scripts/hooks/pre-commit`），提交前自动执行 `check:lockfile` + `check:providers`（seed 与生成产物一致性）+ `build:backend` + 全量测试套件（`test.js` 660 断言 + `verify-tools.js` 286 断言，共 946）+ `check-readme-numbers`（文档断言数门禁，P1-5）
 - 启用方式（克隆后执行一次）：`git config core.hooksPath scripts/hooks`
 - 目的：杜绝修订记录"全绿"声明与实际测试结果脱节（历史教训见 TURN-BASED-LOOP.md §20 "修复"行）
 
@@ -613,7 +615,7 @@ MOE/
 │   ├── hooks/
 │   │   ├── postSamplingHooks.ts  # T1.3 采样后副动作注册表（记忆提取/摘要/审计，失败隔离）
 │   │   └── nota.ts         # Nota 生命周期钩子：三语义执行器（emit 通知 / serial 决策链 / waterfall 值链）
-│   ├── test.ts             # 后端冒烟测试脚本（659 断言，含工作模式、文件夹引用、文件树重命名/删除与专家评测测试）
+│   ├── test.ts             # 后端冒烟测试脚本（660 断言，含工作模式、文件夹引用、文件树重命名/删除与专家评测测试）
 │   ├── verify-tools.ts     # 工具适配验证脚本（286 断言：元数据一致性 + 动态注册 + 落盘 + MCP 端到端）
 │   └── vendor/cbor/        # CBOR 编解码（pi 项目严格 RFC 8949 子集，MIT，零依赖）
 │       ├── encoder.ts
