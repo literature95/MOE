@@ -4,6 +4,9 @@ dist/
 # 运行时产物 / 调试文件
 *.log
 .dbg/
+logs/
+.tmp-run/
+.tmp-build/
 
 # verify-tools 测试夹具（运行后由 cleanPath 自动清理，此处兜底防崩溃残留入 git）
 _verify_*

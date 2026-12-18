@@ -566,6 +566,8 @@ curl 'http://127.0.0.1:8720/api/workspace/read?ws_path=/proj&file_path=../../etc
 
 ## 9. 文件树结构（核心文件说明）
 
+> **根目录约定**：根目录只保留源码、配置和标准入口文档；迭代记录在 [docs/plan.md](docs/plan.md)，设计与实施文档在 `docs/superpowers/`。运行/构建日志统一归档到 `logs/`（gitignore）；`logs/`、`.tmp-run/`、`.tmp-build/`、`.moe-agent/`、`dist/`、`dist-package/`、`node_modules/` 都是本地生成或运行时目录，不进入版本库。
+
 ```text
 MOE/
 ├── electron/               # Electron 主进程与 preload（TypeScript 源码，tsc -b 编译到 dist/electron/）
@@ -658,7 +660,8 @@ MOE/
 │       └── LICENSE
 ├── dist/                   # 编译产物（gitignore）：dist/backend/ + dist/electron/（tsc -b，含 .js + .d.ts）+ index.html + assets/（vite build，emptyOutDir:false 不清空 tsc 产物）
 ├── dist-package/            # 打包产物（gitignore）：MOE-Agent-Setup-<ver>.exe + win-unpacked/（免安装版）
-├── docs/superpowers/        # 设计文档（specs/）+ 实施计划（plans/）
+├── docs/                    # plan.md（里程碑与迭代记录）+ superpowers/（设计 specs + 实施 plans）
+├── logs/                    # 本地运行/构建日志归档（gitignore）
 ├── scripts/                # generate-providers.mjs + build-launcher.mjs（C# 启动器编译）+ dev-cert.ps1（本地自签名证书）+ electron-sign.cjs（自定义签名钩子）+ dist-win.mjs（Windows 打包入口）+ hooks/pre-commit
 ├── resources/              # 应用资源（icon.png 应用图标，BrowserWindow icon 引用）
 ├── skills/                 # 用户技能目录（每个子目录含 SKILL.md）
@@ -694,7 +697,7 @@ MOE/
   - 多会话管理（重命名、删除、导出）
   - 技能市场与插件体系
   - LSP 集成 / Worktree 隔离（暂缓，见 §11.4）
-- **已完成里程碑**：内置工具集扩展（12 → 31 工具 + MCP 动态工具，分 5 阶段，详见 [plan.md](plan.md) 与 §11）；代理环境变量透传（`HTTP_PROXY`/`HTTPS_PROXY` → undici Dispatcher，见 §8.1）；内置浏览器面板（右栏 Globe 按钮触发，Electron 模式用原生 `WebContentsView` 渲染，浏览器模式回退 iframe + 后端 `/api/web/fetch` 纯文本，大模型调用 `web_fetch`/`open_browser` 时经 `tool_start` 事件自动打开网址，见 [BrowserPanel.tsx](src/components/workspace/BrowserPanel.tsx)；DOM 快照改为事件驱动 + 防抖）；**桌面端打包分发**（`npm run dist:win` 产出 Windows x64 NSIS 安装包 + 免安装版，见 §3.4）；面板拖拽统一为 `useResizablePanel`，聊天流/首向导/权限弹窗/恢复条拆分为独立 hook 与组件。
+- **已完成里程碑**：内置工具集扩展（12 → 31 工具 + MCP 动态工具，分 5 阶段，详见 [docs/plan.md](docs/plan.md) 与 §11）；代理环境变量透传（`HTTP_PROXY`/`HTTPS_PROXY` → undici Dispatcher，见 §8.1）；内置浏览器面板（右栏 Globe 按钮触发，Electron 模式用原生 `WebContentsView` 渲染，浏览器模式回退 iframe + 后端 `/api/web/fetch` 纯文本，大模型调用 `web_fetch`/`open_browser` 时经 `tool_start` 事件自动打开网址，见 [BrowserPanel.tsx](src/components/workspace/BrowserPanel.tsx)；DOM 快照改为事件驱动 + 防抖）；**桌面端打包分发**（`npm run dist:win` 产出 Windows x64 NSIS 安装包 + 免安装版，见 §3.4）；面板拖拽统一为 `useResizablePanel`，聊天流/首向导/权限弹窗/恢复条拆分为独立 hook 与组件。
 
 ---
 

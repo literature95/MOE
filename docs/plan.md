@@ -377,3 +377,10 @@
 - `backend/chat.ts`：重写 `streamAssistant` 的尝试循环。`ChatConfig.max_retries` 默认 3（0-10）；可重试错误在未耗尽次数时 yield 新 ChatEvent `retry`（attempt/delay_ms/reason/keep_chars/discarded_chars），等待 `max(retryBackoffMs(attempt), min(retryAfterMs, 120000))`（`sleepAbortable` 可被用户取消），然后从同一 `msgs` 重新请求；失败尝试的 partial 内容不进 `messages`，`assistantReply` 截回本轮 `replyStart`；413 压缩路径保留并会通知前端回滚部分内容（attempt=0）。
 - `backend/types.ts` / `src/api.ts`：ChatEvent / ChatStreamEvent 新增 `retry`。`src/hooks/useChatStream.ts` 收到 retry 时取消 token 缓冲、`fullContent` 截回 `keep_chars`、`updateLastMessage(fullContent)`（保留此前工具结果），失败半截消失后重试输出正常追加。
 - 测试 [55] 5 断言（503 + Retry-After:1 → retry 事件 attempt=1 等待≥1s；重试成功；partial 中断 → discarded_chars 回滚并得到 CLEAN-FINAL；会话不含 partial-garbage；401 不重试）。`test.js` 695 + `verify-tools.js` 286 = 981 通过；三处 tsc 0 错、lint 0 error。
+
+### 根目录整理与文档更新（2026-12-18）
+
+- 将根目录的 `plan.md` 移入 `docs/plan.md`（`git mv`，保留历史）；README 内引用与 §9 文件树同步更新，并新增「根目录约定」说明。
+- 根目录 4 个日志归档到 `logs/`：`dist-win.log`、`npm-ci.log`、`npm-install.log`、`debug.log`；清理空 `.tmp-run/` 与测试残留 `.moe-agent/tool-results/p1.txt`（整个 `.moe-agent/` 为 gitignore 的运行时目录，删除后 0 文件）。
+- `.gitignore` 增加 `logs/`、`.tmp-run/`、`.tmp-build/`，避免本地日志和构建临时目录反复污染根目录；根目录仅保留源码/配置/标准入口 + `docs/` + `scripts/` + `resources/` + `skills/` + 运行时生成目录（`dist/`、`dist-package/`、`node_modules/`、`logs/`）。
+- README 已同步当前功能与测试数字（695 + 286 = 981）；文档移动与目录整理不改变功能，保持不变更的测试基线。
