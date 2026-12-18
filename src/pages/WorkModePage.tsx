@@ -107,7 +107,7 @@ export default function WorkModePage({ config, setConfig, visible }: Props) {
   const [runStatus, setRunStatus] = useState<RunStatus>('idle')
   const [runMessage, setRunMessage] = useState('')
   const [runError, setRunError] = useState('')
-  const [picker, setPicker] = useState<'' | 'input' | 'open'>('')
+  const [picker, setPicker] = useState<'' | 'input'>('')
   const [historyPath, setHistoryPath] = useState('')
   const [wsError, setWsError] = useState('')
   const [analysisInfo, setAnalysisInfo] = useState<{
@@ -673,16 +673,12 @@ export default function WorkModePage({ config, setConfig, visible }: Props) {
     }
   }
 
-  const handlePick = async (rel: string) => {
+  const handlePick = (rel: string) => {
     const mode = picker
     setPicker('')
     if (!ws) return
     if (mode === 'input') {
       setConfig({ workInputPath: rel })
-      return
-    }
-    if (mode === 'open') {
-      await loadTab(rel, true)
     }
   }
 
@@ -760,32 +756,6 @@ export default function WorkModePage({ config, setConfig, visible }: Props) {
   }
 
   /** 打开编辑文档：Electron 下走系统文件选择器，选定文件不在当前工作区时以文件所在目录作为工作区 */
-  const chooseOpenFile = async () => {
-    const openFile = window.electronAPI?.openFile
-    if (!openFile) {
-      setPicker('open')
-      return
-    }
-    const abs = await openFile()
-    if (!abs) return
-    const cur = wsRef.current
-    if (cur) {
-      try {
-        const r = await toWorkspaceRelPath(cur, abs)
-        if (r.ok && r.path) {
-          await loadTab(r.path, true)
-          return
-        }
-      } catch (_e) {
-        /* 回退到切换工作区 */
-      }
-    }
-    const dir = dirnameOf(abs)
-    const base = basenameOf(abs)
-    await switchWorkspaceTo(dir)
-    await loadTab(base, true, dir)
-  }
-
   const handleRestored = (content: string) => {
     const path = historyPath
     if (!path) return
@@ -1113,13 +1083,6 @@ export default function WorkModePage({ config, setConfig, visible }: Props) {
                   </div>
                 ))}
               </div>
-              <button
-                onClick={() => void chooseOpenFile()}
-                className="px-2.5 py-1 rounded text-xs shrink-0 transition-opacity hover:opacity-70"
-                style={{ background: 'var(--card-bg)', color: 'var(--text-secondary)' }}
-              >
-                + 打开文件
-              </button>
             </div>
 
             {(runStatus !== 'idle' || runMessage || runError) && (
@@ -1242,7 +1205,7 @@ export default function WorkModePage({ config, setConfig, visible }: Props) {
                   编辑文档页面
                 </div>
                 <div className="text-xs" style={{ color: 'var(--text-tertiary)' }}>
-                  AI 修改或新建的文档会自动出现在顶部标签页；也可以点「打开文件」手动打开工作区文档编辑
+                  AI 修改或新建的文档会自动出现在顶部标签页；也可以点击左侧资源管理器中的文件打开编辑
                 </div>
               </div>
             )}
@@ -1253,8 +1216,8 @@ export default function WorkModePage({ config, setConfig, visible }: Props) {
       {picker && ws && (
         <FilePickerModal
           wsPath={ws}
-          title={picker === 'input' ? '选择输入文档' : '打开编辑文档'}
-          onSelect={(rel) => void handlePick(rel)}
+          title="选择输入文档"
+          onSelect={(rel) => handlePick(rel)}
           onClose={() => setPicker('')}
         />
       )}
