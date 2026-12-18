@@ -193,6 +193,24 @@ export default function WorkModePage({ config, setConfig, visible }: Props) {
     }
   }, [ws, inputPath])
 
+  // 兼容旧配置：工作区已选但尚未初始化 input/ 与 output/（或仍绑定根目录旧 input.md）时自动初始化并迁移
+  useEffect(() => {
+    if (!ws) return
+    if (inputPath && inputPath !== 'input.md') return
+    let cancelled = false
+    ensureWorkInputDoc(ws)
+      .then((r) => {
+        if (cancelled || !r.ok || !r.inputPath) return
+        if (inputPathRef.current === r.inputPath) return
+        inputPathRef.current = r.inputPath
+        setConfig({ workInputPath: r.inputPath })
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [ws, inputPath, setConfig])
+
   // 工作区变化（如在资源管理器中更换文件夹）时清空旧工作区的标签页与勾选
   useEffect(() => {
     if (lastWsRef.current === ws) return
@@ -554,7 +572,7 @@ export default function WorkModePage({ config, setConfig, visible }: Props) {
     }
   }
 
-  /** 把图片文件保存到工作区 input-assets/ 并在输入框光标处插入 Markdown 引用 */
+  /** 把图片文件保存到工作区 input/input-assets/ 并插入 @file: 引用 */
   const insertImages = async (files: File[]) => {
     const w = wsRef.current
     if (!w || !files.length) return
@@ -717,7 +735,7 @@ export default function WorkModePage({ config, setConfig, visible }: Props) {
     setConfig({ workInputPath: next })
   }
 
-  /** 切换工作区到 dir：清空右侧标签（旧相对路径失效），并按规则确保 input.md 存在 */
+  /** 切换工作区到 dir：清空右侧标签（旧相对路径失效），并初始化 input/、output/ 与 input/input.md */
   const switchWorkspaceTo = useCallback(async (dir: string): Promise<string> => {
     if (inputTimerRef.current) {
       clearTimeout(inputTimerRef.current)
@@ -786,8 +804,12 @@ export default function WorkModePage({ config, setConfig, visible }: Props) {
     setAnalysisInfo(null)
     setRunMessage('')
     setRunStatus('idle')
-    await ensureWorkInputDoc(dir).catch(() => null)
-    setConfig({ workspace: dir, folderWorkspace: dir, workInputPath: base })
+    const r = await ensureWorkInputDoc(dir).catch(() => null)
+    setConfig({
+      workspace: dir,
+      folderWorkspace: dir,
+      workInputPath: r?.ok && base === 'input.md' ? r.inputPath : base,
+    })
   }
 
   const handleRestored = (content: string) => {
@@ -831,7 +853,8 @@ export default function WorkModePage({ config, setConfig, visible }: Props) {
             </button>
           </div>
           <div className="text-[11px]" style={{ color: 'var(--text-tertiary)' }}>
-            选择工作区文件夹会自动创建并绑定 input.md；从系统选择输入文档时以其所在目录作为工作区
+            选择工作区文件夹会自动创建 input/（输入文档 input/input.md 与截图）和 output/（模型输出）
+            文件夹；从系统选择输入文档时以其所在目录作为工作区
           </div>
         </div>
       ) : wsError ? (

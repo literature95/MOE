@@ -197,7 +197,7 @@ export default function ChatPage() {
     [appendSnippets]
   )
 
-  /** 把粘贴/拖入的图片保存到工作区 input-assets/，并在光标处插入 @file: 引用 */
+  /** 把粘贴/拖入的图片保存到工作区 input/input-assets/，并在光标处插入 @file: 引用 */
   const insertImages = useCallback(
     async (files: File[]) => {
       const w = config.workspace || ''

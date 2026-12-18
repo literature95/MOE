@@ -510,7 +510,10 @@ export async function deleteWorkspaceEntry(
 
 // ============ 工作模式输入文档 ============
 
-export const WORK_INPUT_FILE = 'input.md'
+export const WORK_INPUT_DIR = 'input'
+export const WORK_OUTPUT_DIR = 'output'
+export const WORK_INPUT_FILE = 'input/input.md'
+export const WORK_INPUT_ASSETS_DIR = 'input/input-assets'
 
 /** 自动创建 input.md 时的初始内容：完全空白 */
 export const WORK_INPUT_TEMPLATE = ''
@@ -546,40 +549,45 @@ export async function toWorkspaceRelPath(
 }
 
 /**
- * 选择工作区后确保根目录存在 input.md：
- * 已存在则直接复用（不覆盖），不存在则创建为空文件；
- * 若内容仍是旧版未编辑的占位模板，则清空。
+ * 选择工作区后确保工作区结构：
+ * - 创建 input/ 与 output/ 两个文件夹；
+ * - 确保 input/input.md 存在（不存在时把根目录旧 input.md 迁移进来，否则创建空文件）；
+ * - 若 input/input.md 内容仍是旧版未编辑的占位模板，则清空。
  */
 export async function ensureWorkInputDoc(
   wsPath: string
 ): Promise<{ ok: boolean; inputPath: string; created: boolean }> {
   if (!wsPath) return { ok: false, inputPath: '', created: false }
+  let data: { ok?: boolean; inputPath?: string; created?: boolean; error?: string }
   try {
-    const existing = await fetchFileContent(wsPath, WORK_INPUT_FILE)
-    if (existing !== undefined) {
-      if (isLegacyWorkInputTemplate(existing)) {
-        try {
-          await saveWorkFile(wsPath, WORK_INPUT_FILE, '')
-        } catch (e) {
-          console.warn('[work] clear legacy input.md failed:', e)
-        }
-      }
-      return { ok: true, inputPath: WORK_INPUT_FILE, created: false }
-    }
+    data = await request<{
+      ok?: boolean
+      inputPath?: string
+      created?: boolean
+      error?: string
+    }>('POST', '/api/work/init', { body: { ws_path: wsPath } })
   } catch (e) {
-    const msg = e instanceof Error ? e.message : String(e)
-    if (!msg.includes('file not found')) {
-      console.warn('[work] check input.md failed:', msg)
-      return { ok: false, inputPath: '', created: false }
-    }
-  }
-  try {
-    await saveFileContent(wsPath, WORK_INPUT_FILE, WORK_INPUT_TEMPLATE)
-    return { ok: true, inputPath: WORK_INPUT_FILE, created: true }
-  } catch (e) {
-    console.warn('[work] create input.md failed:', e)
+    console.warn('[work] init workspace failed:', e)
     return { ok: false, inputPath: '', created: false }
   }
+  if (!data.ok || !data.inputPath) {
+    console.warn('[work] init workspace failed:', data.error || 'unknown')
+    return { ok: false, inputPath: '', created: false }
+  }
+  const inputPath = data.inputPath
+  try {
+    const existing = await fetchFileContent(wsPath, inputPath)
+    if (existing !== undefined && isLegacyWorkInputTemplate(existing)) {
+      try {
+        await saveWorkFile(wsPath, inputPath, '')
+      } catch (e) {
+        console.warn('[work] clear legacy input.md failed:', e)
+      }
+    }
+  } catch {
+    /* 忽略模板检查失败，不影响工作区初始化 */
+  }
+  return { ok: true, inputPath, created: data.created === true }
 }
 
 // ============ 模型 ============
@@ -978,7 +986,7 @@ export async function saveWorkFile(
   if (!data.ok) throw new Error(data.error || '保存失败')
 }
 
-/** 保存输入文档中粘贴/拖拽/插入的图片到工作区 input-assets/，返回工作区相对路径（name 用于保留原始文件名） */
+/** 保存输入文档中粘贴/拖拽/插入的图片到工作区 input/input-assets/，返回工作区相对路径（name 用于保留原始文件名） */
 export async function saveWorkAsset(
   wsPath: string,
   dataUrl: string,

@@ -3318,14 +3318,58 @@ async function main(): Promise<void> {
     '配置合并保留模型条目的全部模型列表'
   )
 
-  // [29] 工作模式 AI 流：mock LLM 校验工具白名单/写前快照/禁改输入文档
+  // 工作区初始化：创建 input/ 与 output/，并迁移旧根目录 input.md
   console.log('\n[29] 工作模式 AI 流（mock LLM）')
 
-  // 工作区上下文、截图输入与全量/增量判定
-  const wsListing = buildWorkspaceListing(workWs, 'input.md')
+  const initRes = await dispatch({
+    method: 'POST',
+    path: '/api/work/init',
+    query: {},
+    body: { ws_path: workWs },
+  })
+  const initData = initRes.data as {
+    ok: boolean
+    inputPath: string
+    created: boolean
+    migrated: boolean
+    error: string
+  }
   assert(
-    wsListing.includes('input.md') && wsListing.includes('输入文档（只读）'),
+    initData.ok === true && initData.inputPath === 'input/input.md' && initData.migrated === true,
+    '/api/work/init 创建 input/ 与 output/ 并迁移旧 input.md'
+  )
+  assert(
+    fs.existsSync(path.join(workWs, 'input/input.md')) &&
+      !fs.existsSync(path.join(workWs, 'input.md')) &&
+      fs.existsSync(path.join(workWs, 'output')),
+    '初始化后 input/input.md 与 output/ 存在且旧 input.md 已迁走'
+  )
+  assert(
+    fs.readFileSync(path.join(workWs, 'input/input.md'), 'utf-8').includes('编辑要求：把 out 改成 hello'),
+    '迁移后的 input/input.md 保留旧输入文档内容'
+  )
+  const initRes2 = await dispatch({
+    method: 'POST',
+    path: '/api/work/init',
+    query: {},
+    body: { ws_path: workWs },
+  })
+  assert(
+    (initRes2.data as { ok: boolean; migrated: boolean; created: boolean }).ok === true &&
+      (initRes2.data as { migrated: boolean }).migrated === false &&
+      (initRes2.data as { created: boolean }).created === false,
+    '/api/work/init 重复调用不覆盖已有 input/input.md'
+  )
+
+  // 工作区上下文、截图输入与全量/增量判定
+  const wsListing = buildWorkspaceListing(workWs, 'input/input.md')
+  assert(
+    wsListing.includes('input/input.md') && wsListing.includes('输入文档（只读）'),
     '工作区文件清单列出文件并标注输入文档只读'
+  )
+  assert(
+    wsListing.includes('output/（目录）') && wsListing.includes('input/（目录）'),
+    '工作区文件清单展示 input/ 与 output/ 文件夹'
   )
   const diff1 = computeLineDiff('a\nb\nc', 'a\nB\nc\nd')
   assert(
@@ -3425,9 +3469,9 @@ async function main(): Promise<void> {
   const assetPostData = assetPost.data as { ok: boolean; path: string; error: string }
   assert(
     assetPostData.ok === true &&
-      assetPostData.path.startsWith('input-assets/') &&
+      assetPostData.path.startsWith('input/input-assets/') &&
       assetPostData.path.endsWith('.png'),
-    '/api/work/asset 保存 data URL 图片到 input-assets'
+    '/api/work/asset 保存 data URL 图片到 input/input-assets'
   )
   assert(fs.existsSync(path.join(workWs, assetPostData.path)), '保存的图片文件落盘')
   const assetGet = await dispatch({
@@ -3452,7 +3496,7 @@ async function main(): Promise<void> {
   })
   assert(
     (namedAsset1.data as { ok: boolean; path: string }).ok === true &&
-      (namedAsset1.data as { path: string }).path === 'input-assets/截图_1.png',
+      (namedAsset1.data as { path: string }).path === 'input/input-assets/截图_1.png',
     '/api/work/asset 支持按原始文件名保存（非法字符/空格转下划线）'
   )
   const namedAsset2 = await dispatch({
@@ -3466,7 +3510,8 @@ async function main(): Promise<void> {
     },
   })
   assert(
-    (namedAsset2.data as { ok: boolean; path: string }).path === 'input-assets/截图_1-2.png',
+    (namedAsset2.data as { ok: boolean; path: string }).path ===
+      'input/input-assets/截图_1-2.png',
     '/api/work/asset 同名图片自动追加序号避免覆盖'
   )
   fs.writeFileSync(
@@ -3562,27 +3607,31 @@ async function main(): Promise<void> {
     temperature: 0.2,
   }
 
-  // 运行 1：新建输出文档
+  // 运行 1：在 output/ 下新建输出文档（已有旧内容，覆盖前应进入历史快照）
+  fs.mkdirSync(path.join(workWs, 'output/docs'), { recursive: true })
+  fs.writeFileSync(path.join(workWs, 'output/docs/out.md'), 'old output', 'utf-8')
   wmRound = 0
   wmScript = [
-    { kind: 'tool', name: 'write_file', args: { path: 'docs/out.md', content: 'hello from ai' } },
+    { kind: 'tool', name: 'write_file', args: { path: 'output/docs/out.md', content: 'hello from ai' } },
     { kind: 'text', content: '已完成编辑' },
   ]
   const run1Events: Array<Record<string, unknown>> = []
   for await (const evt of streamWork({
     work: true,
     ws_path: workWs,
-    input_path: 'input.md',
+    input_path: 'input/input.md',
     config: workRunCfg,
   })) {
     run1Events.push(evt as unknown as Record<string, unknown>)
   }
   assert(
-    fs.readFileSync(path.join(workWs, 'docs/out.md'), 'utf-8') === 'hello from ai',
-    '工作流调用 write_file 写入输出文档'
+    fs.readFileSync(path.join(workWs, 'output/docs/out.md'), 'utf-8') === 'hello from ai',
+    '工作流调用 write_file 写入输出文件夹中的文档'
   )
   assert(
-    run1Events.some((e) => e.type === 'file_changed' && e.path === 'docs/out.md' && e.created === false),
+    run1Events.some(
+      (e) => e.type === 'file_changed' && e.path === 'output/docs/out.md' && e.created === false
+    ),
     '覆盖已存在文档推送 file_changed(created=false)'
   )
   assert(
@@ -3590,7 +3639,7 @@ async function main(): Promise<void> {
       (e) =>
         e.type === 'done' &&
         Array.isArray(e.changed) &&
-        (e.changed as Array<{ path: string }>).some((c) => c.path === 'docs/out.md')
+        (e.changed as Array<{ path: string }>).some((c) => c.path === 'output/docs/out.md')
     ),
     'done 事件携带被修改文件列表'
   )
@@ -3611,42 +3660,48 @@ async function main(): Promise<void> {
     wmBodies[0].includes('@file:路径') && wmBodies[0].includes('Markdown 图片引用'),
     '系统提示说明 @file 文件引用与 Markdown 图片引用处理方式'
   )
-  const histAfterRun1 = listWorkHistory(path.join(workWs, 'docs/out.md'))
+  assert(
+    wmBodies[0].includes('仅允许操作 output/ 下的文件') && wmBodies[0].includes('output/ 目录是输出文件夹'),
+    '系统提示声明输出只能写入 output/ 文件夹'
+  )
+  const histAfterRun1 = listWorkHistory(path.join(workWs, 'output/docs/out.md'))
   assert(
     histAfterRun1.length >= 1 && histAfterRun1[0].reason === 'ai',
     'AI 覆盖前旧内容进入历史快照（reason=ai）'
   )
 
   // 运行 2：小改输入文档 → 自动增量；新建文档场景（输出文件原本不存在）
-  fs.rmSync(path.join(workWs, 'docs/new.md'), { force: true })
+  fs.rmSync(path.join(workWs, 'output/docs/new.md'), { force: true })
   const inputForRun2 =
-    fs.readFileSync(path.join(workWs, 'input.md'), 'utf-8') + '\n再补充一条要求'
-  fs.writeFileSync(path.join(workWs, 'input.md'), inputForRun2, 'utf-8')
+    fs.readFileSync(path.join(workWs, 'input/input.md'), 'utf-8') + '\n再补充一条要求'
+  fs.writeFileSync(path.join(workWs, 'input/input.md'), inputForRun2, 'utf-8')
   const wm2Start = wmBodies.length
   wmRound = 0
   wmScript = [
-    { kind: 'tool', name: 'write_file', args: { path: 'docs/new.md', content: 'new doc' } },
+    { kind: 'tool', name: 'write_file', args: { path: 'output/docs/new.md', content: 'new doc' } },
     { kind: 'text', content: '新建完成' },
   ]
   const run2Events: Array<Record<string, unknown>> = []
   for await (const evt of streamWork({
     work: true,
     ws_path: workWs,
-    input_path: 'input.md',
+    input_path: 'input/input.md',
     config: workRunCfg,
   })) {
     run2Events.push(evt as unknown as Record<string, unknown>)
   }
   assert(
-    fs.readFileSync(path.join(workWs, 'docs/new.md'), 'utf-8') === 'new doc',
+    fs.readFileSync(path.join(workWs, 'output/docs/new.md'), 'utf-8') === 'new doc',
     '工作流可新建输出文档'
   )
   assert(
-    run2Events.some((e) => e.type === 'file_changed' && e.path === 'docs/new.md' && e.created === true),
+    run2Events.some(
+      (e) => e.type === 'file_changed' && e.path === 'output/docs/new.md' && e.created === true
+    ),
     '新建文档推送 file_changed(created=true)'
   )
   assert(
-    listWorkHistory(path.join(workWs, 'docs/new.md')).length === 0,
+    listWorkHistory(path.join(workWs, 'output/docs/new.md')).length === 0,
     '新建文档不产生旧版本快照'
   )
   assert(
@@ -3664,36 +3719,36 @@ async function main(): Promise<void> {
     wm2Body.includes('【上次运行摘要】') &&
       wm2Body.includes('已完成编辑') &&
       wm2Body.includes('【上次修改的文件】') &&
-      wm2Body.includes('docs/out.md'),
+      wm2Body.includes('output/docs/out.md'),
     '增量分析携带上次摘要与上次修改文件列表'
   )
   assert(!wm2Body.includes('【输入文档内容开始】'), '增量分析请求不重复携带输入文档全文')
-  const savedWorkState = loadWorkState(path.join(workWs, 'input.md'))
+  const savedWorkState = loadWorkState(path.join(workWs, 'input/input.md'))
   assert(
     savedWorkState?.input === inputForRun2 &&
       savedWorkState.mode === 'incremental' &&
-      savedWorkState.changed.includes('docs/new.md'),
+      savedWorkState.changed.includes('output/docs/new.md'),
     '运行成功后保存输入/摘要/改动文件与模式状态'
   )
 
   // 运行 3：禁止修改输入文档
-  const inputBefore = fs.readFileSync(path.join(workWs, 'input.md'), 'utf-8')
+  const inputBefore = fs.readFileSync(path.join(workWs, 'input/input.md'), 'utf-8')
   wmRound = 0
   wmScript = [
-    { kind: 'tool', name: 'write_file', args: { path: 'input.md', content: 'HACKED' } },
+    { kind: 'tool', name: 'write_file', args: { path: 'input/input.md', content: 'HACKED' } },
     { kind: 'text', content: '尝试修改输入文档' },
   ]
   const run3Events: Array<Record<string, unknown>> = []
   for await (const evt of streamWork({
     work: true,
     ws_path: workWs,
-    input_path: 'input.md',
+    input_path: 'input/input.md',
     config: workRunCfg,
   })) {
     run3Events.push(evt as unknown as Record<string, unknown>)
   }
   assert(
-    fs.readFileSync(path.join(workWs, 'input.md'), 'utf-8') === inputBefore,
+    fs.readFileSync(path.join(workWs, 'input/input.md'), 'utf-8') === inputBefore,
     'AI 写入输入文档被拒绝，输入文档保持不变'
   )
   assert(
@@ -3705,9 +3760,34 @@ async function main(): Promise<void> {
     '被拒绝的写入不推送 file_changed'
   )
 
+  // 运行 3.2：禁止写入 output/ 之外的文件
+  wmRound = 0
+  wmScript = [
+    { kind: 'tool', name: 'write_file', args: { path: 'notes/escape.md', content: 'nope' } },
+    { kind: 'text', content: '尝试写入输出文件夹外' },
+  ]
+  const run3bEvents: Array<Record<string, unknown>> = []
+  for await (const evt of streamWork({
+    work: true,
+    ws_path: workWs,
+    input_path: 'input/input.md',
+    config: workRunCfg,
+  })) {
+    run3bEvents.push(evt as unknown as Record<string, unknown>)
+  }
+  assert(
+    !fs.existsSync(path.join(workWs, 'notes/escape.md')),
+    'AI 写入 output/ 之外的路径被拒绝'
+  )
+  assert(
+    run3bEvents.some((e) => e.type === 'tool_end' && e.name === 'write_file' && e.ok === false) &&
+      !run3bEvents.some((e) => e.type === 'file_changed'),
+    '写入 output/ 之外失败且不推送 file_changed'
+  )
+
   // 运行 3.5：截图输入对视觉/非视觉模型的差异处理
   const imgInput = inputForRun2 + '\n![截图](input-assets/shot.png)'
-  fs.writeFileSync(path.join(workWs, 'input.md'), imgInput, 'utf-8')
+  fs.writeFileSync(path.join(workWs, 'input/input.md'), imgInput, 'utf-8')
   const wmVisionStart = wmBodies.length
   wmRound = 0
   wmScript = [{ kind: 'text', content: '看图完成' }]
@@ -3715,7 +3795,7 @@ async function main(): Promise<void> {
   for await (const evt of streamWork({
     work: true,
     ws_path: workWs,
-    input_path: 'input.md',
+    input_path: 'input/input.md',
     config: { ...workRunCfg, vision: true },
   })) {
     visionEvents.push(evt as unknown as Record<string, unknown>)
@@ -3736,7 +3816,7 @@ async function main(): Promise<void> {
   for await (const evt of streamWork({
     work: true,
     ws_path: workWs,
-    input_path: 'input.md',
+    input_path: 'input/input.md',
     config: { ...workRunCfg, provider: 'deepseek', vision: false },
   })) {
     noVisionEvents.push(evt as unknown as Record<string, unknown>)
@@ -3752,7 +3832,7 @@ async function main(): Promise<void> {
   for await (const evt of streamWork({
     work: true,
     ws_path: workWs,
-    input_path: 'input.md',
+    input_path: 'input/input.md',
     config: { provider: 'openai', base_url: wmUrl, api_key: 'mock', model: '' },
   })) {
     run4Events.push(evt as unknown as Record<string, unknown>)
@@ -3762,7 +3842,7 @@ async function main(): Promise<void> {
     '未配置活跃模型时返回 error 事件'
   )
   assert(
-    loadWorkState(path.join(workWs, 'input.md'))?.summary === '纯文本完成',
+    loadWorkState(path.join(workWs, 'input/input.md'))?.summary === '纯文本完成',
     '失败的运行不覆盖上次工作状态'
   )
 

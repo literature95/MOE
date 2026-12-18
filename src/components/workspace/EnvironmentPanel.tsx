@@ -367,7 +367,7 @@ export function EnvironmentPanel({
       const dir = await ea.openDir()
       if (dir) {
         closeWebview()
-        // 选择工作区后自动确保根目录 input.md 存在，并绑定为工作模式输入文档
+        // 选择工作区后自动创建 input/ 与 output/ 文件夹，并绑定 input/input.md 为工作模式输入文档
         const r = await ensureWorkInputDoc(dir)
         setConfig({
           workspace: dir,

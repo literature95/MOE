@@ -45,6 +45,12 @@ import {
   restoreWorkVersion,
   snapshotWorkFile,
 } from './work-history'
+import {
+  WORK_INPUT_DIR,
+  WORK_OUTPUT_DIR,
+  WORK_INPUT_ASSETS_DIR,
+  WORK_INPUT_FILE,
+} from './work'
 
 // ===== workspace 目录树辅助 =====
 
@@ -736,7 +742,59 @@ async function dispatch(req: DispatchRequest): Promise<DispatchResult> {
     }
   }
 
-  // ===== 工作模式：输入文档图片资产（保存到 input-assets/，读取为 data URL） =====
+  // ===== 工作模式：初始化 input/ 与 output/ 文件夹并迁移旧 input.md =====
+  if (p === '/api/work/init' && method === 'POST') {
+    const b = body as { ws_path?: string }
+    const wsPath = b.ws_path || ''
+    if (!wsPath || !fs.existsSync(wsPath) || !fs.statSync(wsPath).isDirectory()) {
+      return {
+        status: 200,
+        data: { ok: false, inputPath: '', created: false, migrated: false, error: '工作区目录不存在' },
+      }
+    }
+    try {
+      const inputDir = path.join(wsPath, WORK_INPUT_DIR)
+      const outputDir = path.join(wsPath, WORK_OUTPUT_DIR)
+      fs.mkdirSync(inputDir, { recursive: true })
+      fs.mkdirSync(outputDir, { recursive: true })
+      const target = path.join(wsPath, WORK_INPUT_FILE)
+      const legacy = path.join(wsPath, 'input.md')
+      let migrated = false
+      let created = false
+      if (!fs.existsSync(target)) {
+        if (fs.existsSync(legacy) && fs.statSync(legacy).isFile()) {
+          try {
+            fs.renameSync(legacy, target)
+          } catch (_e) {
+            fs.copyFileSync(legacy, target)
+            fs.unlinkSync(legacy)
+          }
+          migrated = true
+          created = true
+        } else {
+          fs.writeFileSync(target, '', 'utf-8')
+          created = true
+        }
+      }
+      return {
+        status: 200,
+        data: { ok: true, inputPath: WORK_INPUT_FILE, created, migrated, error: '' },
+      }
+    } catch (e) {
+      return {
+        status: 200,
+        data: {
+          ok: false,
+          inputPath: '',
+          created: false,
+          migrated: false,
+          error: String((e as Error).message || e),
+        },
+      }
+    }
+  }
+
+  // ===== 工作模式：输入文档图片资产（保存到 input/input-assets/，读取为 data URL） =====
   if (p === '/api/work/asset' && method === 'POST') {
     const b = body as { ws_path?: string; data_url?: string; name?: string }
     const wsPath = b.ws_path || ''
@@ -773,16 +831,16 @@ async function dispatch(req: DispatchRequest): Promise<DispatchResult> {
           .trim()
           .slice(0, 60)
         if (safe) {
-          let candidate = `input-assets/${safe}${ext}`
+          let candidate = `${WORK_INPUT_ASSETS_DIR}/${safe}${ext}`
           let n = 2
           while (fs.existsSync(resolveWorkspaceFile(wsPath, candidate) || '')) {
-            candidate = `input-assets/${safe}-${n}${ext}`
+            candidate = `${WORK_INPUT_ASSETS_DIR}/${safe}-${n}${ext}`
             n++
           }
           return candidate
         }
       }
-      return `input-assets/${Date.now()}-${randomUUID().slice(0, 8)}${ext}`
+      return `${WORK_INPUT_ASSETS_DIR}/${Date.now()}-${randomUUID().slice(0, 8)}${ext}`
     })()
     const full = resolveWorkspaceFile(wsPath, rel)
     if (!full) return { status: 200, data: { ok: false, path: '', error: 'access denied' } }
