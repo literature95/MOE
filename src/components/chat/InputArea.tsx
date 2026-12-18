@@ -320,7 +320,7 @@ export function InputArea({
 
         {/* 记忆环 + 模型选择 - 靠右 */}
         <div className="flex items-center gap-2 shrink-0">
-          {config.memoryMode !== 'off' && <MemoryRing sessionId={config.sessionId} />}
+          {config.memoryMode !== 'off' && <MemoryRing />}
           <div ref={modelPickerRef} className="relative shrink-0">
             <button
               onClick={() => setShowModelPicker(!showModelPicker)}

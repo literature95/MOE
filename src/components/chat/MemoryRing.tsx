@@ -1,31 +1,42 @@
-import { useEffect, useState } from 'react'
-import { fetchMemoryUsage } from '../../api'
+import { useMemo, useState } from 'react'
+import { useStore } from '../../store'
+import { analyzeContext } from '../../utils/contextAnalysis'
 
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes}B`
-  if (bytes < 1048576) return `${(bytes / 1024).toFixed(1)}K`
-  return `${(bytes / 1048576).toFixed(1)}M`
+function formatTokens(n: number): string {
+  if (n <= 0) return '0'
+  if (n < 1000) return String(n)
+  return `${(n / 1000).toFixed(2)}K`
 }
 
-export function MemoryRing({ sessionId }: { sessionId: string }) {
-  const [usage, setUsage] = useState({ percent: 0, used_bytes: 0, capacity_bytes: 1048576 })
+function formatUsed(n: number): string {
+  if (n <= 0) return '0'
+  if (n < 1000) return String(n)
+  return `${(n / 1000).toFixed(1)}K`
+}
+
+export function MemoryRing() {
+  const messages = useStore((s) => s.messages)
+  const contextWindow = useStore((s) => s.config.contextWindow)
   const [hover, setHover] = useState(false)
 
-  useEffect(() => {
-    // sessionId 为空时获取全局用量，与 MemoryTab 保持同源同步
-    fetchMemoryUsage(sessionId)
-      .then(setUsage)
-      .catch((e) => console.warn('[memory] fetch usage failed:', e))
-  }, [sessionId])
-
-  const pct = usage.percent
+  const analysis = useMemo(() => analyzeContext(messages), [messages])
+  const windowTokens = contextWindow && contextWindow > 0 ? contextWindow : 128_000
+  const usedTokens = analysis.totalTokens
+  const pctRaw = (usedTokens / windowTokens) * 100
+  const pct = Math.min(pctRaw, 100)
   const r = 10
   const circ = 2 * Math.PI * r
-  const offset = circ - (Math.min(pct, 100) / 100) * circ
-  const color = pct >= 90 ? 'var(--danger)' : pct >= 70 ? '#f59e0b' : 'var(--accent)'
-  const label = pct >= 100 ? '满' : `${Math.round(pct)}%`
-  const used = formatBytes(usage.used_bytes)
-  const cap = formatBytes(usage.capacity_bytes)
+  const offset = circ - (pct / 100) * circ
+  const color = pctRaw >= 90 ? 'var(--danger)' : pctRaw >= 70 ? '#f59e0b' : 'var(--accent)'
+
+  const blocks = analysis.block
+  const segments = [
+    { key: 'user', label: '用户输入', value: blocks.user, color: '#10b981' },
+    { key: 'assistant', label: '助手回复', value: blocks.assistant, color: '#8b5cf6' },
+    { key: 'toolCalls', label: '工具调用', value: blocks.toolCalls, color: '#f59e0b' },
+    { key: 'toolResults', label: '工具结果', value: blocks.toolResults, color: '#06b6d4' },
+  ]
+  const segTotal = Math.max(1, usedTokens)
 
   return (
     <div
@@ -49,37 +60,61 @@ export function MemoryRing({ sessionId }: { sessionId: string }) {
           style={{ transition: 'stroke-dashoffset 0.4s' }}
         />
       </svg>
-      <span className="absolute text-[9px] font-medium" style={{ color: 'var(--text-secondary)' }}>
-        {label}
-      </span>
 
       {hover && (
         <div
-          className="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-3 py-2 rounded-lg shadow-lg text-xs whitespace-nowrap pointer-events-none"
+          className="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 rounded-xl shadow-xl pointer-events-none"
           style={{
+            width: 248,
+            padding: '12px 14px',
             background: 'var(--card-bg)',
             border: '1px solid var(--border)',
             color: 'var(--text)',
-            zIndex: 50,
+            zIndex: 60,
           }}
         >
-          <div className="font-medium mb-1" style={{ color: 'var(--text)' }}>
-            记忆用量
+          <div className="text-xs font-semibold" style={{ color: 'var(--text)' }}>
+            上下文用量
           </div>
-          <div style={{ color: 'var(--text-tertiary)' }}>
-            {pct.toFixed(1)}% · {used} / {cap}
+          <div className="flex items-baseline gap-2 mt-2">
+            <span className="text-xl font-semibold leading-none" style={{ color: 'var(--text)' }}>
+              {pctRaw.toFixed(2)}%
+            </span>
+            <span className="text-[10px]" style={{ color: 'var(--text-tertiary)' }}>
+              已使用 {formatUsed(usedTokens)} / {formatUsed(windowTokens)}
+            </span>
           </div>
-          <div style={{ color: 'var(--text-tertiary)' }}>上下文已使用</div>
           <div
-            className="absolute top-full left-1/2 -translate-x-1/2"
-            style={{
-              width: 0,
-              height: 0,
-              borderLeft: '5px solid transparent',
-              borderRight: '5px solid transparent',
-              borderTop: '5px solid var(--border)',
-            }}
-          />
+            className="flex w-full rounded-full overflow-hidden mt-2"
+            style={{ height: 6, background: 'var(--bg-tertiary)' }}
+          >
+            {segments.map((s) =>
+              s.value > 0 ? (
+                <div
+                  key={s.key}
+                  style={{
+                    width: `${(s.value / segTotal) * 100}%`,
+                    background: s.color,
+                    height: '100%',
+                  }}
+                />
+              ) : null
+            )}
+          </div>
+          <div className="mt-3 space-y-1.5">
+            {segments.map((s) => (
+              <div key={s.key} className="flex items-center gap-2 text-[11px]">
+                <span
+                  className="shrink-0 rounded-full"
+                  style={{ width: 7, height: 7, background: s.color }}
+                />
+                <span className="flex-1 truncate" style={{ color: 'var(--text-secondary)' }}>
+                  {s.label}
+                </span>
+                <span style={{ color: 'var(--text-tertiary)' }}>~{formatTokens(s.value)}</span>
+              </div>
+            ))}
+          </div>
         </div>
       )}
     </div>

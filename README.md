@@ -210,7 +210,7 @@ npm run dev:electron        # 自动 build:backend + build:electron → spawn da
 
 - 对话模式的输入框复用工作模式的 `RichRefInput` 富文本编辑器：`@file:路径` 引用渲染为内联胶囊（`× 文件名`，蓝色文件名），点击 × 移除引用；普通文件胶囊悬停显示 `file:///完整路径` 提示，图片胶囊悬停显示小图预览（输入框中粘贴的图片保存到工作区 `input-assets/`，按原始文件名保留、重名追加序号）；
 - 底层仍保存纯文本：Enter 发送消息、Shift+Enter 换行（生成中按 Enter 不发送、不改动输入）；粘贴/拖拽图片以 `@file:input-assets/xxx.png` 引用插入；在资源管理器勾选文件「加入上下文」、文件树右键「加入上下文」、编辑器选中文本引用、浏览器/网页结果「加入输入框」等插入动作统一以输入框光标竖线位置为准（焦点不在输入框时用最后一次光标位置，从未定位过光标时追加到末尾），多条文件引用默认保持同一行并在需要时补空格。
-- 输入区工具栏：移除联网开关按钮（webview 默认联网开启）与权限模式按钮（权限在设置面板配置）；记忆环移至底部工具栏模型选择器左侧。
+- 输入区工具栏：移除联网开关按钮（webview 默认联网开启）与权限模式按钮（权限在设置面板配置）；上下文环（记忆环）位于底部工具栏模型选择器左侧，环内不显示百分比，悬停显示「上下文用量」详细卡片（大号百分比、已使用/上限 token、分段占比条与分类明细）。
 
 ### 3.7 模型选择器显示名
 
@@ -318,7 +318,7 @@ daemon 在两种传输层下暴露**同一套路由**（[backend/router.ts](back
 
 > IPC 模式下：非流式走 `call` → `response`；`/api/chat` 走 `stream:start` + `event`+ + `stream:end`；插话走 `stream:steer`。
 
-> `/api/memory/usage` 兜底逻辑：`session_id` 为空或会话文件不存在（新会话/过期 sessionId）时返回**全局用量**（汇总 `sessions/` 下所有文件，`capacity = 会话数 × 1MB`）。`MemoryRing`(SVG 环) 与 `MemoryTab`(div 进度条) 均调用 `fetchMemoryUsage(config.sessionId)` 同一数据源，且 `MemoryTab` 不再硬编码 1MB 容量而改用后端返回的 `capacity_bytes`，保证两端显示一致同步。
+> `/api/memory/usage` 兜底逻辑：`session_id` 为空或会话文件不存在（新会话/过期 sessionId）时返回**全局用量**（汇总 `sessions/` 下所有文件，`capacity = 会话数 × 1MB`）。`MemoryTab`(div 进度条) 调用 `fetchMemoryUsage(config.sessionId)` 显示记忆容量用量；`MemoryRing`（输入区上下文环）改用前端 `analyzeContext(messages)` 统计当前会话上下文 token 估算值并与 `contextWindow`（默认 128K）对比，环内不显示百分比文字，悬停展开「上下文用量」明细（百分比、已用/上限 token、分段占比条与用户输入/助手回复/工具调用/工具结果分类）。
 
 ### 5.2 关键 TypeScript 签名
 
