@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react'
+import { MoreHorizontal } from 'lucide-react'
 import {
   fetchFileTree,
   ensureWorkInputDoc,
@@ -85,6 +86,10 @@ export function EnvironmentPanel({
 }: EnvironmentPanelProps) {
   const [tree, setTree] = useState<TreeNode[]>([])
   const [treeLoading, setTreeLoading] = useState(false)
+  const [treeError, setTreeError] = useState('')
+  const [menuOpen, setMenuOpen] = useState(false)
+  const [collapseKey, setCollapseKey] = useState(0)
+  const menuRef = useRef<HTMLDivElement>(null)
   const [fileSearch, setFileSearch] = useState('')
   const [searchMode, setSearchMode] = useState<'path' | 'content'>('path')
   const [searchResults, setSearchResults] = useState<FileSearchResult[]>([])
@@ -125,12 +130,14 @@ export function EnvironmentPanel({
       return
     }
     setTreeLoading(true)
+    setTreeError('')
     try {
       const t = await fetchFileTree(ws)
       setTree(t)
     } catch (e) {
       console.error('[env] loadTree failed:', e)
       setTree([])
+      setTreeError(e instanceof Error ? e.message : String(e))
     }
     setTreeLoading(false)
   }
@@ -142,6 +149,15 @@ export function EnvironmentPanel({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [config.folderWorkspace, config.workspace, config.workspaceFiles])
+
+  useEffect(() => {
+    if (!menuOpen) return
+    const onDown = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) setMenuOpen(false)
+    }
+    document.addEventListener('mousedown', onDown)
+    return () => document.removeEventListener('mousedown', onDown)
+  }, [menuOpen])
 
   useEffect(() => {
     try {
@@ -390,20 +406,80 @@ export function EnvironmentPanel({
         />
       </div>
       <div className="flex flex-col h-full min-w-0 p-3 gap-2 overflow-y-auto">
-        <div className="flex items-center justify-between shrink-0">
+        <div className="flex items-center justify-between shrink-0 relative" ref={menuRef}>
           <h2 className="font-semibold text-sm flex items-center gap-1.5">
             <span>资源管理器</span>
           </h2>
           <button
-            onClick={() => {
-              closeWebview()
-              onClose()
-            }}
+            onClick={() => setMenuOpen((v) => !v)}
             className="p-1 rounded hover:opacity-60"
             style={{ color: 'var(--text-tertiary)' }}
+            title="更多操作"
           >
-            ✕
+            <MoreHorizontal size={16} />
           </button>
+          {menuOpen && (
+            <div
+              className="absolute right-0 top-8 z-50 min-w-[148px] py-1 rounded-lg border shadow-lg"
+              style={{ background: 'var(--bg)', borderColor: 'var(--border)' }}
+            >
+              <button
+                onClick={() => {
+                  setMenuOpen(false)
+                  void loadTree()
+                }}
+                disabled={treeLoading}
+                className="w-full px-3 py-1.5 text-left text-xs hover:bg-[var(--card-bg)] disabled:opacity-40"
+                style={{ color: 'var(--text)' }}
+              >
+                刷新文件树
+              </button>
+              <button
+                onClick={() => {
+                  setMenuOpen(false)
+                  setCollapseKey((k) => k + 1)
+                }}
+                className="w-full px-3 py-1.5 text-left text-xs hover:bg-[var(--card-bg)]"
+                style={{ color: 'var(--text)' }}
+              >
+                全部折叠
+              </button>
+              <button
+                onClick={() => {
+                  setMenuOpen(false)
+                  void pickFolder()
+                }}
+                className="w-full px-3 py-1.5 text-left text-xs hover:bg-[var(--card-bg)]"
+                style={{ color: 'var(--text)' }}
+              >
+                更换文件夹
+              </button>
+              <button
+                onClick={() => {
+                  setMenuOpen(false)
+                  setConfig({ workspace: '', folderWorkspace: '', workInputPath: '' })
+                  setTree([])
+                  setTreeError('')
+                }}
+                className="w-full px-3 py-1.5 text-left text-xs hover:bg-[var(--card-bg)]"
+                style={{ color: 'var(--text)' }}
+              >
+                关闭工作区
+              </button>
+              <div className="my-1" style={{ borderTop: '1px solid var(--border)' }} />
+              <button
+                onClick={() => {
+                  setMenuOpen(false)
+                  closeWebview()
+                  onClose()
+                }}
+                className="w-full px-3 py-1.5 text-left text-xs hover:bg-[var(--card-bg)]"
+                style={{ color: 'var(--text-secondary)' }}
+              >
+                关闭资源管理器
+              </button>
+            </div>
+          )}
         </div>
 
         {/* 文件夹内容 */}
@@ -423,47 +499,35 @@ export function EnvironmentPanel({
             </div>
           ) : (
             <div className="flex flex-col gap-2">
-              {/* 路径 + 操作（扁平化） */}
-              <div className="flex items-center gap-1.5">
-                <span className="shrink-0 text-xs">📁</span>
-                <span
-                  className="text-xs truncate flex-1"
-                  style={{ color: 'var(--text-secondary)' }}
-                  title={config.folderWorkspace}
-                >
-                  {config.folderWorkspace}
-                </span>
-                <button
-                  onClick={loadTree}
-                  disabled={treeLoading}
-                  className="shrink-0 p-1 rounded hover:opacity-70 disabled:opacity-40"
-                  title="刷新"
-                  style={{ color: 'var(--text-tertiary)' }}
-                >
-                  <span className="text-xs">{treeLoading ? '⟳' : '⟲'}</span>
-                </button>
-                <button
-                  onClick={() => {
-                    setConfig({ workspace: '', folderWorkspace: '' })
-                    setTree([])
-                  }}
-                  className="shrink-0 p-1 rounded hover:opacity-70"
-                  title="关闭工作区"
-                  style={{ color: 'var(--text-tertiary)' }}
-                >
-                  <span className="text-xs">✕</span>
-                </button>
-              </div>
-
               {/* 文件树 */}
               <div className="flex-1 min-h-0 overflow-y-auto">
-                <FileTree
-                  tree={tree}
-                  selected={selectedFiles}
-                  onSelect={handleOpenFile}
-                  onToggleSelect={toggleSelect}
-                  wsPath={config.folderWorkspace}
-                />
+                {treeError ? (
+                  <div className="flex flex-col items-start gap-2 px-1 py-2">
+                    <div className="text-xs leading-relaxed" style={{ color: 'var(--danger)' }}>
+                      工作区目录不存在或无法访问：
+                      <div className="font-mono break-all mt-0.5">
+                        {config.folderWorkspace || config.workspace}
+                      </div>
+                    </div>
+                    <button
+                      onClick={pickFolder}
+                      className="px-2 py-1 rounded-lg text-xs text-white"
+                      style={{ background: 'var(--accent)' }}
+                    >
+                      重新选择文件夹
+                    </button>
+                  </div>
+                ) : (
+                  <FileTree
+                    tree={tree}
+                    selected={selectedFiles}
+                    onSelect={handleOpenFile}
+                    onToggleSelect={toggleSelect}
+                    wsPath={config.folderWorkspace}
+                    loading={treeLoading}
+                    collapseKey={collapseKey}
+                  />
+                )}
               </div>
 
               {/* 底部操作区 */}

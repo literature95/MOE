@@ -3074,6 +3074,30 @@ async function main(): Promise<void> {
     'workspace/rel 拒绝工作区外路径'
   )
 
+  // 工作区目录不存在时明确返回 error（前端据此提示并允许重选）
+  const treeMissing = await dispatch({
+    method: 'GET',
+    path: '/api/workspace/tree',
+    query: { ws_path: path.join(workWs, 'no-such-dir') },
+    body: null,
+  })
+  assert(
+    (treeMissing.data as { tree: unknown[]; error: string }).tree.length === 0 &&
+      (treeMissing.data as { error: string }).error === '工作区目录不存在或不是文件夹',
+    'workspace/tree 对不存在的目录返回明确错误'
+  )
+  const treeOk = await dispatch({
+    method: 'GET',
+    path: '/api/workspace/tree',
+    query: { ws_path: workWs },
+    body: null,
+  })
+  assert(
+    (treeOk.data as { tree: unknown[]; error: string }).tree.length > 0 &&
+      (treeOk.data as { error: string }).error === '',
+    'workspace/tree 对存在的目录返回文件树且无错误'
+  )
+
   // 上限 20 版 + 去重
   const capAbs = path.join(workWs, 'cap.md')
   fs.writeFileSync(capAbs, 'c0', 'utf-8')

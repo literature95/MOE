@@ -424,9 +424,12 @@ export async function saveExpertCases(
 // ============ 工作区文件 ============
 
 export async function fetchFileTree(wsPath: string): Promise<TreeNode[]> {
-  const data = await request<{ tree?: TreeNode[] }>('GET', '/api/workspace/tree', {
-    query: { ws_path: wsPath },
-  })
+  const data = await request<{ tree?: TreeNode[]; error?: string }>(
+    'GET',
+    '/api/workspace/tree',
+    { query: { ws_path: wsPath } }
+  )
+  if (data.error) throw new Error(data.error)
   return data.tree || []
 }
 

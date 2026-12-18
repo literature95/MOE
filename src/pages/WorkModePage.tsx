@@ -3,6 +3,7 @@ import { getActiveModel, type AppConfig } from '../store'
 import {
   ensureWorkInputDoc,
   fetchFileContent,
+  fetchFileTree,
   saveFileContent,
   saveWorkFile,
   toWorkspaceRelPath,
@@ -61,6 +62,7 @@ export default function WorkModePage({ config, setConfig, visible }: Props) {
   const [runError, setRunError] = useState('')
   const [picker, setPicker] = useState<'' | 'input' | 'open'>('')
   const [historyPath, setHistoryPath] = useState('')
+  const [wsError, setWsError] = useState('')
 
   const inputContentRef = useRef('')
   const inputPathRef = useRef('')
@@ -115,6 +117,25 @@ export default function WorkModePage({ config, setConfig, visible }: Props) {
       cancelled = true
     }
   }, [ws, inputPath])
+
+  // 校验当前工作区目录是否存在（目录被删除/改名时给出明确提示与重选入口）
+  useEffect(() => {
+    if (!ws) {
+      setWsError('')
+      return
+    }
+    let cancelled = false
+    fetchFileTree(ws)
+      .then(() => {
+        if (!cancelled) setWsError('')
+      })
+      .catch((e: unknown) => {
+        if (!cancelled) setWsError(errMsg(e))
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [ws])
 
   // 卸载清理定时器与进行中的流
   useEffect(() => {
@@ -473,6 +494,34 @@ export default function WorkModePage({ config, setConfig, visible }: Props) {
           </div>
           <div className="text-[11px]" style={{ color: 'var(--text-tertiary)' }}>
             选择工作区文件夹会自动创建并绑定 input.md；从系统选择输入文档时以其所在目录作为工作区
+          </div>
+        </div>
+      ) : wsError ? (
+        <div className="flex-1 flex flex-col items-center justify-center gap-3 px-4 text-center">
+          <div className="text-sm" style={{ color: 'var(--danger)' }}>
+            工作区目录不存在或无法访问
+          </div>
+          <div className="text-xs font-mono break-all" style={{ color: 'var(--text-tertiary)' }}>
+            {ws}
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              onClick={() => void chooseWorkspaceFolder()}
+              className="px-3 py-1.5 rounded-lg text-xs text-white"
+              style={{ background: 'var(--accent)' }}
+            >
+              重新选择工作区文件夹
+            </button>
+            <button
+              onClick={() => void chooseInputDoc()}
+              className="px-3 py-1.5 rounded-lg text-xs"
+              style={{ background: 'var(--card-bg)', color: 'var(--text-secondary)' }}
+            >
+              从系统选择输入文档
+            </button>
+          </div>
+          <div className="text-[11px]" style={{ color: 'var(--text-tertiary)' }}>
+            {wsError}
           </div>
         </div>
       ) : (

@@ -529,9 +529,11 @@ async function dispatch(req: DispatchRequest): Promise<DispatchResult> {
   // ===== workspace 文件操作 =====
   if (p === '/api/workspace/tree' && method === 'GET') {
     const wsPath = q.ws_path || ''
-    if (!wsPath) return { status: 200, data: { tree: [] } }
-    if (!fs.existsSync(wsPath) || !fs.statSync(wsPath).isDirectory()) return { status: 200, data: { tree: [] } }
-    return { status: 200, data: { tree: _buildShallow(wsPath, q.show_all === '1') } }
+    if (!wsPath) return { status: 200, data: { tree: [], error: '' } }
+    if (!fs.existsSync(wsPath) || !fs.statSync(wsPath).isDirectory()) {
+      return { status: 200, data: { tree: [], error: '工作区目录不存在或不是文件夹' } }
+    }
+    return { status: 200, data: { tree: _buildShallow(wsPath, q.show_all === '1'), error: '' } }
   }
 
   if (p === '/api/workspace/subtree' && method === 'GET') {
