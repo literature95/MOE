@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { ClipboardEvent, DragEvent } from 'react'
 import { getActiveModel, type AppConfig } from '../store'
 import {
   ensureWorkInputDoc,
@@ -16,6 +15,7 @@ import {
 import { useResizablePanel } from '../hooks/useResizablePanel'
 import FilePickerModal from '../components/work/FilePickerModal'
 import HistoryDrawer from '../components/work/HistoryDrawer'
+import RichRefInput, { type RichRefInputHandle } from '../components/work/RichRefInput'
 import { EnvironmentPanel } from '../components/workspace/EnvironmentPanel'
 
 interface Props {
@@ -61,7 +61,6 @@ const FILE_REF_RE = /@file:([^\s]+)/g
 const LOCAL_IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp|bmp|svg|ico)$/i
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024
 const PREVIEW_IMAGE_RE = /\.(png|jpe?g|gif|webp|bmp|svg|ico)$/i
-const DRAG_FILE_MIME = 'application/x-moe-work-file'
 
 /** 文件引用文本：文件与图片统一使用 @file:路径 引用（图片原图会作为截图附带并显示缩略图） */
 function fileRefText(path: string): string {
@@ -136,7 +135,7 @@ export default function WorkModePage({ config, setConfig, visible }: Props) {
   const runningRef = useRef(false)
   const pendingRerunRef = useRef(false)
   const abortRef = useRef<AbortController | null>(null)
-  const inputAreaRef = useRef<HTMLTextAreaElement | null>(null)
+  const inputAreaRef = useRef<RichRefInputHandle | null>(null)
   const imageThumbsRef = useRef<Record<string, string>>({})
   const pendingThumbsRef = useRef<Set<string>>(new Set())
 
@@ -449,34 +448,14 @@ export default function WorkModePage({ config, setConfig, visible }: Props) {
     }, INPUT_SAVE_DEBOUNCE_MS)
   }
 
-  /** 在输入框光标处插入若干行内容（自动补换行并恢复光标，触发自动保存） */
+  /** 在输入框光标处插入若干行内容（未聚焦时追加到文本末尾，自动补换行并恢复光标） */
   const insertSnippets = (snippets: string[]) => {
     if (!snippets.length) return
     if (!inputPathRef.current) {
       setRunError('请先选择输入文档')
       return
     }
-    const content = inputContentRef.current
-    const el = inputAreaRef.current
-    // 输入框未聚焦（拖拽文件、右键插入等）时追加到文本末尾，聚焦时插入到光标位置
-    const focused = !!el && document.activeElement === el
-    const start = el && focused ? el.selectionStart : content.length
-    const end = el && focused ? el.selectionEnd : content.length
-    const before = content.slice(0, start)
-    const after = content.slice(end)
-    const lead = before && !before.endsWith('\n') ? '\n' : ''
-    const block = snippets.join('\n')
-    const trail = after && !after.startsWith('\n') ? '\n' : ''
-    const next = `${before}${lead}${block}${trail}${after}`
-    const cursor = (before + lead + block).length
-    handleInputChange(next)
-    requestAnimationFrame(() => {
-      const ta = inputAreaRef.current
-      if (ta) {
-        ta.focus()
-        ta.setSelectionRange(cursor, cursor)
-      }
-    })
+    inputAreaRef.current?.insertSnippets(snippets)
   }
 
   /** 把资源管理器拖拽/勾选的文件路径插入输入文档作为引用 */
@@ -590,7 +569,7 @@ export default function WorkModePage({ config, setConfig, visible }: Props) {
         }
         try {
           const dataUrl = await readFileAsDataUrl(file)
-          const saved = await saveWorkAsset(w, dataUrl)
+          const saved = await saveWorkAsset(w, dataUrl, file.name || 'image')
           if (!saved.ok) {
             setRunError(`保存图片失败：${saved.error}`)
             continue
@@ -608,39 +587,6 @@ export default function WorkModePage({ config, setConfig, visible }: Props) {
       insertSnippets(snippets)
     } finally {
       setAssetUploading(false)
-    }
-  }
-
-  const handleInputPaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
-    const files = Array.from(e.clipboardData?.files || []).filter((f) =>
-      f.type.startsWith('image/')
-    )
-    if (!files.length) return
-    e.preventDefault()
-    void insertImages(files)
-  }
-
-  const handleInputDrop = (e: DragEvent<HTMLTextAreaElement>) => {
-    const files = Array.from(e.dataTransfer?.files || []).filter((f) =>
-      f.type.startsWith('image/')
-    )
-    if (files.length) {
-      e.preventDefault()
-      void insertImages(files)
-      return
-    }
-    const refPath = e.dataTransfer?.getData(DRAG_FILE_MIME) || ''
-    if (refPath) {
-      e.preventDefault()
-      insertFileRefs([refPath])
-    }
-  }
-
-  const handleInputDragOver = (e: DragEvent<HTMLTextAreaElement>) => {
-    const types = Array.from(e.dataTransfer?.types || [])
-    if (types.includes('Files') || types.includes(DRAG_FILE_MIME)) {
-      e.preventDefault()
-      e.dataTransfer.dropEffect = 'copy'
     }
   }
 
@@ -1092,17 +1038,14 @@ export default function WorkModePage({ config, setConfig, visible }: Props) {
                     ))}
                   </div>
                 )}
-                <textarea
+                <RichRefInput
                   ref={inputAreaRef}
                   value={inputContent}
-                  onChange={(e) => handleInputChange(e.target.value)}
-                  onPaste={handleInputPaste}
-                  onDrop={handleInputDrop}
-                  onDragOver={handleInputDragOver}
+                  onChange={handleInputChange}
+                  onInsertImages={(files) => void insertImages(files)}
+                  onInsertRef={(path) => insertFileRefs([path])}
+                  wsPath={ws}
                   placeholder="在这里输入编辑要求；点击「立即运行」启动 AI；可从左侧资源管理器拖拽文件/图片到此处插入 @file: 引用（图片会作为截图附带），截图可直接粘贴（Ctrl+V）或拖入图片"
-                  spellCheck={false}
-                  className="flex-1 w-full min-h-0 p-3 text-sm font-mono resize-none outline-none select-text"
-                  style={{ background: 'var(--bg)', color: 'var(--text)' }}
                 />
               </>
             )}

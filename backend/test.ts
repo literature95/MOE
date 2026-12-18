@@ -3440,6 +3440,35 @@ async function main(): Promise<void> {
     (assetGet.data as { data_url: string }).data_url.startsWith('data:image/png;base64,'),
     '/api/work/asset 读取图片返回 data URL'
   )
+  const namedAsset1 = await dispatch({
+    method: 'POST',
+    path: '/api/work/asset',
+    query: {},
+    body: {
+      ws_path: workWs,
+      data_url: 'data:image/png;base64,' + png1x1.toString('base64'),
+      name: '截图 1.png',
+    },
+  })
+  assert(
+    (namedAsset1.data as { ok: boolean; path: string }).ok === true &&
+      (namedAsset1.data as { path: string }).path === 'input-assets/截图_1.png',
+    '/api/work/asset 支持按原始文件名保存（非法字符/空格转下划线）'
+  )
+  const namedAsset2 = await dispatch({
+    method: 'POST',
+    path: '/api/work/asset',
+    query: {},
+    body: {
+      ws_path: workWs,
+      data_url: 'data:image/png;base64,' + png1x1.toString('base64'),
+      name: '截图 1.png',
+    },
+  })
+  assert(
+    (namedAsset2.data as { ok: boolean; path: string }).path === 'input-assets/截图_1-2.png',
+    '/api/work/asset 同名图片自动追加序号避免覆盖'
+  )
   fs.writeFileSync(
     path.join(workWs, 'diagram.svg'),
     '<svg xmlns="http://www.w3.org/2000/svg"></svg>',

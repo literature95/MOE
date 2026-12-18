@@ -978,15 +978,16 @@ export async function saveWorkFile(
   if (!data.ok) throw new Error(data.error || '保存失败')
 }
 
-/** 保存输入文档中粘贴/拖拽/插入的图片到工作区 input-assets/，返回工作区相对路径 */
+/** 保存输入文档中粘贴/拖拽/插入的图片到工作区 input-assets/，返回工作区相对路径（name 用于保留原始文件名） */
 export async function saveWorkAsset(
   wsPath: string,
-  dataUrl: string
+  dataUrl: string,
+  name?: string
 ): Promise<{ ok: boolean; path: string; error: string }> {
   const data = await request<{ ok?: boolean; path?: string; error?: string }>(
     'POST',
     '/api/work/asset',
-    { body: { ws_path: wsPath, data_url: dataUrl } }
+    { body: { ws_path: wsPath, data_url: dataUrl, name: name || '' } }
   )
   return { ok: data.ok === true, path: data.path || '', error: data.error || '' }
 }

@@ -738,7 +738,7 @@ async function dispatch(req: DispatchRequest): Promise<DispatchResult> {
 
   // ===== 工作模式：输入文档图片资产（保存到 input-assets/，读取为 data URL） =====
   if (p === '/api/work/asset' && method === 'POST') {
-    const b = body as { ws_path?: string; data_url?: string }
+    const b = body as { ws_path?: string; data_url?: string; name?: string }
     const wsPath = b.ws_path || ''
     if (!wsPath || !fs.existsSync(wsPath) || !fs.statSync(wsPath).isDirectory()) {
       return { status: 200, data: { ok: false, path: '', error: '工作区目录不存在' } }
@@ -762,7 +762,28 @@ async function dispatch(req: DispatchRequest): Promise<DispatchResult> {
     if (buf.length > 5 * 1024 * 1024) {
       return { status: 200, data: { ok: false, path: '', error: '图片超过 5MB 限制' } }
     }
-    const rel = `input-assets/${Date.now()}-${randomUUID().slice(0, 8)}${ext}`
+    const rel = (() => {
+      const rawName = (b.name || '').trim()
+      if (rawName) {
+        const baseName = path.basename(rawName.replace(/\\/g, '/')).replace(/\.[^.]+$/, '')
+        const safe = baseName
+          .replace(/[\\/:*?"<>|\0]+/g, '_')
+          .replace(/\s+/g, '_')
+          .replace(/^\.+/, '')
+          .trim()
+          .slice(0, 60)
+        if (safe) {
+          let candidate = `input-assets/${safe}${ext}`
+          let n = 2
+          while (fs.existsSync(resolveWorkspaceFile(wsPath, candidate) || '')) {
+            candidate = `input-assets/${safe}-${n}${ext}`
+            n++
+          }
+          return candidate
+        }
+      }
+      return `input-assets/${Date.now()}-${randomUUID().slice(0, 8)}${ext}`
+    })()
     const full = resolveWorkspaceFile(wsPath, rel)
     if (!full) return { status: 200, data: { ok: false, path: '', error: 'access denied' } }
     try {
