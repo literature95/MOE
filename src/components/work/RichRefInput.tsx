@@ -13,6 +13,8 @@ import {
 const FILE_REF_RE = /@file:([^\s]+)/g
 const DRAG_FILE_MIME = 'application/x-moe-work-file'
 const IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp|bmp|svg|ico)$/i
+const ZERO_WIDTH = '\u200B'
+const stripZeroWidth = (s: string): string => s.split(ZERO_WIDTH).join('')
 
 export interface RichRefInputHandle {
   /** 在光标处（未聚焦时追加到末尾）插入若干行引用文本 */
@@ -77,7 +79,10 @@ function renderValue(el: HTMLElement, value: string, wsPath: string): void {
   let m: RegExpExecArray | null
   while ((m = re.exec(value)) !== null) {
     if (m.index > last) frag.appendChild(document.createTextNode(value.slice(last, m.index)))
+    // 胶囊两侧加零宽文本锚点：不可编辑节点在行首/行尾时仍能把光标放到其前后输入文字
+    frag.appendChild(document.createTextNode(ZERO_WIDTH))
     frag.appendChild(createChip(m[1], wsPath))
+    frag.appendChild(document.createTextNode(ZERO_WIDTH))
     last = m.index + m[0].length
   }
   if (last < value.length) frag.appendChild(document.createTextNode(value.slice(last)))
@@ -85,7 +90,7 @@ function renderValue(el: HTMLElement, value: string, wsPath: string): void {
 }
 
 function serializeNode(node: Node): string {
-  if (node.nodeType === Node.TEXT_NODE) return node.nodeValue || ''
+  if (node.nodeType === Node.TEXT_NODE) return stripZeroWidth(node.nodeValue || '')
   if (node.nodeType !== Node.ELEMENT_NODE) return ''
   const el = node as HTMLElement
   const path = el.getAttribute('data-path')
@@ -152,12 +157,22 @@ function placeCaret(el: HTMLElement, offset: number): void {
   const visit = (node: Node) => {
     if (done) return
     if (node.nodeType === Node.TEXT_NODE) {
-      const len = (node.nodeValue || '').length
-      if (remaining <= len) {
-        setStart(node, remaining)
+      const raw = node.nodeValue || ''
+      let strippedLen = 0
+      for (let i = 0; i < raw.length; i++) {
+        if (raw[i] !== ZERO_WIDTH) strippedLen++
+      }
+      if (remaining <= strippedLen) {
+        let idx = 0
+        let count = 0
+        while (idx < raw.length && count < remaining) {
+          if (raw[idx] !== ZERO_WIDTH) count++
+          idx++
+        }
+        setStart(node, idx)
         return
       }
-      remaining -= len
+      remaining -= strippedLen
       return
     }
     if (node.nodeType !== Node.ELEMENT_NODE) return
@@ -282,17 +297,18 @@ export const RichRefInput = forwardRef<RichRefInputHandle, Props>(function RichR
   const insertPlainText = (text: string) => {
     const el = editorRef.current
     if (!el) return
+    const plain = stripZeroWidth(text)
     const sel = window.getSelection()
     const inside = !!sel && !!sel.anchorNode && el.contains(sel.anchorNode)
     if (!sel || !inside || sel.rangeCount === 0) {
-      const next = valueRef.current + text
+      const next = valueRef.current + plain
       pendingCaretRef.current = next.length
       onChangeRef.current(next)
       return
     }
     const range = sel.getRangeAt(0)
     range.deleteContents()
-    const node = document.createTextNode(text)
+    const node = document.createTextNode(plain)
     range.insertNode(node)
     const r = document.createRange()
     r.setStartAfter(node)
@@ -327,6 +343,16 @@ export const RichRefInput = forwardRef<RichRefInputHandle, Props>(function RichR
       e.preventDefault()
       insertPlainText(text)
     }
+  }
+
+  const handleCopy = (e: ClipboardEvent<HTMLDivElement>) => {
+    const el = editorRef.current
+    const sel = window.getSelection()
+    if (!el || !sel || sel.rangeCount === 0) return
+    const range = sel.getRangeAt(0)
+    if (!el.contains(range.commonAncestorContainer)) return
+    e.preventDefault()
+    e.clipboardData?.setData('text/plain', serializeRangeContents(range.cloneContents()))
   }
 
   const handleDrop = (e: DragEvent<HTMLDivElement>) => {
@@ -434,6 +460,7 @@ export const RichRefInput = forwardRef<RichRefInputHandle, Props>(function RichR
         onDrop={handleDrop}
         onDragOver={handleDragOver}
         onClick={handleClick}
+        onCopy={handleCopy}
         onMouseOver={handleMouseOver}
         onMouseLeave={() => setPreview(null)}
         className="w-full h-full p-3 text-sm font-mono outline-none select-text overflow-y-auto"
