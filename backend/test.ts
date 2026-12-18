@@ -4746,6 +4746,158 @@ async function main(): Promise<void> {
   await new Promise<void>((r) => t54Server.close(() => r()))
   await new Promise<void>((r) => t54ModelServer.close(() => r()))
 
+  // [55] 主对话网络重试与中断流回滚（参考 FreeHand）
+  console.log('\n[55] 主对话网络重试与中断恢复')
+  let t55Calls = 0
+  const t55Server = http.createServer((req, res) => {
+    t55Calls++
+    req.resume()
+    if (t55Calls === 1) {
+      res.writeHead(503, { 'Content-Type': 'application/json', 'Retry-After': '1' })
+      res.end(JSON.stringify({ error: { message: 'temporary overloaded' } }))
+      return
+    }
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+    res.write(
+      'data: ' +
+        JSON.stringify({
+          choices: [{ index: 0, delta: { content: 'retry-ok' }, finish_reason: null }],
+        }) +
+        '\n\n'
+    )
+    res.write(
+      'data: ' + JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] }) + '\n\n'
+    )
+    res.end()
+  })
+  await new Promise<void>((r) => t55Server.listen(0, '127.0.0.1', r))
+  const t55Url = `http://127.0.0.1:${(t55Server.address() as { port: number }).port}`
+  const t55Sid = 't55-retry-' + Date.now()
+  const t55Config = buildChatConfig({
+    provider: 'openai',
+    base_url: t55Url,
+    api_key: 'mock',
+    model: 'gpt-4o',
+    memory_mode: 'off',
+    max_retries: 1,
+  })
+  const t55Events: string[] = []
+  let t55RetryDelay = -1
+  let t55RetryAttempt = -1
+  let t55Content = ''
+  for await (const evt of streamChat('retry please', t55Sid, t55Config, new AbortController().signal)) {
+    t55Events.push(evt.type)
+    if (evt.type === 'retry') {
+      t55RetryDelay = evt.delay_ms
+      t55RetryAttempt = evt.attempt
+    }
+    if (evt.type === 'token') t55Content += evt.content
+  }
+  assert(
+    t55Events.includes('retry') && t55RetryAttempt === 1 && t55RetryDelay >= 1000,
+    '503 + Retry-After:1 → retry 事件（attempt=1，等待≥1s）'
+  )
+  assert(
+    t55Calls === 2 && t55Content === 'retry-ok' && t55Events.includes('done'),
+    '主对话 503 后自动重试并成功'
+  )
+  fs.rmSync(sessionPath(t55Sid), { force: true })
+  await new Promise<void>((r) => t55Server.close(() => r()))
+
+  let t56Calls = 0
+  const t56Server = http.createServer((req, res) => {
+    t56Calls++
+    req.resume()
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+    if (t56Calls === 1) {
+      res.write(
+        'data: ' +
+          JSON.stringify({
+            choices: [{ index: 0, delta: { content: 'partial-garbage' }, finish_reason: null }],
+          }) +
+          '\n\n'
+      )
+      setTimeout(() => res.destroy(new Error('simulated stream reset')), 50)
+    } else {
+      res.write(
+        'data: ' +
+          JSON.stringify({
+            choices: [{ index: 0, delta: { content: 'CLEAN-FINAL' }, finish_reason: null }],
+          }) +
+          '\n\n'
+      )
+      res.write(
+        'data: ' +
+          JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] }) +
+          '\n\n'
+      )
+      res.end()
+    }
+  })
+  await new Promise<void>((r) => t56Server.listen(0, '127.0.0.1', r))
+  const t56Url = `http://127.0.0.1:${(t56Server.address() as { port: number }).port}`
+  const t56Sid = 't56-partial-' + Date.now()
+  const t56Config = buildChatConfig({
+    provider: 'openai',
+    base_url: t56Url,
+    api_key: 'mock',
+    model: 'gpt-4o',
+    memory_mode: 'on',
+    max_retries: 1,
+  })
+  let t56SeenRetry = false
+  let t56Discarded = -1
+  let t56AfterRetry = ''
+  for await (const evt of streamChat('partial please', t56Sid, t56Config, new AbortController().signal)) {
+    if (evt.type === 'retry') {
+      t56SeenRetry = true
+      t56Discarded = evt.discarded_chars ?? -1
+    } else if (evt.type === 'token' && t56SeenRetry) {
+      t56AfterRetry += evt.content
+    }
+  }
+  assert(
+    t56SeenRetry && t56Discarded === 'partial-garbage'.length && t56AfterRetry === 'CLEAN-FINAL',
+    'partial 流出后中断 → retry 事件回滚已丢弃字符并重新输出干净内容'
+  )
+  const t56Msgs = loadMessages(t56Sid)
+  const t56Joined = t56Msgs.map((m) => String(m.content || '')).join('\n')
+  assert(
+    t56Calls === 2 && t56Joined.includes('CLEAN-FINAL') && !t56Joined.includes('partial-garbage'),
+    '重试成功后会话只保留干净结果（不含失败半截内容）'
+  )
+  fs.rmSync(sessionPath(t56Sid), { force: true })
+  await new Promise<void>((r) => t56Server.close(() => r()))
+
+  let t57Calls = 0
+  const t57Server = http.createServer((req, res) => {
+    t57Calls++
+    req.resume()
+    res.writeHead(401, { 'Content-Type': 'application/json' })
+    res.end(JSON.stringify({ error: { message: 'bad key' } }))
+  })
+  await new Promise<void>((r) => t57Server.listen(0, '127.0.0.1', r))
+  const t57Url = `http://127.0.0.1:${(t57Server.address() as { port: number }).port}`
+  const t57Sid = 't57-no-retry-' + Date.now()
+  const t57Config = buildChatConfig({
+    provider: 'openai',
+    base_url: t57Url,
+    api_key: 'mock',
+    model: 'gpt-4o',
+    memory_mode: 'off',
+    max_retries: 1,
+  })
+  const t57Events: string[] = []
+  for await (const evt of streamChat('auth fail', t57Sid, t57Config, new AbortController().signal)) {
+    t57Events.push(evt.type)
+  }
+  assert(
+    t57Calls === 1 && !t57Events.includes('retry') && t57Events.includes('error'),
+    '401 不重试（1 次即报错）'
+  )
+  fs.rmSync(sessionPath(t57Sid), { force: true })
+  await new Promise<void>((r) => t57Server.close(() => r()))
+
   // 清理
   try {
     fs.rmSync(tmpDir, { recursive: true })

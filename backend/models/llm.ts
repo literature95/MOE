@@ -49,6 +49,15 @@ interface ToolCall {
 
 type StopReason = 'stop' | 'length' | 'tool_calls' | 'error' | 'aborted'
 
+function parseRetryAfterMs(value: string | null): number | undefined {
+  if (!value) return undefined
+  const raw = value.trim()
+  if (/^\d+$/.test(raw)) return Math.max(0, Number(raw) * 1000)
+  const at = Date.parse(raw)
+  if (Number.isFinite(at)) return Math.max(0, at - Date.now())
+  return undefined
+}
+
 // T1.2 真实用量：流式响应末尾的 usage（OpenAI 顶层/choice.usage；Anthropic message_delta.message.usage）
 interface LLMUsage {
   promptTokens: number
@@ -213,8 +222,11 @@ async function* _streamOpenAI(cfg: StreamConfig): AsyncGenerator<LLMEvent> {
     const errText = await resp.text().catch(() => '')
     const err = new Error(`OpenAI API ${resp.status}: ${errText.slice(0, 500)}`) as Error & {
       status?: number
+      retryAfterMs?: number
     }
     err.status = resp.status
+    const retryAfterMs = parseRetryAfterMs(resp.headers.get('retry-after'))
+    if (retryAfterMs !== undefined) err.retryAfterMs = retryAfterMs
     throw err
   }
 
@@ -417,8 +429,11 @@ async function* _streamAnthropic(cfg: StreamConfig): AsyncGenerator<LLMEvent> {
     const errText = await resp.text().catch(() => '')
     const err = new Error(`Anthropic API ${resp.status}: ${errText.slice(0, 500)}`) as Error & {
       status?: number
+      retryAfterMs?: number
     }
     err.status = resp.status
+    const retryAfterMs = parseRetryAfterMs(resp.headers.get('retry-after'))
+    if (retryAfterMs !== undefined) err.retryAfterMs = retryAfterMs
     throw err
   }
 

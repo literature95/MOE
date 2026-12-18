@@ -66,7 +66,7 @@ function toBatchCalls(wire: WireToolCall[]): ToolCallArg[] {
 export function isRetryableError(e: Error | string): boolean {
   const msg = String((e && (e as Error).message) || e || '')
   if (/401|403/.test(msg)) return false
-  return /429|5[0-9]{2}|fetch failed|ETIMEDOUT|ECONNRESET|ECONNREFUSED|ENOTFOUND|too busy|temporarily|timeout/i.test(msg)
+  return /429|5[0-9]{2}|fetch failed|ETIMEDOUT|ECONNRESET|ECONNREFUSED|ENOTFOUND|ECONNABORTED|EAI_AGAIN|terminated|socket hang up|other side closed|connection reset|UND_ERR_|overloaded|too busy|temporarily|timeout/i.test(msg)
 }
 
 export function retryBackoffMs(attempt: number): number {

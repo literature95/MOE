@@ -24,7 +24,7 @@ import { createContextTools, formatContextMeter } from './tools/context-tools'
 import { setCronExecutor } from './tools/cron'
 import { setSkillLLMConfig } from './tools/skill-tool'
 import { recallMemories, buildMemoryInjection } from './store/memdir'
-import { runTurn } from './agent'
+import { runTurn, isRetryableError, retryBackoffMs } from './agent'
 import type { AgentLoopConfig } from './types'
 import { getSkillsDir } from './paths'
 import { estimateTokens } from './models/tokens'
@@ -53,6 +53,8 @@ interface ChatConfig {
   contextWindow?: number
   /** 上下文管理方式：auto=现有阈值压缩（默认）；model=模型自管（实验，提供 context_view/context_edit，关闭阈值压缩） */
   context_mode?: string
+  /** 主对话流式请求的可重试错误最大重试次数（默认 3；0 关闭） */
+  max_retries?: number
   maybeCompact?: (
     ctx: { messages: TurnMessage[]; tokens: number },
     signal?: AbortSignal
@@ -105,6 +107,25 @@ function toBatchCalls(wire: WireToolCall[]): ToolCallArg[] {
 
 function preview(text: string): string {
   return text.length <= 800 ? text : text.slice(0, 800) + '\n...(已截断)'
+}
+
+function sleepAbortable(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal.aborted) {
+      resolve()
+      return
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const onAbort = (): void => {
+      if (timer) clearTimeout(timer)
+      resolve()
+    }
+    timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort)
+      resolve()
+    }, Math.max(0, ms))
+    signal.addEventListener('abort', onAbort, { once: true })
+  })
 }
 
 /**
@@ -505,30 +526,38 @@ async function* streamChat(
     let fullContent = ''
     let wireCalls: WireToolCall[] = []
     let reason: StopReason = 'stop'
+    const replyStart = assistantReply.length
+    const maxRetries =
+      typeof config.max_retries === 'number' && Number.isFinite(config.max_retries)
+        ? Math.max(0, Math.min(10, Math.trunc(config.max_retries)))
+        : 3
+    let retryAttempt = 0
     for (;;) {
+      let attemptContent = ''
+      let attemptCalls: WireToolCall[] = []
+      let attemptReason: StopReason = 'stop'
       try {
         for await (const event of llm.astream(msgs, toolDefs, abortSignal)) {
           // P2-1 采样中打断：steer 队列非空 → 立即停止本轮采样（partial 文本保留，
           // 未完成 tool_calls 丢弃；for await break 会取消底层 fetch 流）
           if (steerQueue.length) {
-            reason = 'steered'
+            attemptReason = 'steered'
             break
           }
           if (event.type === 'token') {
-            fullContent += event.content
+            attemptContent += event.content
             assistantReply += event.content
             yield { type: 'token', content: event.content }
           } else if (event.type === 'complete') {
-            fullContent = event.content || fullContent
-            wireCalls = toWireCalls(event.tool_calls || [])
-            reason = event.stopReason
+            attemptContent = event.content || attemptContent
+            attemptCalls = toWireCalls(event.tool_calls || [])
+            attemptReason = event.stopReason
             // T1.2：每轮 LLM 响应真实 usage 记账（error 前的 partial 轮也会在异常路径兜底）
             if (event.usage) {
-              accUsage(llmConfig.model || 'unknown', event.usage, fullContent)
+              accUsage(llmConfig.model || 'unknown', event.usage, attemptContent)
               lastCallUsage = event.usage
             }
-            // T1.3：每次采样完成触发 post-sampling hooks（记忆提取/摘要/审计等副动作解耦出口；
-            // 失败被注册表吞掉，不影响主循环；含 413 重试轮与 length 恢复轮在内的所有采样均触发）
+            // T1.3：每次采样完成触发 post-sampling hooks（记忆提取/摘要/审计等副动作解耦出口）
             await runPostSamplingHooks(
               {
                 sessionId: finalSessionId,
@@ -536,10 +565,10 @@ async function* streamChat(
                 messages: msgs as unknown as TurnMessage[],
                 assistantMessage: {
                   role: 'assistant',
-                  content: fullContent,
-                  tool_calls: wireCalls.length ? wireCalls : undefined,
+                  content: attemptContent,
+                  tool_calls: attemptCalls.length ? attemptCalls : undefined,
                 } as unknown as TurnMessage,
-                stopReason: reason,
+                stopReason: attemptReason,
                 usage: event.usage,
                 turnCount: turnCount + 1,
               },
@@ -547,29 +576,67 @@ async function* streamChat(
             )
           }
         }
+        fullContent = attemptContent
+        wireCalls = attemptCalls
+        reason = attemptReason
         break
       } catch (e) {
         if (abortSignal.aborted) {
+          fullContent = attemptContent
+          wireCalls = attemptCalls
           reason = 'aborted'
           break
         }
-        const err = e as Error
-        if (
-          !reactiveCompacted &&
-          config.maybeCompact &&
-          isContextLengthError(err)
-        ) {
+        const err = e as Error & { retryAfterMs?: number }
+        if (!reactiveCompacted && config.maybeCompact && isContextLengthError(err)) {
           const result = await config.maybeCompact(
             { messages: msgs as unknown as TurnMessage[], tokens: Number.MAX_SAFE_INTEGER },
             abortSignal
           )
           if (result) {
             reactiveCompacted = true
-            // messages[0] 是 system 消息，压缩结果接在其后（§12.4 附件在尾部）
             msgs.splice(1, msgs.length - 1, ...(result.messages as unknown as LLMMessage[]))
+            const discardedChars = Math.max(0, assistantReply.length - replyStart)
+            if (discardedChars > 0) {
+              assistantReply = assistantReply.slice(0, replyStart)
+              yield {
+                type: 'retry',
+                attempt: 0,
+                delay_ms: 0,
+                reason: 'context length exceeded; compacted and retrying',
+                keep_chars: replyStart,
+                discarded_chars: discardedChars,
+              }
+            }
             continue
           }
         }
+        // 主对话网络重试：可重试错误按指数退避 + 抖动；优先尊重服务端 Retry-After（上限 120s）。
+        // 已经流出的部分内容会回滚（assistantReply 截回 replyStart），并通知前端截回 keep_chars，
+        // 下一轮从干净上下文重新请求；已经完成的工具结果不受影响。
+        if (isRetryableError(err) && retryAttempt < maxRetries) {
+          retryAttempt += 1
+          const discardedChars = Math.max(0, assistantReply.length - replyStart)
+          assistantReply = assistantReply.slice(0, replyStart)
+          const serverWait = Math.min(Math.max(0, err.retryAfterMs ?? 0), 120_000)
+          const delay = Math.max(retryBackoffMs(retryAttempt), serverWait)
+          yield {
+            type: 'retry',
+            attempt: retryAttempt,
+            delay_ms: delay,
+            reason: String(err.message || e).slice(0, 300),
+            keep_chars: replyStart,
+            discarded_chars: discardedChars,
+          }
+          await sleepAbortable(delay, abortSignal)
+          if (abortSignal.aborted) {
+            reason = 'aborted'
+            break
+          }
+          continue
+        }
+        fullContent = attemptContent
+        wireCalls = attemptCalls
         runError = String(err.message || e)
         reason = 'error'
         // T1.2 兜底：无 usage 事件但已有产出时按字符估算记账
@@ -580,7 +647,6 @@ async function* streamChat(
     return { fullContent, wireCalls, reason }
   }
 
-  // 迭代一个 async generator，实时转发每个 yield（token 立即上送，不等待整轮完成）并取 return 值
   async function* forward<Y, R>(gen: AsyncGenerator<Y, R>): AsyncGenerator<Y, R> {
     while (true) {
       const it = await gen.next()

@@ -370,3 +370,10 @@
 - `backend/chat.ts`：`ChatConfig.context_mode`（默认 auto；model 才启用自管）。model 模式跳过循环顶部阈值压缩（413 反应式兜底保留），把两个 context 工具加入 batchTools（不传给子代理 agentTool）；系统提示追加自管说明。两种模式在每轮工具结果（含 Nota 全拒绝路径）末尾用 `appendContextMeter` 追加 meter；`activeMessages` 在 messages 构造后赋值供工具闭包使用；`llmRounds` 记录模型调用轮次、`lastCallUsage` 记录最近 usage、耗时用 `streamStartedAt`。`attemptStream` 返回值补 usage（上一轮已做）。
 - 前端：`AppConfig.contextMode?: 'auto' | 'model'`（默认 auto），`useChatStream` 发送 `context_mode`；`ContextTab` 增加「自动压缩（默认）/模型自管（实验）」切换与说明。
 - 测试：`test.js [54]` 10 断言（context_view 编号、非法配对拒绝、remove、replace、计量表格式化×2、streamChat 工具结果含 [context-meter]、auto 模式不暴露 context 工具、model 模式暴露两工具、context_edit 删除旧历史并立即影响下一次模型请求）；`test.js` 690 + `verify-tools.js` 286 = 976 通过；三处 tsc 0 错、lint 0 error；重新打包签名 Valid。
+
+### 主对话网络重试 / 中断恢复（参考 FreeHand，2026-12-18）
+
+- `backend/models/llm.ts`：错误对象新增 `retryAfterMs`（解析 `Retry-After` 秒或 HTTP 日期）；`backend/agent.ts` 的 `isRetryableError` 增补流中断相关错误（terminated/socket hang up/other side closed/connection reset/UND_ERR_/ECONNABORTED/EAI_AGAIN/overloaded）。
+- `backend/chat.ts`：重写 `streamAssistant` 的尝试循环。`ChatConfig.max_retries` 默认 3（0-10）；可重试错误在未耗尽次数时 yield 新 ChatEvent `retry`（attempt/delay_ms/reason/keep_chars/discarded_chars），等待 `max(retryBackoffMs(attempt), min(retryAfterMs, 120000))`（`sleepAbortable` 可被用户取消），然后从同一 `msgs` 重新请求；失败尝试的 partial 内容不进 `messages`，`assistantReply` 截回本轮 `replyStart`；413 压缩路径保留并会通知前端回滚部分内容（attempt=0）。
+- `backend/types.ts` / `src/api.ts`：ChatEvent / ChatStreamEvent 新增 `retry`。`src/hooks/useChatStream.ts` 收到 retry 时取消 token 缓冲、`fullContent` 截回 `keep_chars`、`updateLastMessage(fullContent)`（保留此前工具结果），失败半截消失后重试输出正常追加。
+- 测试 [55] 5 断言（503 + Retry-After:1 → retry 事件 attempt=1 等待≥1s；重试成功；partial 中断 → discarded_chars 回滚并得到 CLEAN-FINAL；会话不含 partial-garbage；401 不重试）。`test.js` 695 + `verify-tools.js` 286 = 981 通过；三处 tsc 0 错、lint 0 error。

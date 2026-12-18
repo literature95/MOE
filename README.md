@@ -88,6 +88,7 @@ Layer 9  store/session.ts    JSONL append-only 会话存储 + turn 级 save poin
   - **重注入**（`buildInjection`）：autoCompact 后在 boundary 末尾追加 `## Active plan`（4K 预算，来源 `getActivePlan()` 闭包，T2.6 透传）+ `## Recent files`（8K 预算，最近被 `@file:` 引用的文件前 200 行，`workspace` 解析基准目录，T2.2c 修复）+ `## Active skills`（2K 预算，name+description）；无任何重注入内容返回空串；拼接顺序 `attachments < plan < files < skills`
 - **模型可见用量计量表**（参考 FreeHand）：每轮工具结果末尾追加 `[context-meter] round=... context_tokens≈... context_window=... (占比) session_requests=... input_tokens=... output_tokens=... cost_usd=... elapsed_s=... [/context-meter]`（`backend/tools/context-tools.ts` 的 `formatContextMeter`）。auto/model 两种上下文模式都会追加；下一轮模型就能看到上下文占用、会话已用 token/费用/耗时，据此决定是否压缩或换策略。
 - **模型自管上下文（实验，默认关闭）**：`AppConfig.contextMode: 'auto' | 'model'`（后端传 `context_mode`），设置 →「上下文」可切换。`model` 模式跳过阈值 micro/auto 压缩（仅 413 超限兜底压缩一次），并向模型额外暴露 `context_view`（编号、字符、估算 token、内容摘要；编号从 1 起、不含 system；当前轮 assistant 工具调用与待返回结果暂不可编辑）和 `context_edit`（`remove` / `replace` 区间；replace 生成一条 user 或 assistant 摘要消息）。每次编辑先 `validateTranscript` 校验 assistant `tool_calls` 与 `tool` 结果的配对，越界、空摘要、孤立 tool 结果、缺失工具结果等一律拒绝且不修改；system 不可编辑。`auto` 模式保持现有压缩，不暴露这两个工具。
+- **主对话网络重试 / 中断恢复**（参考 FreeHand）：`streamChat` 的流式采样对可重试错误（429/5xx/网络失败/连接中断/stream terminated 等 `isRetryableError` 判定）自动重试，默认最多 3 次（`ChatConfig.max_retries` 可调 0-10，0 关闭）；退避复用 `retryBackoffMs`（指数 + 抖动），并尊重响应头 `Retry-After`（秒或 HTTP 日期，最长等待 120s）。新增 `retry` ChatEvent：`{ attempt, delay_ms, reason, keep_chars, discarded_chars }`；一旦失败尝试已流出部分文字，后端把 `assistantReply` 截回本轮起点、前端取消 token 缓冲并把最后一条消息截回 `keep_chars`，下一轮从干净上下文重新请求；已经完成的工具结果会保留，失败半截不写入会话。`401/403` 等不可重试错误立即报错；413 反应式压缩路径仍保留。
 
 ### 2.3 模型兼容性
 
@@ -473,7 +474,7 @@ function configureDispatcher(config?: { proxy?; connectTimeout?; headersTimeout?
 - **供应链硬化**（对齐 Pi 工程纪律）：直接依赖全部精确锁定（`.npmrc` `save-exact=true`，无 `^`/`~`）；`package-lock.json` 是依赖事实基准；`.npmrc` 另设 `min-release-age=2` 拒绝解析"同日发布"的依赖（npm 11 会提示 Unknown config 属正常，行为仍生效）
 - **lockfile 闸门**：暂存 `package-lock.json` 提交时若无 `MOE_ALLOW_LOCKFILE_CHANGE=1` 环境变量则直接拒绝，依赖变更必须有意识提交
 - **hooks 换行**：`.gitattributes` 强制钩子脚本 LF（`eol=lf`），防止 Windows 检出 CRLF 破坏 `/bin/sh`
-- 仓库已配置版本化 pre-commit 钩子（`scripts/hooks/pre-commit`），提交前自动执行 `check:lockfile` + `check:providers`（seed 与生成产物一致性）+ `build:backend` + 全量测试套件（`test.js` 690 断言 + `verify-tools.js` 286 断言，共 976）+ `check-readme-numbers`（文档断言数门禁，P1-5）
+- 仓库已配置版本化 pre-commit 钩子（`scripts/hooks/pre-commit`），提交前自动执行 `check:lockfile` + `check:providers`（seed 与生成产物一致性）+ `build:backend` + 全量测试套件（`test.js` 695 断言 + `verify-tools.js` 286 断言，共 981）+ `check-readme-numbers`（文档断言数门禁，P1-5）
 - 启用方式（克隆后执行一次）：`git config core.hooksPath scripts/hooks`
 - 目的：杜绝修订记录"全绿"声明与实际测试结果脱节（历史教训见 TURN-BASED-LOOP.md §20 "修复"行）
 
@@ -648,7 +649,7 @@ MOE/
 │   ├── hooks/
 │   │   ├── postSamplingHooks.ts  # T1.3 采样后副动作注册表（记忆提取/摘要/审计，失败隔离）
 │   │   └── nota.ts         # Nota 生命周期钩子：三语义执行器（emit 通知 / serial 决策链 / waterfall 值链）
-│   ├── test.ts             # 后端冒烟测试脚本（690 断言，含工作模式、文件夹引用、文件树重命名/删除、专家评测、本地路由与模型自管上下文测试）
+│   ├── test.ts             # 后端冒烟测试脚本（695 断言，含工作模式、文件夹引用、文件树重命名/删除、专家评测、本地路由、模型自管上下文与主对话重试测试）
 │   ├── verify-tools.ts     # 工具适配验证脚本（286 断言：元数据一致性 + 动态注册 + 落盘 + MCP 端到端）
 │   └── vendor/cbor/        # CBOR 编解码（pi 项目严格 RFC 8949 子集，MIT，零依赖）
 │       ├── encoder.ts

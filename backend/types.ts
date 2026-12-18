@@ -61,9 +61,17 @@ export type ChatEvent =
   | { type: 'choices'; choices: unknown[] }
   | { type: 'done'; usage?: SessionUsageSummary }
   | { type: 'error'; message: string }
-  | { type: 'turn_start' }
-  | { type: 'turn_end' }
-  | { type: 'tool_update'; name: string; partial: string }
+| { type: 'turn_start' }
+| { type: 'turn_end' }
+| {
+    type: 'retry'
+    attempt: number
+    delay_ms: number
+    reason?: string
+    keep_chars?: number
+    discarded_chars?: number
+  }
+| { type: 'tool_update'; name: string; partial: string }
   | { type: 'permission_request'; request_id: string; name: string; args: Record<string, unknown>; reason: string }
   | { type: 'compact'; summary: string; replaced: number; tier?: 'micro' | 'auto' }
   | { type: 'steer'; content: string }

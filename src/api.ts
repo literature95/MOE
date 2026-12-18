@@ -122,6 +122,14 @@ export type ChatStreamEvent =
   | { type: 'session'; session_id: string }
   | { type: 'turn_start' }
   | { type: 'turn_end' }
+  | {
+      type: 'retry'
+      attempt: number
+      delay_ms: number
+      reason?: string
+      keep_chars?: number
+      discarded_chars?: number
+    }
   | { type: 'compact'; summary: string; replaced: number; tier?: 'micro' | 'auto' }
   | {
       type: 'permission_request'

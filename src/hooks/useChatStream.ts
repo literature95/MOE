@@ -170,7 +170,17 @@ export function useChatStream({ config, actions, onBrowserUrl }: Options) {
       let choices: Choice[] | undefined
       for await (const event of stream) {
         resetIdleTimeout()
-        if (event.type === 'token') {
+        if (event.type === 'retry') {
+          // 后端重试：丢弃本次失败尝试已流出的文字，保留之前轮次的内容与工具结果
+          cancelTokenBuffer()
+          if (typeof event.keep_chars === 'number') {
+            fullContent = fullContent.slice(0, event.keep_chars)
+            updateLastMessage(fullContent)
+          }
+          console.warn(
+            `[stream] retry #${event.attempt} in ${event.delay_ms}ms: ${event.reason || 'unknown error'}`
+          )
+        } else if (event.type === 'token') {
           fullContent += event.content
           queueToken(event.content)
         } else if (event.type === 'choices') choices = event.choices
