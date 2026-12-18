@@ -196,6 +196,9 @@ export function RoutingTab({ config }: RoutingTabProps) {
 
   const status = snapshot?.status
   const catalog = snapshot?.models || []
+  const origin = status?.baseUrl
+    ? status.baseUrl.replace(/\/v1$/, '')
+    : `http://127.0.0.1:${draft.port}`
 
   return (
     <div className="space-y-3 text-xs">
@@ -224,10 +227,11 @@ export function RoutingTab({ config }: RoutingTabProps) {
       </div>
 
       <div className="text-[10px] leading-relaxed" style={{ color: 'var(--text-tertiary)' }}>
-        OpenAI 兼容端点（仅本机）：
-        <code>{status?.baseUrl || `http://127.0.0.1:${draft.port}/v1`}</code>
+        OpenAI Base URL：<code>{origin}/v1</code>
         <br />
-        客户端配置 Base URL 为上面的地址、API Key 任意填写；模型名用下方「聚合模型」或路由名。
+        Anthropic Base URL：<code>{origin}</code>
+        <br />
+        API Key 任意填写；模型名用下方「聚合模型」或路由名（仅本机访问）。
       </div>
       {status?.error && (
         <div

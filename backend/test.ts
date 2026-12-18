@@ -4331,6 +4331,57 @@ async function main(): Promise<void> {
       streamText.includes('chat.completion.chunk'),
     '流式请求经故障转移输出 OpenAI SSE'
   )
+  const anthropicRes = await fetch(`${gatewayBase}/v1/messages`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'anthropic-version': '2023-06-01' },
+    body: JSON.stringify({
+      model: 'openai/m2',
+      max_tokens: 128,
+      messages: [{ role: 'user', content: 'anthropic hi' }],
+    }),
+  })
+  const anthropicJson = (await anthropicRes.json()) as {
+    type?: string
+    content?: Array<{ type?: string; text?: string }>
+    stop_reason?: string
+  }
+  assert(
+    anthropicRes.status === 200 &&
+      anthropicJson.type === 'message' &&
+      anthropicJson.content?.some((b) => b.type === 'text' && (b.text || '').includes('FALLBACK-OK')) === true &&
+      anthropicJson.stop_reason === 'end_turn',
+    'Anthropic /v1/messages 非流式响应（OpenAI 上游经协议转换）'
+  )
+  const anthropicStreamRes = await fetch(`${gatewayBase}/v1/messages`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'anthropic-version': '2023-06-01' },
+    body: JSON.stringify({
+      model: 'openai/m2',
+      max_tokens: 128,
+      stream: true,
+      messages: [{ role: 'user', content: 'anthropic stream' }],
+    }),
+  })
+  const anthropicStreamText = await anthropicStreamRes.text()
+  assert(
+    anthropicStreamRes.status === 200 &&
+      anthropicStreamText.includes('event: message_start') &&
+      anthropicStreamText.includes('"type":"text_delta"') &&
+      anthropicStreamText.includes('FALLBACK-OK') &&
+      anthropicStreamText.includes('event: message_stop') &&
+      !anthropicStreamText.includes('[DONE]'),
+    'Anthropic /v1/messages 流式 SSE 事件'
+  )
+  const anthropicModelsRes = await fetch(`${gatewayBase}/v1/models`, {
+    headers: { 'anthropic-version': '2023-06-01' },
+  })
+  const anthropicModelsJson = (await anthropicModelsRes.json()) as {
+    data?: Array<{ type?: string; id?: string }>
+  }
+  assert(
+    anthropicModelsJson.data?.some((m) => m.type === 'model' && m.id === 'openai/m2') === true,
+    'Anthropic 风格 /v1/models 列表'
+  )
   const notFound = await postChat({ model: 'no-such-model', messages: [{ role: 'user', content: 'x' }] })
   assert(notFound.status === 404, '未知模型返回 404')
   const routingApi = await dispatch({ method: 'GET', path: '/api/routing', query: {}, body: null })

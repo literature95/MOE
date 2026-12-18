@@ -1,10 +1,7 @@
-// 本地模型路由 / 故障转移 / 模型聚合（参考 CC Switch）
-// 暴露 OpenAI Chat Completions 兼容的本地端点（仅监听 127.0.0.1）：
+// 鏈湴妯″瀷璺敱 / 鏁呴殰杞Щ / 妯″瀷鑱氬悎锛堝弬鑰?CC Switch锛?// 鏆撮湶 OpenAI Chat Completions 鍏煎鐨勬湰鍦扮鐐癸紙浠呯洃鍚?127.0.0.1锛夛細
 //   GET  /v1/models
 //   POST /v1/chat/completions
-// 配置存 ~/.moe-agent/routing.json（MOE_ROUTING_PATH 可覆盖，测试用）。
-// 上游真实的 provider/base_url/api_key 来自 ~/.moe-agent/config.json 的 models 条目。
-import crypto from 'crypto'
+// 閰嶇疆瀛?~/.moe-agent/routing.json锛圡OE_ROUTING_PATH 鍙鐩栵紝娴嬭瘯鐢級銆?// 涓婃父鐪熷疄鐨?provider/base_url/api_key 鏉ヨ嚜 ~/.moe-agent/config.json 鐨?models 鏉＄洰銆?import crypto from 'crypto'
 import http from 'http'
 import os from 'os'
 import path from 'path'
@@ -24,12 +21,12 @@ export interface RouteTarget {
 }
 
 export interface RouteRule {
-  /** 对外暴露的模型名 / 路由别名 */
+  /** 瀵瑰鏆撮湶鐨勬ā鍨嬪悕 / 璺敱鍒悕 */
   id: string
   failover: boolean
-  /** 全队列都失败后额外重跑队列的轮数（0-5） */
+  /** 鍏ㄩ槦鍒楅兘澶辫触鍚庨澶栭噸璺戦槦鍒楃殑杞暟锛?-5锛?*/
   retries: number
-  /** 单次上游尝试的首个事件超时（毫秒） */
+  /** 鍗曟涓婃父灏濊瘯鐨勯涓簨浠惰秴鏃讹紙姣锛?*/
   timeoutMs: number
   targets: RouteTarget[]
 }
@@ -43,7 +40,7 @@ export interface CircuitConfig {
 export interface RoutingConfig {
   enabled: boolean
   port: number
-  /** 把所有已配置模型（config.models）聚合进 /v1/models */
+  /** 鎶婃墍鏈夊凡閰嶇疆妯″瀷锛坈onfig.models锛夎仛鍚堣繘 /v1/models */
   aggregate: boolean
   routes: RouteRule[]
   circuit: CircuitConfig
@@ -215,7 +212,7 @@ export async function updateRoutingConfig(raw: unknown): Promise<RoutingConfig> 
   return cfg
 }
 
-// ===== 已配置模型（来自 config.models）=====
+// ===== 宸查厤缃ā鍨嬶紙鏉ヨ嚜 config.models锛?====
 
 function configuredEntries(): ConfiguredEntry[] {
   const cfg = loadConfig() as { models?: unknown }
@@ -241,7 +238,7 @@ function entryModels(entry: ConfiguredEntry): string[] {
   return [...new Set(out)]
 }
 
-/** 聚合同一模型目录：显式路由优先，其后是来自 config.models 的 provider/model。 */
+/** 鑱氬悎鍚屼竴妯″瀷鐩綍锛氭樉寮忚矾鐢变紭鍏堬紝鍏跺悗鏄潵鑷?config.models 鐨?provider/model銆?*/
 export function buildCatalog(): CatalogModel[] {
   const cfg = loadRoutingConfig()
   const used = new Set<string>()
@@ -318,7 +315,7 @@ function resolveTarget(target: RouteTarget): ResolvedTarget | null {
   }
 }
 
-// ===== 熔断器与事件 =====
+// ===== 鐔旀柇鍣ㄤ笌浜嬩欢 =====
 
 const healthMap = new Map<string, TargetHealth>()
 const events: RoutingEvent[] = []
@@ -394,12 +391,12 @@ export function resetRoutingHealth(): void {
 }
 
 export function isRetryableError(status?: number): boolean {
-  // 网络错误（无 status）与常见上游/限流/鉴权/端点错误可故障转移；400/422 多为请求本身问题
+  // 缃戠粶閿欒锛堟棤 status锛変笌甯歌涓婃父/闄愭祦/閴存潈/绔偣閿欒鍙晠闅滆浆绉伙紱400/422 澶氫负璇锋眰鏈韩闂
   if (status === undefined) return true
   return status === 401 || status === 403 || status === 404 || status === 408 || status === 409 || status === 425 || status === 429 || status >= 500
 }
 
-// ===== 请求格式转换 =====
+// ===== 璇锋眰鏍煎紡杞崲 =====
 
 function toLLMMessages(rawMessages: unknown[]): LLMMessage[] {
   const out: LLMMessage[] = []
@@ -510,7 +507,7 @@ function readBody(req: IncomingMessage): Promise<string> {
   })
 }
 
-// ===== 网关 HTTP 服务 =====
+// ===== 缃戝叧 HTTP 鏈嶅姟 =====
 
 let server: http.Server | null = null
 let boundPort = 0
@@ -604,10 +601,32 @@ export function startRoutingGateway(): void {
   if (cfg.enabled) void applyRoutingConfig(cfg)
 }
 
-function writeStreamError(res: ServerResponse, message: string): void {
+type GatewayProtocol = 'openai' | 'anthropic'
+
+function sendProtocolError(
+  res: ServerResponse,
+  status: number,
+  message: string,
+  protocol: GatewayProtocol,
+  type = 'invalid_request_error'
+): void {
+  if (protocol === 'anthropic') {
+    sendJson(res, status, { type: 'error', error: { type, message } })
+  } else {
+    sendJson(res, status, { error: { message, type } })
+  }
+}
+
+function writeStreamError(res: ServerResponse, message: string, protocol: GatewayProtocol = 'openai'): void {
   if (res.writableEnded || res.destroyed) return
   try {
-    res.write(`data: ${JSON.stringify({ error: { message, type: 'upstream_error' } })}\n\n`)
+    if (protocol === 'anthropic') {
+      res.write(
+        `event: error\ndata: ${JSON.stringify({ type: 'error', error: { type: 'api_error', message } })}\n\n`
+      )
+    } else {
+      res.write(`data: ${JSON.stringify({ error: { message, type: 'upstream_error' } })}\n\n`)
+    }
     res.end()
   } catch {
     /* ignore */
@@ -696,7 +715,8 @@ async function attemptStream(
   params: UpstreamRequest,
   timeoutMs: number,
   clientSignal: AbortSignal,
-  circuit: CircuitConfig
+  circuit: CircuitConfig,
+  protocol: GatewayProtocol
 ): Promise<{ ok: boolean; committed: boolean; error?: string; status?: number; aborted?: boolean }> {
   const controller = new AbortController()
   const onAbort = (): void => controller.abort()
@@ -707,9 +727,14 @@ async function attemptStream(
     timedOut = true
     controller.abort()
   }, timeoutMs)
-  const id = `chatcmpl-${crypto.randomUUID().replace(/-/g, '')}`
+  const isAnthropic = protocol === 'anthropic'
+  const id = isAnthropic
+    ? `msg_${crypto.randomUUID().replace(/-/g, '').slice(0, 24)}`
+    : `chatcmpl-${crypto.randomUUID().replace(/-/g, '')}`
   const created = Math.floor(Date.now() / 1000)
   let committed = false
+  let textBlockUsed = false
+  let textBlockOpen = false
   const writeChunk = (delta: Record<string, unknown>, finishReason: string | null = null): void => {
     if (res.writableEnded || res.destroyed) return
     res.write(
@@ -721,6 +746,19 @@ async function attemptStream(
         choices: [{ index: 0, delta, finish_reason: finishReason }],
       })}\n\n`
     )
+  }
+  const writeSse = (event: string, data: Record<string, unknown>): void => {
+    if (res.writableEnded || res.destroyed) return
+    res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)
+  }
+  const openTextBlock = (): void => {
+    writeSse('content_block_start', {
+      type: 'content_block_start',
+      index: 0,
+      content_block: { type: 'text', text: '' },
+    })
+    textBlockUsed = true
+    textBlockOpen = true
   }
   try {
     const llm = buildLLM(resolved, params)
@@ -741,33 +779,104 @@ async function attemptStream(
         res.flushHeaders()
         res.socket?.setNoDelay(true)
         committed = true
+        if (isAnthropic) {
+          writeSse('message_start', {
+            type: 'message_start',
+            message: {
+              id,
+              type: 'message',
+              role: 'assistant',
+              model: params.publicModel,
+              content: [],
+              stop_reason: null,
+              stop_sequence: null,
+              usage: { input_tokens: 0, output_tokens: 0 },
+            },
+          })
+        }
       }
       if (ev.type === 'token') {
-        writeChunk({ content: ev.content })
+        if (isAnthropic) {
+          if (!textBlockOpen) openTextBlock()
+          writeSse('content_block_delta', {
+            type: 'content_block_delta',
+            index: 0,
+            delta: { type: 'text_delta', text: ev.content },
+          })
+        } else {
+          writeChunk({ content: ev.content })
+        }
       } else if (ev.type === 'complete') {
         completeSeen = true
         const tcs = ev.tool_calls || []
-        tcs.forEach((tc, index) => {
-          writeChunk({
-            tool_calls: [
-              {
-                index,
-                id: tc.id || `call_${index}_${crypto.randomUUID().slice(0, 8)}`,
-                type: 'function',
-                function: { name: tc.name, arguments: JSON.stringify(tc.args || {}) },
+        if (isAnthropic) {
+          if (ev.content && !textBlockUsed) {
+            openTextBlock()
+            writeSse('content_block_delta', {
+              type: 'content_block_delta',
+              index: 0,
+              delta: { type: 'text_delta', text: ev.content },
+            })
+          }
+          if (textBlockOpen) {
+            writeSse('content_block_stop', { type: 'content_block_stop', index: 0 })
+            textBlockOpen = false
+          }
+          let nextIndex = textBlockUsed ? 1 : 0
+          tcs.forEach((tc) => {
+            const blockIndex = nextIndex++
+            writeSse('content_block_start', {
+              type: 'content_block_start',
+              index: blockIndex,
+              content_block: {
+                type: 'tool_use',
+                id: tc.id || `toolu_${crypto.randomUUID().replace(/-/g, '').slice(0, 24)}`,
+                name: tc.name,
+                input: {},
               },
-            ],
+            })
+            writeSse('content_block_delta', {
+              type: 'content_block_delta',
+              index: blockIndex,
+              delta: { type: 'input_json_delta', partial_json: JSON.stringify(tc.args || {}) },
+            })
+            writeSse('content_block_stop', { type: 'content_block_stop', index: blockIndex })
           })
-        })
-        const finish = tcs.length
-          ? 'tool_calls'
-          : ev.stopReason === 'length'
-            ? 'length'
-            : 'stop'
-        writeChunk({}, finish)
-        if (!res.writableEnded) {
-          res.write('data: [DONE]\n\n')
-          res.end()
+          const stopReason = tcs.length
+            ? 'tool_use'
+            : ev.stopReason === 'length'
+              ? 'max_tokens'
+              : 'end_turn'
+          writeSse('message_delta', {
+            type: 'message_delta',
+            delta: { stop_reason: stopReason, stop_sequence: null },
+            usage: { output_tokens: ev.usage?.completionTokens || 0 },
+          })
+          writeSse('message_stop', { type: 'message_stop' })
+          if (!res.writableEnded) res.end()
+        } else {
+          tcs.forEach((tc, index) => {
+            writeChunk({
+              tool_calls: [
+                {
+                  index,
+                  id: tc.id || `call_${index}_${crypto.randomUUID().slice(0, 8)}`,
+                  type: 'function',
+                  function: { name: tc.name, arguments: JSON.stringify(tc.args || {}) },
+                },
+              ],
+            })
+          })
+          const finish = tcs.length
+            ? 'tool_calls'
+            : ev.stopReason === 'length'
+              ? 'length'
+              : 'stop'
+          writeChunk({}, finish)
+          if (!res.writableEnded) {
+            res.write('data: [DONE]\n\n')
+            res.end()
+          }
         }
         recordUsage(
           resolved.model,
@@ -790,7 +899,7 @@ async function attemptStream(
     }
     const message = timedOut ? `upstream timeout after ${timeoutMs}ms` : String(err.message || e)
     recordFailure(resolved.key, circuit, message)
-    if (committed) writeStreamError(res, message)
+    if (committed) writeStreamError(res, message, protocol)
     return { ok: false, committed, error: message, status: err.status }
   } finally {
     clearTimeout(timer)
@@ -798,37 +907,163 @@ async function attemptStream(
   }
 }
 
-async function handleChat(req: IncomingMessage, res: ServerResponse): Promise<void> {
-  let body: Record<string, unknown>
-  try {
-    const raw = await readBody(req)
-    const parsed = raw ? JSON.parse(raw) : {}
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('invalid body')
-    body = parsed as Record<string, unknown>
-  } catch (e) {
-    sendJson(res, 400, { error: { message: `Invalid request body: ${(e as Error).message}` } })
-    return
+function contentToText(content: unknown): string {
+  if (typeof content === 'string') return content
+  if (!Array.isArray(content)) return content == null ? '' : String(content)
+  const parts: string[] = []
+  for (const block of content) {
+    if (typeof block === 'string') parts.push(block)
+    else if (block && typeof block === 'object' && !Array.isArray(block)) {
+      const b = block as Record<string, unknown>
+      if (b.type === 'text' && typeof b.text === 'string') parts.push(b.text)
+    }
   }
-  const modelId = typeof body.model === 'string' ? body.model.trim() : ''
-  if (!modelId) {
-    sendJson(res, 400, { error: { message: 'model is required' } })
-    return
+  return parts.join('\n')
+}
+
+function toAnthropicLLMMessages(body: Record<string, unknown>): LLMMessage[] {
+  const out: LLMMessage[] = []
+  const system = contentToText(body.system)
+  if (system) out.push({ role: 'system', content: system })
+  const rawMessages = Array.isArray(body.messages) ? body.messages : []
+  for (const raw of rawMessages) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue
+    const m = raw as Record<string, unknown>
+    const role = m.role === 'assistant' ? 'assistant' : 'user'
+    const content = m.content
+    if (typeof content === 'string') {
+      out.push({ role, content })
+      continue
+    }
+    if (!Array.isArray(content)) {
+      out.push({ role, content: content == null ? '' : String(content) })
+      continue
+    }
+    if (role === 'assistant') {
+      const texts: string[] = []
+      const toolCalls: NonNullable<LLMMessage['tool_calls']> = []
+      for (const block of content) {
+        if (typeof block === 'string') {
+          texts.push(block)
+          continue
+        }
+        if (!block || typeof block !== 'object' || Array.isArray(block)) continue
+        const b = block as Record<string, unknown>
+        if (b.type === 'text' && typeof b.text === 'string') texts.push(b.text)
+        else if (b.type === 'tool_use') {
+          toolCalls.push({
+            id: String(b.id || `call_${crypto.randomUUID().slice(0, 8)}`),
+            type: 'function',
+            function: { name: String(b.name || ''), arguments: JSON.stringify(b.input ?? {}) },
+          })
+        }
+      }
+      const msg: LLMMessage = { role: 'assistant', content: texts.join('') }
+      if (toolCalls.length) msg.tool_calls = toolCalls
+      out.push(msg)
+      continue
+    }
+    // user blocks: tool_result 鈫?鍚勮嚜涓€鏉?tool 娑堟伅锛泃ext/image 鈫?user 娑堟伅
+    const texts: string[] = []
+    const images: string[] = []
+    const toolMessages: LLMMessage[] = []
+    for (const block of content) {
+      if (typeof block === 'string') {
+        texts.push(block)
+        continue
+      }
+      if (!block || typeof block !== 'object' || Array.isArray(block)) continue
+      const b = block as Record<string, unknown>
+      if (b.type === 'text' && typeof b.text === 'string') texts.push(b.text)
+      else if (b.type === 'image') {
+        const source =
+          b.source && typeof b.source === 'object' ? (b.source as Record<string, unknown>) : null
+        if (source?.type === 'base64' && typeof source.data === 'string') {
+          images.push(`data:${String(source.media_type || 'image/png')};base64,${source.data}`)
+        } else if (source?.type === 'url' && typeof source.url === 'string') images.push(source.url)
+      } else if (b.type === 'tool_result') {
+        toolMessages.push({
+          role: 'tool',
+          tool_call_id: String(b.tool_use_id || ''),
+          content: contentToText(b.content),
+        })
+      }
+    }
+    out.push(...toolMessages)
+    if (texts.length || images.length) {
+      const msg: LLMMessage = { role: 'user', content: texts.join('\n') }
+      if (images.length) msg.images = images
+      out.push(msg)
+    }
   }
-  if (!Array.isArray(body.messages) || body.messages.length === 0) {
-    sendJson(res, 400, { error: { message: 'messages must be a non-empty array' } })
-    return
+  return out
+}
+
+function toAnthropicToolDefs(rawTools: unknown): ToolDef[] {
+  if (!Array.isArray(rawTools)) return []
+  const out: ToolDef[] = []
+  for (const raw of rawTools) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue
+    const rec = raw as Record<string, unknown>
+    const name = String(rec.name || '').trim()
+    if (!name) continue
+    const schemaRaw = rec.input_schema ?? rec.parameters
+    const parameters =
+      schemaRaw && typeof schemaRaw === 'object' && !Array.isArray(schemaRaw)
+        ? (schemaRaw as Record<string, unknown>)
+        : {}
+    out.push({ name, description: String(rec.description || ''), parameters, invoke: async () => '' })
   }
-  const stream = body.stream === true
-  const messages = toLLMMessages(body.messages as unknown[])
-  const tools = toToolDefs(body.tools)
-  const temperature = typeof body.temperature === 'number' ? body.temperature : 0.7
-  const maxRaw = body.max_completion_tokens ?? body.max_tokens
-  const maxTokens = typeof maxRaw === 'number' && maxRaw > 0 ? Math.trunc(maxRaw) : undefined
-  const spec = resolveRequest(modelId)
-  if (!spec) {
-    sendJson(res, 404, { error: { message: `Unknown model: ${modelId}`, type: 'model_not_found' } })
-    return
+  return out
+}
+
+function formatAnthropicMessage(
+  modelId: string,
+  result: { content: string; toolCalls: ToolCall[]; stopReason: string; usage?: LLMUsage }
+): Record<string, unknown> {
+  const content: Array<Record<string, unknown>> = []
+  if (result.content) content.push({ type: 'text', text: result.content })
+  for (const tc of result.toolCalls || []) {
+    content.push({
+      type: 'tool_use',
+      id: tc.id || `toolu_${crypto.randomUUID().replace(/-/g, '').slice(0, 24)}`,
+      name: tc.name,
+      input: tc.args || {},
+    })
   }
+  if (content.length === 0) content.push({ type: 'text', text: '' })
+  return {
+    id: `msg_${crypto.randomUUID().replace(/-/g, '').slice(0, 24)}`,
+    type: 'message',
+    role: 'assistant',
+    model: modelId,
+    content,
+    stop_reason: (result.toolCalls || []).length
+      ? 'tool_use'
+      : result.stopReason === 'length'
+        ? 'max_tokens'
+        : 'end_turn',
+    stop_sequence: null,
+    usage: {
+      input_tokens: result.usage?.promptTokens || 0,
+      output_tokens: result.usage?.completionTokens || 0,
+    },
+  }
+}
+
+interface CompletionArgs {
+  modelId: string
+  spec: RequestSpec
+  protocol: GatewayProtocol
+  stream: boolean
+  messages: LLMMessage[]
+  tools: ToolDef[]
+  temperature: number
+  maxTokens?: number
+}
+
+async function runCompletion(res: ServerResponse, args: CompletionArgs): Promise<void> {
+  const { modelId, spec, protocol, stream, messages, tools, temperature, maxTokens } = args
   const cfg = loadRoutingConfig()
   const circuit = cfg.circuit
   const targets = spec.failover ? spec.targets : spec.targets.slice(0, 1)
@@ -846,7 +1081,7 @@ async function handleChat(req: IncomingMessage, res: ServerResponse): Promise<vo
     maxTokens,
   }
   if (targets.length === 0) {
-    sendJson(res, 502, { error: { message: `Route ${modelId} has no targets`, type: 'moe_router_error' } })
+    sendProtocolError(res, 502, `Route ${modelId} has no targets`, protocol, 'moe_router_error')
     return
   }
   let lastError = 'all targets failed'
@@ -857,7 +1092,12 @@ async function handleChat(req: IncomingMessage, res: ServerResponse): Promise<vo
       const resolved = resolveTarget(target)
       if (!resolved) {
         lastError = `target entry not configured: ${target.entryId}`
-        pushEvent({ model: modelId, action: 'skip', target: `${target.entryId}::${target.model}`, error: lastError })
+        pushEvent({
+          model: modelId,
+          action: 'skip',
+          target: `${target.entryId}::${target.model}`,
+          error: lastError,
+        })
         continue
       }
       if (!canAttempt(resolved.key, circuit)) {
@@ -866,7 +1106,15 @@ async function handleChat(req: IncomingMessage, res: ServerResponse): Promise<vo
         continue
       }
       if (stream) {
-        const result = await attemptStream(res, resolved, params, spec.timeoutMs, clientAbort.signal, circuit)
+        const result = await attemptStream(
+          res,
+          resolved,
+          params,
+          spec.timeoutMs,
+          clientAbort.signal,
+          circuit,
+          protocol
+        )
         if (result.ok) return
         if (result.aborted) return
         lastError = result.error || 'upstream error'
@@ -878,12 +1126,18 @@ async function handleChat(req: IncomingMessage, res: ServerResponse): Promise<vo
         })
         if (result.committed) return
         if (!isRetryableError(result.status)) {
-          sendJson(res, 502, { error: { message: lastError, type: 'upstream_error' } })
+          sendProtocolError(res, 502, lastError, protocol, 'upstream_error')
           return
         }
         continue
       }
-      const result = await attemptNonStream(resolved, params, spec.timeoutMs, clientAbort.signal, circuit)
+      const result = await attemptNonStream(
+        resolved,
+        params,
+        spec.timeoutMs,
+        clientAbort.signal,
+        circuit
+      )
       if (result.ok) {
         recordUsage(
           resolved.model,
@@ -892,39 +1146,43 @@ async function handleChat(req: IncomingMessage, res: ServerResponse): Promise<vo
           result.usage?.promptTokens || 0,
           result.usage?.completionTokens || 0
         )
-        const toolCalls = result.toolCalls || []
-        const finish = toolCalls.length
-          ? 'tool_calls'
-          : result.stopReason === 'length'
-            ? 'length'
-            : 'stop'
-        sendJson(res, 200, {
-          id: `chatcmpl-${crypto.randomUUID().replace(/-/g, '')}`,
-          object: 'chat.completion',
-          created: Math.floor(Date.now() / 1000),
-          model: modelId,
-          choices: [
-            {
-              index: 0,
-              message: {
-                role: 'assistant',
-                content: result.content || (toolCalls.length ? null : ''),
-                ...(toolCalls.length
-                  ? {
-                      tool_calls: toolCalls.map((tc, index) => ({
-                        index,
-                        id: tc.id || `call_${index}_${crypto.randomUUID().slice(0, 8)}`,
-                        type: 'function',
-                        function: { name: tc.name, arguments: JSON.stringify(tc.args || {}) },
-                      })),
-                    }
-                  : {}),
+        if (protocol === 'anthropic') {
+          sendJson(res, 200, formatAnthropicMessage(modelId, result))
+        } else {
+          const toolCalls = result.toolCalls || []
+          const finish = toolCalls.length
+            ? 'tool_calls'
+            : result.stopReason === 'length'
+              ? 'length'
+              : 'stop'
+          sendJson(res, 200, {
+            id: `chatcmpl-${crypto.randomUUID().replace(/-/g, '')}`,
+            object: 'chat.completion',
+            created: Math.floor(Date.now() / 1000),
+            model: modelId,
+            choices: [
+              {
+                index: 0,
+                message: {
+                  role: 'assistant',
+                  content: result.content || (toolCalls.length ? null : ''),
+                  ...(toolCalls.length
+                    ? {
+                        tool_calls: toolCalls.map((tc, index) => ({
+                          index,
+                          id: tc.id || `call_${index}_${crypto.randomUUID().slice(0, 8)}`,
+                          type: 'function',
+                          function: { name: tc.name, arguments: JSON.stringify(tc.args || {}) },
+                        })),
+                      }
+                    : {}),
+                },
+                finish_reason: finish,
               },
-              finish_reason: finish,
-            },
-          ],
-          ...(result.usage ? { usage: openAIUsage(result.usage) } : {}),
-        })
+            ],
+            ...(result.usage ? { usage: openAIUsage(result.usage) } : {}),
+          })
+        }
         return
       }
       if (result.aborted) return
@@ -936,16 +1194,93 @@ async function handleChat(req: IncomingMessage, res: ServerResponse): Promise<vo
         error: lastError,
       })
       if (!isRetryableError(result.status)) {
-        sendJson(res, 502, { error: { message: lastError, type: 'upstream_error' } })
+        sendProtocolError(res, 502, lastError, protocol, 'upstream_error')
         return
       }
     }
   }
   if (!res.headersSent) {
-    sendJson(res, 502, { error: { message: lastError, type: 'moe_router_error' } })
+    sendProtocolError(res, 502, lastError, protocol, 'moe_router_error')
   } else if (!res.writableEnded) {
     res.end()
   }
+}
+
+async function handleChat(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  let body: Record<string, unknown>
+  try {
+    const raw = await readBody(req)
+    const parsed = raw ? JSON.parse(raw) : {}
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('invalid body')
+    body = parsed as Record<string, unknown>
+  } catch (e) {
+    sendProtocolError(res, 400, `Invalid request body: ${(e as Error).message}`, 'openai')
+    return
+  }
+  const modelId = typeof body.model === 'string' ? body.model.trim() : ''
+  if (!modelId) {
+    sendProtocolError(res, 400, 'model is required', 'openai')
+    return
+  }
+  if (!Array.isArray(body.messages) || body.messages.length === 0) {
+    sendProtocolError(res, 400, 'messages must be a non-empty array', 'openai')
+    return
+  }
+  const spec = resolveRequest(modelId)
+  if (!spec) {
+    sendProtocolError(res, 404, `Unknown model: ${modelId}`, 'openai', 'model_not_found')
+    return
+  }
+  const maxRaw = body.max_completion_tokens ?? body.max_tokens
+  const maxTokens = typeof maxRaw === 'number' && maxRaw > 0 ? Math.trunc(maxRaw) : undefined
+  await runCompletion(res, {
+    modelId,
+    spec,
+    protocol: 'openai',
+    stream: body.stream === true,
+    messages: toLLMMessages(body.messages as unknown[]),
+    tools: toToolDefs(body.tools),
+    temperature: typeof body.temperature === 'number' ? body.temperature : 0.7,
+    maxTokens,
+  })
+}
+
+async function handleAnthropicMessages(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  let body: Record<string, unknown>
+  try {
+    const raw = await readBody(req)
+    const parsed = raw ? JSON.parse(raw) : {}
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('invalid body')
+    body = parsed as Record<string, unknown>
+  } catch (e) {
+    sendProtocolError(res, 400, `Invalid request body: ${(e as Error).message}`, 'anthropic')
+    return
+  }
+  const modelId = typeof body.model === 'string' ? body.model.trim() : ''
+  if (!modelId) {
+    sendProtocolError(res, 400, 'model is required', 'anthropic')
+    return
+  }
+  if (!Array.isArray(body.messages) || body.messages.length === 0) {
+    sendProtocolError(res, 400, 'messages must be a non-empty array', 'anthropic')
+    return
+  }
+  const spec = resolveRequest(modelId)
+  if (!spec) {
+    sendProtocolError(res, 404, `Unknown model: ${modelId}`, 'anthropic', 'not_found_error')
+    return
+  }
+  const maxRaw = body.max_tokens
+  await runCompletion(res, {
+    modelId,
+    spec,
+    protocol: 'anthropic',
+    stream: body.stream === true,
+    messages: toAnthropicLLMMessages(body),
+    tools: toAnthropicToolDefs(body.tools),
+    temperature: typeof body.temperature === 'number' ? body.temperature : 0.7,
+    maxTokens: typeof maxRaw === 'number' && maxRaw > 0 ? Math.trunc(maxRaw) : undefined,
+  })
 }
 
 export async function handleGatewayRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -961,10 +1296,29 @@ export async function handleGatewayRequest(req: IncomingMessage, res: ServerResp
     return
   }
   if (url.pathname === '/v1/models' && method === 'GET') {
+    const catalog = buildCatalog()
+    const wantsAnthropic =
+      typeof req.headers['anthropic-version'] === 'string' ||
+      typeof req.headers['x-api-key'] === 'string'
+    if (wantsAnthropic) {
+      const data = catalog.map((m) => ({
+        type: 'model',
+        id: m.id,
+        display_name: m.id,
+        created_at: new Date().toISOString(),
+      }))
+      sendJson(res, 200, {
+        data,
+        has_more: false,
+        first_id: data.length ? data[0].id : null,
+        last_id: data.length ? data[data.length - 1].id : null,
+      })
+      return
+    }
     const created = Math.floor(Date.now() / 1000)
     sendJson(res, 200, {
       object: 'list',
-      data: buildCatalog().map((m) => ({
+      data: catalog.map((m) => ({
         id: m.id,
         object: 'model',
         created,
@@ -977,10 +1331,14 @@ export async function handleGatewayRequest(req: IncomingMessage, res: ServerResp
     await handleChat(req, res)
     return
   }
+  if (url.pathname === '/v1/messages' && method === 'POST') {
+    await handleAnthropicMessages(req, res)
+    return
+  }
   sendJson(res, 404, { error: { message: `Not found: ${method} ${url.pathname}` } })
 }
 
-// 测试辅助：重置网关状态（不关闭服务）
+// 娴嬭瘯杈呭姪锛氶噸缃綉鍏崇姸鎬侊紙涓嶅叧闂湇鍔★級
 export function _resetRoutingStateForTest(): void {
   resetRoutingHealth()
   gatewayError = ''

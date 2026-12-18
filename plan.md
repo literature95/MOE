@@ -341,3 +341,11 @@
 - **后端 API**：`GET /api/routing`、`PUT /api/routing`（保存并热应用，支持启动/重启/停止）、`POST /api/routing/reset`；daemon 启动时 `startRoutingGateway()` 按配置启动。
 - **前端**：`src/api.ts` 加 Routing 类型与 fetch/save/reset 函数；新增 `src/components/settings/RoutingTab.tsx`（开关、端口、聚合开关、熔断参数、路由/目标增删改排序、健康徽章、模型目录、事件日志）；SettingsPanel 新增「路由」Tab。
 - **验证**：`test.ts` 新增 [53] 15 断言（配置归一/网关监听/聚合目录/主目标 500→备目标成功/熔断后跳过主/事件留痕/聚合模型直连/流式 SSE/未知模型 404/管理 API/关闭监听），`test.js` 675 通过 0 失败，`verify-tools.js` 286 通过 0 失败；三处 `tsc --noEmit` 0 错、lint 0 error。
+
+### Anthropic `/v1/messages` 入口（2026-12-18）
+
+- 决定：继续使用 Electron，不迁 Tauri；参考 CC Switch 的网关/故障转移/客户端接入交互继续补齐模型接入层。
+- `backend/routing/gateway.ts` 新增 `POST /v1/messages`（Anthropic Messages 兼容，流式 + 非流式），与 OpenAI `/v1/chat/completions` 共用同一套路由队列、故障转移、熔断与事件；新增 `toAnthropicLLMMessages`（system/text/image/tool_use/tool_result → 内部 LLMMessage）、`toAnthropicToolDefs`（input_schema → parameters）、`formatAnthropicMessage`，并复用 `attemptStream` 按协议输出 Anthropic SSE（message_start/content_block_start/content_block_delta/message_delta/message_stop）或 OpenAI SSE。
+- `GET /v1/models` 按请求头（`anthropic-version` / `x-api-key`）返回 Anthropic 风格模型列表（type/display_name/created_at）或 OpenAI 风格列表；错误响应也按协议返回对应格式。
+- RoutingTab 端点说明改为同时展示 OpenAI Base URL（`http://127.0.0.1:<port>/v1`）与 Anthropic Base URL（`http://127.0.0.1:<port>`）。
+- 验证：`test.ts [53]` 新增 3 断言（Anthropic 非流式响应、Anthropic 流式 SSE、Anthropic 风格 /v1/models），`test.js` 678 通过 0 失败、`verify-tools.js` 286 通过 0 失败（共 964）；三处 tsc 0 错、lint 0 error。
