@@ -1009,43 +1009,15 @@ export default function WorkModePage({ config, setConfig, visible }: Props) {
                     )}
                   </div>
                 )}
-                {inputImageRefs.length > 0 && (
-                  <div
-                    className="px-3 py-1.5 border-b shrink-0 flex items-center gap-2 overflow-x-auto"
-                    style={{ borderColor: 'var(--border)', background: 'var(--bg)' }}
-                  >
-                    {inputImageRefs.map((ref) => (
-                      <div key={ref} className="shrink-0" title={ref}>
-                        {imageThumbs[ref] ? (
-                          <img
-                            src={imageThumbs[ref]}
-                            alt={basenameOf(ref)}
-                            className="h-12 w-auto max-w-[160px] object-cover rounded border"
-                            style={{ borderColor: 'var(--border)' }}
-                          />
-                        ) : (
-                          <div
-                            className="h-12 px-2 flex items-center rounded border text-[10px] font-mono"
-                            style={{
-                              borderColor: 'var(--border)',
-                              color: 'var(--text-tertiary)',
-                            }}
-                          >
-                            {basenameOf(ref)}
-                          </div>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                )}
                 <RichRefInput
                   ref={inputAreaRef}
                   value={inputContent}
                   onChange={handleInputChange}
                   onInsertImages={(files) => void insertImages(files)}
                   onInsertRef={(path) => insertFileRefs([path])}
+                  imagePreviews={imageThumbs}
                   wsPath={ws}
-                  placeholder="在这里输入编辑要求；点击「立即运行」启动 AI；可从左侧资源管理器拖拽文件/图片到此处插入 @file: 引用（图片会作为截图附带），截图可直接粘贴（Ctrl+V）或拖入图片"
+                  placeholder="在这里输入编辑要求；点击「立即运行」启动 AI；可从左侧资源管理器拖拽文件/图片到此处插入 @file: 引用（图片会作为截图附带，悬停引用胶囊可预览小图），截图可直接粘贴（Ctrl+V）或拖入图片"
                 />
               </>
             )}

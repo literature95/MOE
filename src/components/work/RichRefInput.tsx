@@ -3,14 +3,16 @@ import {
   useImperativeHandle,
   useLayoutEffect,
   useRef,
+  useState,
   type ClipboardEvent,
   type DragEvent,
   type KeyboardEvent,
-  type MouseEvent,
+  type MouseEvent as ReactMouseEvent,
 } from 'react'
 
 const FILE_REF_RE = /@file:([^\s]+)/g
 const DRAG_FILE_MIME = 'application/x-moe-work-file'
+const IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp|bmp|svg|ico)$/i
 
 export interface RichRefInputHandle {
   /** 在光标处（未聚焦时追加到末尾）插入若干行引用文本 */
@@ -24,6 +26,8 @@ interface Props {
   onInsertRef: (path: string) => void
   placeholder?: string
   wsPath?: string
+  /** 图片引用 path → data URL，用于悬停预览小图 */
+  imagePreviews?: Record<string, string>
 }
 
 function basenameOf(p: string): string {
@@ -43,7 +47,8 @@ function createChip(path: string, wsPath: string): HTMLElement {
   const chip = document.createElement('span')
   chip.setAttribute('contenteditable', 'false')
   chip.setAttribute('data-path', path)
-  chip.title = fileUrlOf(wsPath, path)
+  // 图片引用改用自定义悬停小图预览，不再弹出纯路径提示
+  if (!IMAGE_EXT_RE.test(path)) chip.title = fileUrlOf(wsPath, path)
   chip.style.cssText =
     'display:inline-flex;align-items:center;gap:4px;padding:1px 8px 1px 3px;margin:0 2px;border-radius:9999px;' +
     'background:var(--bg-secondary,#eef0f3);color:var(--accent,#2563eb);font-family:inherit;font-size:inherit;' +
@@ -199,13 +204,16 @@ function placeCaret(el: HTMLElement, offset: number): void {
 
 /** 支持 @file: 引用以胶囊形式内联显示的内容可编辑输入框（底层值仍为纯文本 @file:路径） */
 export const RichRefInput = forwardRef<RichRefInputHandle, Props>(function RichRefInput(
-  { value, onChange, onInsertImages, onInsertRef, placeholder, wsPath = '' },
+  { value, onChange, onInsertImages, onInsertRef, placeholder, wsPath = '', imagePreviews },
   ref
 ) {
   const editorRef = useRef<HTMLDivElement | null>(null)
   const valueRef = useRef(value)
   const onChangeRef = useRef(onChange)
   const pendingCaretRef = useRef<number | null>(null)
+  const [preview, setPreview] = useState<{ path: string; left: number; top: number } | null>(
+    null
+  )
   valueRef.current = value
   onChangeRef.current = onChange
 
@@ -240,6 +248,7 @@ export const RichRefInput = forwardRef<RichRefInputHandle, Props>(function RichR
     if (domText !== value) {
       renderValue(el, value, wsPath)
       changed = true
+      setPreview(null)
     }
     if (pendingCaretRef.current != null) {
       const pos = pendingCaretRef.current
@@ -339,7 +348,7 @@ export const RichRefInput = forwardRef<RichRefInputHandle, Props>(function RichR
     }
   }
 
-  const handleClick = (e: MouseEvent<HTMLDivElement>) => {
+  const handleClick = (e: ReactMouseEvent<HTMLDivElement>) => {
     const el = editorRef.current
     if (!el) return
     const target = e.target as HTMLElement
@@ -352,6 +361,7 @@ export const RichRefInput = forwardRef<RichRefInputHandle, Props>(function RichR
     const parent = chip.parentNode
     const nextSibling = chip.nextSibling
     parent.removeChild(chip)
+    setPreview(null)
     // 聚焦输入框并把光标放到原位置（被删引用处），避免焦点留在已删除按钮上
     el.focus()
     const sel = window.getSelection()
@@ -368,6 +378,28 @@ export const RichRefInput = forwardRef<RichRefInputHandle, Props>(function RichR
       sel.addRange(r)
     }
     emitChange()
+  }
+
+  const handleMouseOver = (e: ReactMouseEvent<HTMLDivElement>) => {
+    const target = e.target as HTMLElement
+    const chip = target.closest('[data-path]') as HTMLElement | null
+    if (!chip) {
+      setPreview((prev) => (prev ? null : prev))
+      return
+    }
+    const path = chip.getAttribute('data-path') || ''
+    if (!path || !IMAGE_EXT_RE.test(path)) {
+      setPreview((prev) => (prev ? null : prev))
+      return
+    }
+    const rect = chip.getBoundingClientRect()
+    const left = Math.max(8, Math.min(rect.left, window.innerWidth - 200))
+    const top = rect.top
+    setPreview((prev) =>
+      prev && prev.path === path && prev.left === left && prev.top === top
+        ? prev
+        : { path, left, top }
+    )
   }
 
   return (
@@ -391,6 +423,8 @@ export const RichRefInput = forwardRef<RichRefInputHandle, Props>(function RichR
         onDrop={handleDrop}
         onDragOver={handleDragOver}
         onClick={handleClick}
+        onMouseOver={handleMouseOver}
+        onMouseLeave={() => setPreview(null)}
         className="w-full h-full p-3 text-sm font-mono outline-none select-text overflow-y-auto"
         style={{
           background: 'var(--bg)',
@@ -399,6 +433,37 @@ export const RichRefInput = forwardRef<RichRefInputHandle, Props>(function RichR
           wordBreak: 'break-word',
         }}
       />
+      {preview && (
+        <div
+          className="fixed z-[130] pointer-events-none"
+          style={{ left: preview.left, top: preview.top - 8, transform: 'translateY(-100%)' }}
+        >
+          <div
+            className="rounded-lg border shadow-xl p-1.5"
+            style={{ background: 'var(--card-bg)', borderColor: 'var(--border)' }}
+          >
+            {imagePreviews?.[preview.path] ? (
+              <img
+                src={imagePreviews[preview.path]}
+                alt={basenameOf(preview.path)}
+                style={{
+                  display: 'block',
+                  maxWidth: 180,
+                  maxHeight: 120,
+                  borderRadius: 4,
+                }}
+              />
+            ) : (
+              <div
+                className="flex items-center justify-center text-[11px]"
+                style={{ width: 120, height: 60, color: 'var(--text-tertiary)' }}
+              >
+                图片加载中…
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   )
 })
