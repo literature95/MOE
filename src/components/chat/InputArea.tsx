@@ -1,8 +1,26 @@
-import { useEffect, useRef, type Dispatch, type SetStateAction, type RefObject } from 'react'
-import { Check, Folder, Send, Globe, Square } from 'lucide-react'
+import { useEffect, useRef, useState, type Dispatch, type SetStateAction, type RefObject } from 'react'
+import { Check, Folder, RotateCw, Send, Globe, Square } from 'lucide-react'
 import { MemoryRing } from './MemoryRing'
+import { fetchModelList } from '../../api'
 import { type AppConfig, getActiveModel } from '../../store'
 import { formatModelName } from '../../utils/modelName'
+
+interface PickerModel {
+  id: string
+  name: string
+}
+
+interface PickerGroup {
+  key: string
+  provider: string
+  baseUrl: string
+  apiKey: string
+  label: string
+  header: string
+  capabilities?: string[]
+  category?: string
+  models: PickerModel[]
+}
 
 export interface InputAreaProps {
   inputText: string
@@ -40,6 +58,9 @@ export function InputArea({
   onToggleWebview,
 }: InputAreaProps) {
   const modelPickerRef = useRef<HTMLDivElement>(null)
+  const pickerSeq = useRef(0)
+  const [pickerLoading, setPickerLoading] = useState(false)
+  const [pickerGroups, setPickerGroups] = useState<PickerGroup[]>([])
   const permissionLabels: Record<AppConfig['permissionMode'], string> = {
     default: '逐条询问',
     auto: '自动放行',
@@ -57,6 +78,113 @@ export function InputArea({
     document.addEventListener('mousedown', handleClickOutside)
     return () => document.removeEventListener('mousedown', handleClickOutside)
   }, [showModelPicker, setShowModelPicker])
+
+  // 打开模型下拉时，按已配置提供商的 Base URL / API Key 拉取完整模型列表
+  useEffect(() => {
+    if (!showModelPicker) return
+    const seq = ++pickerSeq.current
+    const base = new Map<
+      string,
+      {
+        key: string
+        provider: string
+        baseUrl: string
+        apiKey: string
+        label: string
+        header: string
+        capabilities?: string[]
+        category?: string
+        configured: string[]
+      }
+    >()
+    for (const m of config.models) {
+      const groupKey = `${m.provider || ''}|${m.baseUrl || ''}|${m.apiKey || ''}`
+      let g = base.get(groupKey)
+      if (!g) {
+        g = {
+          key: groupKey,
+          provider: m.provider,
+          baseUrl: m.baseUrl,
+          apiKey: m.apiKey,
+          label: m.label || m.provider,
+          header: (m.label || m.provider || 'models').toLowerCase(),
+          capabilities: m.capabilities,
+          category: m.category,
+          configured: [],
+        }
+        base.set(groupKey, g)
+      }
+      if (!g.configured.includes(m.model)) g.configured.push(m.model)
+    }
+    if (base.size === 0) {
+      setPickerGroups([])
+      setPickerLoading(false)
+      return
+    }
+    setPickerGroups([])
+    setPickerLoading(true)
+    void Promise.all(
+      Array.from(base.values()).map(async (g) => {
+        let models: PickerModel[] = []
+        try {
+          const res = await fetchModelList({
+            provider: g.provider,
+            base_url: g.baseUrl,
+            api_key: g.apiKey,
+          })
+          if (res.ok && res.models?.length) {
+            models = res.models.map((m) => ({
+              id: m.id,
+              name: m.name || formatModelName(m.id),
+            }))
+          }
+        } catch {
+          // 拉取失败时退回已保存的模型条目
+        }
+        if (models.length === 0) {
+          models = g.configured.map((id) => ({ id, name: formatModelName(id) }))
+        }
+        const group: PickerGroup = {
+          key: g.key,
+          provider: g.provider,
+          baseUrl: g.baseUrl,
+          apiKey: g.apiKey,
+          label: g.label,
+          header: g.header,
+          capabilities: g.capabilities,
+          category: g.category,
+          models,
+        }
+        return group
+      })
+    ).then((groups) => {
+      if (seq !== pickerSeq.current) return
+      setPickerGroups(groups)
+      setPickerLoading(false)
+    })
+  }, [showModelPicker, config.models])
+
+  const selectPickerModel = (g: PickerGroup, modelId: string) => {
+    const existing = config.models.find(
+      (m) => m.provider === g.provider && m.baseUrl === g.baseUrl && m.model === modelId
+    )
+    const id = existing?.id || `model-${g.provider}-${modelId}`
+    const entry = {
+      id,
+      provider: g.provider,
+      label: g.label,
+      baseUrl: g.baseUrl,
+      apiKey: g.apiKey,
+      model: modelId,
+      capabilities: existing?.capabilities || g.capabilities || [],
+      category: existing?.category || g.category || '',
+    }
+    const models = existing
+      ? config.models.map((m) => (m.id === id ? entry : m))
+      : [...config.models, entry]
+    setConfig({ activeModelId: id, models })
+    setShowModelPicker(false)
+  }
 
   return (
     <div>
@@ -192,62 +320,53 @@ export function InputArea({
               style={{ background: 'var(--card-bg)', borderColor: 'var(--border)', zIndex: 50 }}
               onClick={(e) => e.stopPropagation()}
             >
-              {config.models.length === 0 ? (
+              {pickerLoading && pickerGroups.length === 0 ? (
+                <div
+                  className="flex items-center gap-1.5 px-3 py-2.5 text-xs"
+                  style={{ color: 'var(--text-tertiary)' }}
+                >
+                  <RotateCw size={12} className="animate-spin" />
+                  获取模型列表中…
+                </div>
+              ) : pickerGroups.length === 0 ? (
                 <div className="px-3 py-2.5 text-xs" style={{ color: 'var(--text-tertiary)' }}>
                   暂无模型
                 </div>
               ) : (
-                (() => {
-                  const groups: Array<{
-                    key: string
-                    label: string
-                    items: AppConfig['models']
-                  }> = []
-                  for (const m of config.models) {
-                    const label = (m.label || m.provider || 'models').toLowerCase()
-                    const groupKey = `${m.provider || m.label || ''}|${label}`
-                    let group = groups.find((g) => g.key === groupKey)
-                    if (!group) {
-                      group = { key: groupKey, label, items: [] }
-                      groups.push(group)
-                    }
-                    group.items.push(m)
-                  }
-                  return groups.map((g) => (
-                    <div key={g.key}>
-                      <div
-                        className="px-3 pt-2 pb-1 text-[11px]"
-                        style={{ color: 'var(--text-tertiary)' }}
-                      >
-                        {g.label}
-                      </div>
-                      {g.items.map((m) => {
-                        const isActive = config.activeModelId === m.id
-                        return (
-                          <button
-                            key={m.id}
-                            title={m.model}
-                            onClick={() => {
-                              setConfig({ activeModelId: m.id })
-                              setShowModelPicker(false)
-                            }}
-                            className="w-full text-left px-3 py-2 text-xs flex items-center gap-2 transition-colors hover:bg-[var(--bg-secondary)]"
-                            style={{ color: 'var(--text)' }}
-                          >
-                            <span
-                              className={`flex-1 min-w-0 truncate ${isActive ? 'font-medium' : ''}`}
-                            >
-                              {formatModelName(m.model)}
-                            </span>
-                            {isActive && (
-                              <Check size={14} className="shrink-0" style={{ color: 'var(--text)' }} />
-                            )}
-                          </button>
-                        )
-                      })}
+                pickerGroups.map((g) => (
+                  <div key={g.key}>
+                    <div
+                      className="px-3 pt-2 pb-1 text-left text-[11px]"
+                      style={{ color: 'var(--text-tertiary)' }}
+                    >
+                      {g.header}
                     </div>
-                  ))
-                })()
+                    {g.models.map((m) => {
+                      const activeModel = getActiveModel(config)
+                      const isActive =
+                        !!activeModel &&
+                        activeModel.provider === g.provider &&
+                        activeModel.baseUrl === g.baseUrl &&
+                        activeModel.model === m.id
+                      return (
+                        <button
+                          key={m.id}
+                          title={m.id}
+                          onClick={() => selectPickerModel(g, m.id)}
+                          className="w-full text-left px-3 py-2 text-xs flex items-center gap-2 transition-colors hover:bg-[var(--bg-secondary)]"
+                          style={{ color: 'var(--text)' }}
+                        >
+                          <span className={`flex-1 min-w-0 truncate ${isActive ? 'font-medium' : ''}`}>
+                            {m.name || formatModelName(m.id)}
+                          </span>
+                          {isActive && (
+                            <Check size={14} className="shrink-0" style={{ color: 'var(--text)' }} />
+                          )}
+                        </button>
+                      )
+                    })}
+                  </div>
+                ))
               )}
               <div className="border-t" style={{ borderColor: 'var(--border)' }}>
                 <button

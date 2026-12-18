@@ -108,7 +108,7 @@ Layer 9  store/session.ts    JSONL append-only 会话存储 + turn 级 save poin
 
 **能力标记** `capabilities`：`vision`（图像输入）、`tool_calling`（函数调用）、`streaming`。Anthropic 格式由 [backend/models/llm.ts](backend/models/llm.ts) 的 `_streamAnthropic` 自动完成 OpenAI ↔ Anthropic 消息/tool 结果格式互转。
 
-**模型列表获取与选择**：`POST /api/models/list { provider, base_url, api_key }` 会按协议请求提供商的 `GET /models`（OpenAI 兼容 `/models`，404/405 时回退 `/v1/models`；Anthropic 为 `/v1/models`，带 `x-api-key`/`anthropic-version`），统一返回 `{ ok, models: [{ id, name }], error }`；`name` 优先取接口 `display_name/displayName/name`，否则由 id 美化（如 `deepseek-v4.1-flash` → `DeepSeek V4.1 Flash`）。设置面板与首启向导的模型字段改为下拉选择器 `ModelListSelect`：点击后拉取列表并按提供商分组展示显示名与当前项 ✓，可刷新列表或切换「手动输入」模型 ID；聊天输入栏的模型选择器按提供商分组（小写组名）展示美化后的模型名，当前模型右侧显示 ✓。
+**模型列表获取与选择**：`POST /api/models/list { provider, base_url, api_key }` 会按协议请求提供商的 `GET /models`（OpenAI 兼容 `/models`，404/405 时回退 `/v1/models`；Anthropic 为 `/v1/models`，带 `x-api-key`/`anthropic-version`），统一返回 `{ ok, models: [{ id, name }], error }`；`name` 优先取接口 `display_name/displayName/name`，否则由 id 美化（如 `deepseek-v4.1-flash` → `DeepSeek V4.1 Flash`）。设置面板与首启向导的模型字段改为下拉选择器 `ModelListSelect`：点击后拉取列表并按提供商分组展示显示名与当前项 ✓，可刷新列表或切换「手动输入」模型 ID；聊天输入栏的模型选择器打开时同样按已配置提供商的 Base URL / API Key 实时拉取模型列表（失败时回退已保存模型），按提供商分组（左对齐小写组名）展示美化后的模型名，当前模型右侧显示 ✓，选择未保存过的模型会自动创建/更新对应模型条目并设为当前模型。
 
 ### 2.4 专家内化（Expert cultivation）
 

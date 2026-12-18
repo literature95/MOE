@@ -140,7 +140,10 @@ export function ModelListSelect({
           className="absolute left-0 right-0 top-full mt-1 z-50 rounded-xl border shadow-xl overflow-hidden"
           style={{ background: 'var(--bg)', borderColor: 'var(--border)' }}
         >
-          <div className="px-3 pt-2 pb-1 text-[11px]" style={{ color: 'var(--text-tertiary)' }}>
+          <div
+            className="px-3 pt-2 pb-1 text-left text-[11px]"
+            style={{ color: 'var(--text-tertiary)' }}
+          >
             {(providerLabel || provider || 'models').toLowerCase()}
           </div>
           <div className="max-h-56 overflow-y-auto pb-1">
