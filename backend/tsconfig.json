@@ -32,6 +32,7 @@
     "browser-exec.ts",
     "models/**/*.ts",
     "hooks/**/*.ts",
+    "experts/**/*.ts",
     "skills/**/*.ts",
     "store/**/*.ts",
     "transports/**/*.ts",

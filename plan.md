@@ -295,3 +295,26 @@
 **待执行子步骤**：T2.2a–f（见上方子步骤表）。
 
 **遗留问题收尾**：plan.md 原「遗留问题」中"memory_mode 的 basic 与 summary 尚未区分——待 T2.1/T2.2 深化"一项，T2.1 已完成 basic/summary 区分（[36] 段断言），本条标注为已解决；T2.2 不再涉及 memory_mode 区分。
+
+---
+
+### 交互体验 / 零延迟优化（2026-12-17）
+
+- **实时流式修复**：`backend/chat.ts` 与 `backend/agent.ts` 移除 `collect()` 整轮缓冲，改为 `forward`/`drain` 逐 token 转发（首 token 不再等待整轮生成完成）；HTTP SSE 增加 `flushHeaders()` + `setNoDelay(true)` + `X-Accel-Buffering: no`。
+- **启动体验**：`src/App.tsx` 启动向导仅在首次（`setupCompleted=false` 且无模型）自动弹出，已有模型配置的老用户直接进入主界面；`ChatPage` 在后端就绪 + 配置 bootstrap 完成后才挂载；健康检查轮询 1s → 250ms。
+- **渲染与交互**：`ChatPage` 改逐字段 store 订阅 + token rAF 批处理 + 贴底滚动（用户上翻不抢滚动）；面板组件 `memo` 隔离；`InputArea` 修复无响应的权限按钮（显示实际权限模式并打开设置）与 `+` 按钮（打开工作区）、占位文案去掉未实现的 `/` 指令。
+- **类型修复**：`src/electron.d.ts` 补 `webview.setVisible`/`onZoomChanged`/`open(): Promise<void>`，`BrowserPanel` 可选链修复（前端 `tsc --noEmit` 恢复 0 错）。
+- **验证**：`test.ts` 新增 [50] 流式实时性 4 断言；`test.js` 536 通过 0 失败；`verify-tools.js` 286 通过 0 失败；三处 `tsc --noEmit` 全部 0 错；`npm run lint` 0 error（17 存量 warning）。
+
+---
+
+### 专家内化（Expert cultivation，2026-12-17）
+
+> 用户目标：技能只是训练数据，专家要真正"养"出来、把技能内化成本能；不能让一个专家挂一堆 skills 把上下文撑爆，也不能离开 skill 就不会干活。
+
+- **新增 `backend/experts/manager.ts`**：`compileExpertFromSkill`（LLM 蒸馏或确定性压缩成内化手册，默认 ≤8000 字符，references 索引，内容不变不涨版本）、`refineExpert`（最近对话/notes → 新版本，旧版进 history 保留 5 个）、`rollbackExpert`、`listExperts/getExpert/saveExpert/deleteExpert`；持久化 `~/.moe-agent/experts/<id>.json`（`MOE_EXPERTS_DIR` 可覆盖）。
+- **运行时单一专家**：`config.expert_id` 命中后 `buildExpertSystemPrompt` 直接注入内化手册；忽略 `active_skills`/triggers（不再多技能摘要）；过滤全部 `skill_*` 工具；手册随 system 消息跨压缩保留；专家不存在时回退旧模式并告警。
+- **API**：`GET /api/experts`、`POST /api/experts/compile|refine|rollback`、`DELETE /api/experts?id=`。
+- **前端**：`AppConfig.expertId`（ChatPage 传 `expert_id`）；设置「技能」页改「专家」页（内化/重新内化、设为当前专家、用对话进化、查看手册、回滚历史）；首启向导第 4 步改单选专家（点击即确定性瞬时内化）。
+- **验证**：`test.ts` 新增 [51] 14 断言（确定性内化/路由指令剥离/预算/索引/持久化/id 稳定/幂等/refine 版本/回滚/系统提示注入/不注入多技能/不暴露 skill_*）；`test.js` 550 通过 0 失败；`verify-tools.js` 286 通过 0 失败；三处 `tsc --noEmit` 0 错。
+- **自动进化门禁（[52]）**：新增 `setExpertCases` / `evolveExpert` / LLM 自动出题（`generateEvalCases`，compile 时 3–5 条用例）、`/api/experts/evolve|cases` 路由、`chat.ts` 错误/纠正信号后台触发（需 `expert_auto_evolve` 且已有用例）。候选评测严格优于当前才采纳，否则拒绝并记 `evolutionLog`（防退化）。`test.js` 557 通过 0 失败（[52] 7 断言）；`verify-tools.js` 286 通过 0 失败。

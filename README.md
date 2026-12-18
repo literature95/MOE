@@ -108,6 +108,25 @@ Layer 9  store/session.ts    JSONL append-only 会话存储 + turn 级 save poin
 
 **能力标记** `capabilities`：`vision`（图像输入）、`tool_calling`（函数调用）、`streaming`。Anthropic 格式由 [backend/models/llm.ts](backend/models/llm.ts) 的 `_streamAnthropic` 自动完成 OpenAI ↔ Anthropic 消息/tool 结果格式互转。
 
+### 2.4 专家内化（Expert cultivation）
+
+> 一句话：**技能是训练数据，专家是最终形态**。一个会话只启用一个专家；把技能蒸馏成一份紧凑的「内化手册」直接注入系统提示，不再每次对话都去调用 `skill_*` 工具，也不再叠加多个 skills 把上下文撑爆。
+
+- **数据来源**：`skills/<dir>/SKILL.md`（frontmatter + 正文/`## inject`）+ 目录内 `references/*.md` 等训练材料（总计 ≤ 80K 字符参与蒸馏，文件清单落 `referenceIndex`）。
+- **compile（内化）**：`POST /api/experts/compile { skill_name, llm?, use_llm?, max_chars? }`。有完整 LLM 配置时用 LLM 蒸馏成内化手册（第二人称、可执行规则/流程/检查清单/输出规范/禁忌，禁提“技能/加载 skill_*”）；LLM 不可用或失败自动退回确定性压缩（按标题/关键词优先级截取）。产出统一经 `stripSkillRouting()` 剥离“必须先加载/调用某 skill”这类路由指令，确保专家不依赖外部技能。手册硬上限默认 8000 字符（可调 1000–20000），相同内容重复内化不涨版本，内容变化则 `version+1`。
+- **refine（一步一步养专家）**：`POST /api/experts/refine { expert_id, llm, session_id?, notes? }`。用最近对话（最近 16 条，单条 ≤1500 字）或用户补充经验/纠偏迭代新版手册；旧版进入 `history`（保留最近 5 个版本）。
+- **rollback（回滚）**：`POST /api/experts/rollback { expert_id, version }`。恢复历史版本内容并生成一个新版本号，便于继续向前演进。
+- **eval gate（评测门禁）**：`POST /api/experts/evolve { expert_id, llm, session_id?, notes? }`。先生成候选手册，再用专家自带的评测用例（`cases`：`input` + `mustInclude`/`mustNotInclude` 子串断言）分别跑当前版与候选版；**候选通过数严格大于当前版才采纳**（升版 + 旧版进 history），否则拒绝并写 `evolutionLog`（保留最近 10 条）。LLM 内化（compile）时会自动生成 3–5 条评测用例；也可用 `POST /api/experts/cases` 手动设置。无评测用例时 evolve 直接采纳（等价 refine，仅手动触发）。
+- **自动进化**：会话配置 `expert_auto_evolve`（前端 `config.expertAutoEvolve`，默认关）。开启后，若本轮出现错误或用户纠正信号（正则 `EXPERT_CORRECTION_RE`）且专家已有评测用例，后台异步调用 `evolveExpert`（不阻塞当前流、不额外 yield 事件），结果写入专家 `evolutionLog` 与后端日志；没有评测用例则跳过自动进化，避免无门禁改提示词。
+- **持久化**：`~/.moe-agent/experts/<id>.json`（id = 名称 slug + 6 位 hash，稳定可复现；可用 `MOE_EXPERTS_DIR` 覆盖目录）。专家记录包含 `prompt/version/sourceSkill/referenceIndex/allowedTools/triggers/model/history`。
+- **运行时**：会话配置 `expert_id`（前端 `config.expertId` 单一字段）。命中专家时：
+  - 系统提示由 `buildExpertSystemPrompt()` 直接拼入「内化专家 + 内化手册」；
+  - 不再按 `active_skills` / triggers 叠加技能摘要（单一专家，旧字段被忽略），日志 `[expert] active: <name> v<N> | internalized <chars> chars`；
+  - 请求工具集过滤掉全部 `skill_*` 路由工具（避免“什么都要找 skills”与每技能一个工具 schema 的上下文膨胀），其余通用工具照常可用；
+  - 专家手册属于 system 消息，上下文压缩（保留 messages[0]）后依旧生效。
+- **回退兼容**：`expert_id` 为空或专家不存在时回到旧的多技能模式（`active_skills` + triggers + `skill_*` 工具）；找不到专家会打印 `[expert] 未找到专家（回退旧技能模式）`。
+- **UI**：设置面板「技能」页改为「专家」page（[SkillTab.tsx](src/components/settings/SkillTab.tsx)）：逐个技能「内化为专家 / 重新内化」、「设为当前专家」、「用对话进化」（可选 notes）、查看手册、回滚历史版本；启动向导第 4 步改为单品专家选择（点击技能即确定性瞬时内化，不额外调用 LLM）。
+
 ---
 
 ## 3. 快速开始（最小化执行路径）
@@ -154,14 +173,14 @@ npm run dist:win        # = npm run build && node scripts/dist-win.mjs
 ```bash
 npm install
 npm run dev:electron        # 自动 build:backend + build:electron → spawn daemon → 开窗
-# 启动后弹出设置向导（每次启动都弹）→ 选模型/角色/记忆/技能 → 点完成进入主界面 → 发消息
+# 首次启动（未完成引导且尚无模型）弹出设置向导 → 选模型/角色/记忆/专家 → 点完成进入主界面 → 发消息
 ```
 
-> **首向导行为**：`src/App.tsx` 中 `showSetup` 初值为 `true`，每次启动都弹出 4 步向导（模型 → 角色 → 记忆 → 技能），用户点「完成」后关闭进入主界面。向导用于快速引导新用户配置，已配置的用户可快速点完跳过。
+> **首向导行为**：`src/App.tsx` 只在「后端就绪 + 配置已 bootstrap + `setupCompleted=false` + `models` 为空」时自动弹出 4 步向导（模型 → 角色 → 记忆 → 专家）；第 4 步点击技能会瞬时确定性内化并设为当前专家（单一专家）。点「开始使用」会写入 `setupCompleted=true` 并在后续启动直接进入主界面。已有模型配置的老用户不再被向导挡住。后端连接/配置拉取期间显示加载态，`ChatPage` 在两端就绪后才挂载（避免技能/历史请求打空）。
 
 > **模型选中态**：Step 0「已有模型」列表点击某条卡片后，`selectedModelId` 标记当前选中项，卡片背景变蓝（`var(--accent)` #6366f1）、边框同色、文字反白，便于辨识当前正在编辑的模型；未选中项保持默认卡片色（`var(--card-bg)`）。
 
-> **角色/记忆/技能步骤不自动跳转**：向导各步（Step 1 角色、Step 2 记忆、Step 3 技能）点击卡片仅选中变蓝（`var(--accent)`），不自动 `setStep` 跳到下一步；用户需手动点底部「下一步 →」推进，便于在同一步内反复对比/切换选项。Step 0 的「添加并继续」按钮仍显式跳转（按钮文案即语义）。
+> **角色/记忆/专家步骤不自动跳转**：向导各步（Step 1 角色、Step 2 记忆、Step 3 专家）点击卡片仅选中（`var(--accent)`），不自动 `setStep` 跳到下一步；用户需手动点底部「下一步 →」推进，便于在同一步内反复对比/切换选项。Step 0 的「添加并继续」按钮仍显式跳转（按钮文案即语义）。
 
 `dev:electron` 流程：`tsc -b backend/tsconfig.json` + `tsc -b electron/tsconfig.json`（Project References，backend 生成 `.d.ts` 供 electron 引用类型，避免把 backend 源码拉进 electron 编译）→ 产物统一输出到 `dist/backend/` + `dist/electron/`（源码目录只有 `.ts`）→ Electron 主进程（`dist/electron/main.js`）用 `ELECTRON_RUN_AS_NODE=1` spawn `dist/backend/daemon.js --pipe <path>` → `ipc-bridge.js` 连接 pipe → 创建窗口。watchdog 在 daemon 崩溃后 1s 自动重启。
 
@@ -228,6 +247,13 @@ daemon 在两种传输层下暴露**同一套路由**（[backend/router.ts](back
 | GET   | `/api/health`                   | —                                                              | `{ status: 'ok' }`                                     |
 | GET   | `/api/models/providers`         | —                                                              | `{ providers: Record<id, ProviderInfo> }`              |
 | GET   | `/api/skills`                   | —                                                              | `{ skills: Skill[] }`                                  |
+| GET   | `/api/experts`                  | —                                                              | `{ experts: ExpertInfo[] }`（内化专家列表，见 §2.4）   |
+| POST  | `/api/experts/compile`          | body: `{ skill_name, llm?, use_llm?, max_chars? }`            | `{ ok, expert }`（技能 → 内化手册）                    |
+| POST  | `/api/experts/refine`           | body: `{ expert_id, llm, session_id?, notes?, max_chars? }`   | `{ ok, expert }`（对话/反馈 → 新版本）                 |
+| POST  | `/api/experts/rollback`         | body: `{ expert_id, version }`                                 | `{ ok, expert }`（恢复到历史版本内容）                 |
+| POST  | `/api/experts/evolve`           | body: `{ expert_id, llm, session_id?, notes? }`               | `{ ok, applied, reason, expert, currentPassed?, candidatePassed?, total? }` |
+| POST  | `/api/experts/cases`            | body: `{ expert_id, cases: ExpertEvalCase[] }`                | `{ ok, expert }`（设置评测用例）                       |
+| DELETE| `/api/experts`                  | query: `id`                                                    | `{ ok }`                                               |
 | GET   | `/api/models/usage`             | —                                                              | `UsageInfo`（by_model/by_provider/total_tokens...）    |
 | GET   | `/api/mcp/status`               | —                                                              | MCP 服务器连接状态 + 动态工具快照（见 §11.3）          |
 | GET   | `/api/config`                   | —                                                              | `ConfigData`                                           |
@@ -278,6 +304,7 @@ interface ChatConfig {
   temperature?: number
   workspace?: string
   active_skills?: string[]
+  expert_id?: string // 单一内化专家 id；设置后忽略 active_skills/triggers 且不暴露 skill_* 工具
   system_prompt?: string
   memory_mode?: string // 'off' | 'basic' | 'summary'
   memory_turns?: number
@@ -329,6 +356,8 @@ function configureDispatcher(config?: { proxy?; connectTimeout?; headersTimeout?
 | `done`         | `changed`, `summary`     | 完成，携带改动文件列表与总结           |
 | `error`        | `message`                | 运行失败                               |
 
+> **实时流式**：后端 `streamChat`/`runTurn` 逐 token 直通（`forward`/`drain` 实时转发，不再 `collect` 缓冲整轮响应），HTTP SSE 首帧 `flushHeaders()+setNoDelay(true)`；前端按 `requestAnimationFrame` 批量合并 token 刷新、`MessageBubble`/侧边面板 `memo` 隔离重渲染，仅贴底时自动滚动（用户上翻查看历史不打断）。
+
 ---
 
 ## 6. 行为限制与失败模式
@@ -379,7 +408,7 @@ function configureDispatcher(config?: { proxy?; connectTimeout?; headersTimeout?
 - **供应链硬化**（对齐 Pi 工程纪律）：直接依赖全部精确锁定（`.npmrc` `save-exact=true`，无 `^`/`~`）；`package-lock.json` 是依赖事实基准；`.npmrc` 另设 `min-release-age=2` 拒绝解析"同日发布"的依赖（npm 11 会提示 Unknown config 属正常，行为仍生效）
 - **lockfile 闸门**：暂存 `package-lock.json` 提交时若无 `MOE_ALLOW_LOCKFILE_CHANGE=1` 环境变量则直接拒绝，依赖变更必须有意识提交
 - **hooks 换行**：`.gitattributes` 强制钩子脚本 LF（`eol=lf`），防止 Windows 检出 CRLF 破坏 `/bin/sh`
-- 仓库已配置版本化 pre-commit 钩子（`scripts/hooks/pre-commit`），提交前自动执行 `check:lockfile` + `check:providers`（seed 与生成产物一致性）+ `build:backend` + 全量测试套件（`test.js` 565 断言 + `verify-tools.js` 286 断言，共 851）+ `check-readme-numbers`（文档断言数门禁，P1-5）
+- 仓库已配置版本化 pre-commit 钩子（`scripts/hooks/pre-commit`），提交前自动执行 `check:lockfile` + `check:providers`（seed 与生成产物一致性）+ `build:backend` + 全量测试套件（`test.js` 590 断言 + `verify-tools.js` 286 断言，共 876）+ `check-readme-numbers`（文档断言数门禁，P1-5）
 - 启用方式（克隆后执行一次）：`git config core.hooksPath scripts/hooks`
 - 目的：杜绝修订记录"全绿"声明与实际测试结果脱节（历史教训见 TURN-BASED-LOOP.md §20 "修复"行）
 
@@ -482,7 +511,7 @@ MOE/
 │   └── webview-preload.ts  # 网页视图 preload（选择器/元素拾取）
 ├── electron-builder.yml    # 打包配置唯一来源（asar + asarUnpack/extraResources + NSIS/dir）
 ├── src/                    # React 前端
-│   ├── App.tsx             # 根组件（dark/健康轮询/bootstrap/flush + 首向导开关 + ChatPage）
+│   ├── App.tsx             # 根组件（dark/健康轮询/bootstrap/flush + 后端就绪门控 + 首次引导按需弹出 + ChatPage）
 │   ├── api.ts              # API 客户端：isIPCMode 检测，IPC/HTTP 双通道统一 request<T>
 │   ├── constants.ts        # 缩放/面板宽度集中常量（浏览器模式兜底值）
 │   ├── electron.d.ts       # window.electronAPI 全局类型声明（含 window/menu/api/webview/constants）
@@ -516,7 +545,8 @@ MOE/
 │   │   ├── providers.seed.json    # 提供商数据源（62 家专有元数据，手改入口）
 │   │   ├── providers.generated.ts # 生成产物（由 scripts/generate-providers.mjs 生成，禁止手改）
 │   │   └── usage.ts        # Token 用量统计
-│   ├── skills/manager.ts   # 技能加载（YAML frontmatter + markdown）+ 触发匹配
+│   ├── skills/manager.ts   # 技能加载（YAML frontmatter + markdown）+ 触发匹配 + 旧模式系统提示
+│   ├── experts/manager.ts  # 专家内化：技能→内化手册（LLM/确定性压缩）+ refine/rollback + 版本历史
 │   ├── tools/                  # 内置工具集（31 个：28 registry + agent + plan×2，见 §11）
 │   │   ├── registry.ts         # 工具注册表（registerTool 动态注册 + getAllTools 门控装配）
 │   │   ├── pipeline.ts         # prepare→execute→finalize 管道 + 大输出落盘
@@ -548,7 +578,7 @@ MOE/
 │   ├── hooks/
 │   │   ├── postSamplingHooks.ts  # T1.3 采样后副动作注册表（记忆提取/摘要/审计，失败隔离）
 │   │   └── nota.ts         # Nota 生命周期钩子：三语义执行器（emit 通知 / serial 决策链 / waterfall 值链）
-│   ├── test.ts             # 后端冒烟测试脚本（565 断言，含工作模式历史/流式 mock 测试）
+│   ├── test.ts             # 后端冒烟测试脚本（590 断言，含工作模式与专家评测测试）
 │   ├── verify-tools.ts     # 工具适配验证脚本（286 断言：元数据一致性 + 动态注册 + 落盘 + MCP 端到端）
 │   └── vendor/cbor/        # CBOR 编解码（pi 项目严格 RFC 8949 子集，MIT，零依赖）
 │       ├── encoder.ts

@@ -9,7 +9,7 @@ dist/
 _verify_*
 .verify/
 
-# 运行时数据目录（test/daemon 写入的工具大输出落盘）
+# 工作区内运行时产物（工具大输出落盘 .moe-agent/tool-results/）
 .moe-agent/
 
 # TS 编译产物（统一输出到 dist/，源码目录只有 .ts）

@@ -8,8 +8,9 @@ import type { LLMMessage, ToolDef as LLMToolDef } from './models/llm'
 import { recordUsage, recordSessionUsage, getSessionUsage, loadSessionUsage } from './models/usage'
 import type { LLMUsage } from './models/llm'
 import type { SessionUsageSummary } from './types'
-import { loadSkillsFromDir, matchTriggers, buildSystemPrompt } from './skills/manager'
+import { loadSkillsFromDir, matchTriggers, buildSystemPrompt, buildExpertSystemPrompt } from './skills/manager'
 import type { Skill } from './skills/manager'
+import { getExpert, evolveExpert } from './experts/manager'
 import { loadMessages, toUsageInfo } from './store/memory'
 import type { ChatMessage } from './store/memory'
 import { saveActiveTurn, saveTurn, saveSummary, saveSessionUsage, savePermissionMode, getResumeStatus, readSessionFile } from './store/session'
@@ -40,6 +41,10 @@ interface ChatConfig {
   max_tokens?: number
   workspace?: string
   active_skills?: string[]
+  /** 专家 id（单一内化专家；设置后忽略 active_skills 与 triggers，不再注入 skill_* 工具） */
+  expert_id?: string
+  /** 专家自动进化：对话出现错误/纠正信号时，后台用评测门禁尝试进化（需专家已有评测用例） */
+  expert_auto_evolve?: boolean
   system_prompt?: string
   memory_mode?: string
   memory_turns?: number
@@ -64,6 +69,8 @@ const TRUNCATED_TOOL_FAILURE = '响应达到输出上限，参数可能不完整
 const NOTA_TOOL_DENIED = '工具调用被 Nota hook 拦截'
 const MAX_OUTPUT_TOKENS = 65536
 const DEFAULT_MAX_TURNS = 100
+// 用户纠正/不满信号（触发专家自动进化；是否真的采纳仍由评测门禁决定）
+const EXPERT_CORRECTION_RE = /(不对|错了|不是这样|应该是|纠正|重新|重做|别这样|不要这样|不好|修正|改一下)/
 
 interface WireToolCall {
   id: string
@@ -159,7 +166,13 @@ async function* streamChat(
   signal?: AbortSignal
 ): AsyncGenerator<ChatEvent> {
   const customPrompt = config.system_prompt || ''
-  const activeSkillNames = config.active_skills || []
+  // 专家内化模式：技能是训练数据，内化手册直接注入系统提示；一个会话只认一个专家。
+  // 未指定专家时回退旧的多技能模式（active_skills + triggers），保持向后兼容。
+  const expertProfile = config.expert_id ? getExpert(String(config.expert_id)) : null
+  if (config.expert_id && !expertProfile) {
+    console.warn(`[expert] 未找到专家（回退旧技能模式）: ${config.expert_id}`)
+  }
+  const activeSkillNames = expertProfile ? [] : config.active_skills || []
 
   // T1.6 技能工具：注入当前 LLM 配置，skill_<name> 工具调用时 fork 子代理复用同一配置
   setSkillLLMConfig({
@@ -171,37 +184,49 @@ async function* streamChat(
     max_tokens: config.max_tokens,
   })
 
-  // 加载技能 + 匹配 triggers
-  const rootSkills = getSkillsDir()
-  const allSkills: Skill[] = fs.existsSync(rootSkills) ? loadSkillsFromDir(rootSkills) : []
-  const autoActivated = matchTriggers(message, allSkills)
-  const mergedNames = [...new Set([...activeSkillNames, ...autoActivated])]
-  const activeSkills = allSkills.filter((s) => mergedNames.includes(s.name))
-
-  if (autoActivated.length) {
+  const activeSkills: Skill[] = []
+  let modelOverride: string | null = null
+  if (expertProfile) {
+    modelOverride = expertProfile.model || null
+    console.log(
+      `[expert] active: ${expertProfile.name} v${expertProfile.version} | internalized ${expertProfile.prompt.length} chars`
+    )
+  } else {
+    // 加载技能 + 匹配 triggers（旧模式：技能作为按需工具，仅未启用专家时生效）
+    const rootSkills = getSkillsDir()
+    const allSkills: Skill[] = fs.existsSync(rootSkills) ? loadSkillsFromDir(rootSkills) : []
+    const autoActivated = matchTriggers(message, allSkills)
+    const mergedNames = [...new Set([...activeSkillNames, ...autoActivated])]
     for (const s of allSkills) {
-      if (autoActivated.includes(s.name)) {
-        const matchedKw = s.triggers.filter((t) => t && message.toLowerCase().includes(t.toLowerCase()))
-        console.log(`[skill] activated: ${s.name} | trigger: ${matchedKw} | inject_len: ${s.instructions.length}`)
+      if (mergedNames.includes(s.name)) activeSkills.push(s)
+    }
+
+    if (autoActivated.length) {
+      for (const s of allSkills) {
+        if (autoActivated.includes(s.name)) {
+          const matchedKw = s.triggers.filter((t) => t && message.toLowerCase().includes(t.toLowerCase()))
+          console.log(`[skill] activated: ${s.name} | trigger: ${matchedKw} | inject_len: ${s.instructions.length}`)
+        }
+      }
+    } else if (activeSkillNames.length) {
+      console.log(`[skill] manual activation: ${activeSkillNames}`)
+    } else {
+      console.log('[skill] no activation')
+    }
+
+    // 技能 model 覆盖
+    for (const s of activeSkills) {
+      if (s.model) {
+        modelOverride = s.model
+        console.log(`[skill] model override: ${s.model} (from ${s.name})`)
+        break
       }
     }
-  } else if (activeSkillNames.length) {
-    console.log(`[skill] manual activation: ${activeSkillNames}`)
-  } else {
-    console.log('[skill] no activation')
   }
 
-  // 技能 model 覆盖
-  let modelOverride: string | null = null
-  for (const s of activeSkills) {
-    if (s.model) {
-      modelOverride = s.model
-      console.log(`[skill] model override: ${s.model} (from ${s.name})`)
-      break
-    }
-  }
-
-  const systemPrompt = buildSystemPrompt(customPrompt, activeSkills)
+  const systemPrompt = expertProfile
+    ? buildExpertSystemPrompt(customPrompt, expertProfile)
+    : buildSystemPrompt(customPrompt, activeSkills)
 
   const workspace = config.workspace || ''
   if (workspace) {
@@ -213,7 +238,11 @@ async function* streamChat(
   // 无论有无工作区都装配工具：getAllTools 自动按 needsWorkspace 过滤
   //  - 有工作区：全部工具可见（含 read_file / write_file / grep 等）
   //  - 无工作区：仅非工作区依赖工具可见（web_search / web_fetch / bash / ask_user 等）
-  const workspaceTools = getAllTools(workspace || undefined)
+  let workspaceTools = getAllTools(workspace || undefined)
+  if (expertProfile) {
+    // 专家已内化能力：不再派发 skill_* 路由工具（"什么都去找技能" + 每个技能一个工具 schema 的上下文膨胀）
+    workspaceTools = workspaceTools.filter((t) => t.category !== 'skill')
+  }
   const workspaceToolDesc = getToolDescriptions(workspaceTools)
 
   const memoryMode = config.memory_mode || 'off'
@@ -325,6 +354,35 @@ async function* streamChat(
   const batchTools = [...baseBatchTools, agentTool]
   const abortSignal = signal || new AbortController().signal
   let upgradedMaxTokens = false
+
+  // 专家自动进化（后台、不阻塞当前流）：仅在出现错误或用户纠正信号时触发，
+  // 且必须已有评测用例（无用例不做无门禁的自动改提示词）；结果写入 evolutionLog。
+  const maybeAutoEvolve = (reason: string): void => {
+    if (!expertProfile || !config.expert_auto_evolve) return
+    if (!expertProfile.cases?.length) {
+      console.log(`[expert] auto-evolve skipped (no eval cases): ${reason}`)
+      return
+    }
+    if (!config.provider || !llmConfig.model) return
+    void evolveExpert(expertProfile.id, {
+      llm: {
+        provider: config.provider,
+        base_url: config.base_url,
+        api_key: config.api_key,
+        model: llmConfig.model,
+        temperature: config.temperature,
+      },
+      sessionId: finalSessionId,
+    })
+      .then((r) => {
+        console.log(
+          `[expert] auto-evolve (${reason}): applied=${r.applied} reason=${r.reason}${
+            r.total ? ` score=${r.candidatePassed}/${r.total} vs ${r.currentPassed}/${r.total}` : ''
+          }`
+        )
+      })
+      .catch((e) => console.warn('[expert] auto-evolve failed:', (e as Error).message))
+  }
 
   // §10 Layer 5 权限：permission_request 事件先入队，在 yield 点整体冲刷（先弹窗后执行）
   const permissionQueue: ChatEvent[] = []
@@ -495,13 +553,12 @@ async function* streamChat(
     return { fullContent, wireCalls, reason }
   }
 
-  // 迭代一个 async generator，转发 yield 并取 return 值
-  async function collect<Y, R>(gen: AsyncGenerator<Y, R>): Promise<{ events: Y[]; value: R }> {
-    const events: Y[] = []
+  // 迭代一个 async generator，实时转发每个 yield（token 立即上送，不等待整轮完成）并取 return 值
+  async function* forward<Y, R>(gen: AsyncGenerator<Y, R>): AsyncGenerator<Y, R> {
     while (true) {
       const it = await gen.next()
-      if (it.done) return { events, value: it.value }
-      events.push(it.value)
+      if (it.done) return it.value
+      yield it.value
     }
   }
 
@@ -519,9 +576,7 @@ async function* streamChat(
         msgs.push({ role: 'user', content: RESUME_META_PROMPT })
       }
       attempt++
-      const outcome = await collect(streamAssistant(msgs))
-      for (const ev of outcome.events) yield ev
-      const r = outcome.value
+      const r = yield* forward(streamAssistant(msgs))
       msgs.push({ role: 'assistant', content: r.fullContent, tool_calls: r.wireCalls.length ? r.wireCalls : undefined })
       if (r.reason !== 'length') return r
     }
@@ -679,9 +734,8 @@ async function* streamChat(
         }
 
         // ③ 流式 LLM 响应（含 stopReason）
-        const outcome = await collect(streamAssistant(messages))
-        for (const ev of outcome.events) yield ev
-        const { fullContent, wireCalls, reason } = outcome.value
+        const outcome = yield* forward(streamAssistant(messages))
+        const { fullContent, wireCalls, reason } = outcome
         yield* flushPartials()
 
         // ④ assistant 消息始终在调用提取前 push（§8.4）
@@ -714,9 +768,7 @@ async function* streamChat(
         // ⑤ length 三级恢复
         let finalCalls = wireCalls
         if (reason === 'length') {
-          const rec = await collect(recoverFromLength(messages))
-          for (const ev of rec.events) yield ev
-          const r = rec.value
+          const r = yield* forward(recoverFromLength(messages))
           if (r.reason === 'aborted') {
             aborted = true
             finishTurn()
@@ -827,6 +879,7 @@ async function* streamChat(
     } else if (runError) {
       console.error('[chat] error:', runError)
       yield { type: 'error', message: runError }
+      maybeAutoEvolve('error')
     } else {
       // T2.5：收尾不再 saveMessages 原子重写覆盖——saveTurn 已 append 完整 turn 事件
       // （含 tool_calls / tool_result 工具痕迹，过滤首条 system）；旧版 saveMessages 会把
@@ -845,6 +898,7 @@ async function* streamChat(
           yield { type: 'choices', choices }
         }
       }
+      if (EXPERT_CORRECTION_RE.test(message)) maybeAutoEvolve('user-correction')
       yield { type: 'done', usage: sessionUsage ? toUsageInfo(sessionUsage) : undefined }
     }
   } catch (e) {

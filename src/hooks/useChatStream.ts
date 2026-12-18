@@ -43,6 +43,40 @@ export function useChatStream({ config, actions, onBrowserUrl }: Options) {
   const [permission, setPermission] = useState<PermissionState | null>(null)
   const [rememberChoice, setRememberChoice] = useState(false)
 
+  // 流式 token 按动画帧批处理：一帧最多一次 store 更新/重渲染，避免逐 token 抖动
+  const tokenBufferRef = useRef('')
+  const tokenRafRef = useRef<number | null>(null)
+  const cancelTokenBuffer = useCallback(() => {
+    if (tokenRafRef.current != null) {
+      cancelAnimationFrame(tokenRafRef.current)
+      tokenRafRef.current = null
+    }
+    tokenBufferRef.current = ''
+  }, [])
+  const flushTokenBuffer = useCallback(() => {
+    if (tokenRafRef.current != null) {
+      cancelAnimationFrame(tokenRafRef.current)
+      tokenRafRef.current = null
+    }
+    const buffered = tokenBufferRef.current
+    tokenBufferRef.current = ''
+    if (buffered) appendToken(buffered)
+  }, [appendToken])
+  const queueToken = useCallback(
+    (chunk: string) => {
+      tokenBufferRef.current += chunk
+      if (tokenRafRef.current != null) return
+      tokenRafRef.current = requestAnimationFrame(() => {
+        tokenRafRef.current = null
+        const buffered = tokenBufferRef.current
+        tokenBufferRef.current = ''
+        if (buffered) appendToken(buffered)
+      })
+    },
+    [appendToken]
+  )
+  useEffect(() => cancelTokenBuffer, [cancelTokenBuffer])
+
   // 加载历史消息：懒生成 sessionId 时跳过；同 sessionId 幂等
   useEffect(() => {
     if (justGeneratedRef.current) {
@@ -57,18 +91,22 @@ export function useChatStream({ config, actions, onBrowserUrl }: Options) {
     if (!config.sessionId) return
     if (lastLoadedSidRef.current === config.sessionId) return
     lastLoadedSidRef.current = config.sessionId
-    fetchMessages(config.sessionId).then((msgs) => {
-      setMessages(msgs)
-    })
+    fetchMessages(config.sessionId)
+      .then((msgs) => {
+        setMessages(msgs)
+      })
+      .catch(() => {})
   }, [config.sessionId, config.memoryMode, setMessages])
 
   // 崩溃恢复检测
   useEffect(() => {
     if (config.memoryMode === 'off' || !config.sessionId) return
     let cancelled = false
-    getResumeStatus(config.sessionId).then((info) => {
-      if (!cancelled) setResumeInfo(info && info.resume_available ? info : null)
-    })
+    getResumeStatus(config.sessionId)
+      .then((info) => {
+        if (!cancelled) setResumeInfo(info && info.resume_available ? info : null)
+      })
+      .catch(() => {})
     return () => {
       cancelled = true
     }
@@ -115,6 +153,8 @@ export function useChatStream({ config, actions, onBrowserUrl }: Options) {
             temperature: config.temperature,
             workspace: config.workspace,
             active_skills: config.activeSkills,
+            expert_id: config.expertId,
+            expert_auto_evolve: config.expertAutoEvolve,
             system_prompt: config.systemPrompt,
             memory_mode: config.memoryMode,
             memory_turns: config.memoryTurns,
@@ -131,7 +171,7 @@ export function useChatStream({ config, actions, onBrowserUrl }: Options) {
         resetIdleTimeout()
         if (event.type === 'token') {
           fullContent += event.content
-          appendToken(event.content)
+          queueToken(event.content)
         } else if (event.type === 'choices') choices = event.choices
         else if (event.type === 'tool_start') {
           appendToolStep({ name: event.name, args: event.args, status: 'running' })
@@ -157,9 +197,13 @@ export function useChatStream({ config, actions, onBrowserUrl }: Options) {
           setSessionUsage(event.usage ?? null)
         } else if (event.type === 'error') throw new Error(event.message)
       }
+      cancelTokenBuffer()
       const stripped = fullContent.replace(/```choices\n[\s\S]*?\n```\n?/g, '').trim()
       updateLastMessage(stripped, choices)
     } catch (e: unknown) {
+      // 已被"新对话/新请求"取代的旧流：不再改当前消息状态（避免旧内容写进新会话）
+      if (abortRef.current !== controller) return
+      flushTokenBuffer()
       finalizeRunningTools()
       const isAbort = e instanceof Error && (e.name === 'AbortError' || /abort/i.test(e.message))
       if (isAbort) {
@@ -174,8 +218,11 @@ export function useChatStream({ config, actions, onBrowserUrl }: Options) {
       }
     } finally {
       clearTimeout(timeout)
-      abortRef.current = null
-      setStreaming(false)
+      cancelTokenBuffer()
+      if (abortRef.current === controller) {
+        abortRef.current = null
+        setStreaming(false)
+      }
     }
   }
 
@@ -183,6 +230,15 @@ export function useChatStream({ config, actions, onBrowserUrl }: Options) {
     stoppedByUserRef.current = true
     abortRef.current?.abort()
   }
+
+  // 开新对话：中止当前流并丢弃缓冲，避免旧 token 写入新会话
+  const abortForNewSession = useCallback(() => {
+    cancelTokenBuffer()
+    if (abortRef.current) {
+      stoppedByUserRef.current = true
+      abortRef.current.abort()
+    }
+  }, [cancelTokenBuffer])
 
   const handlePermission = async (allow: boolean) => {
     const p = permission
@@ -219,6 +275,7 @@ export function useChatStream({ config, actions, onBrowserUrl }: Options) {
     resumeInfo,
     sendMessage,
     handleStop,
+    abortForNewSession,
     handlePermission,
     handleResume,
     handleDiscardResume,

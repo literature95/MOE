@@ -223,22 +223,29 @@ export const runTurn: RunTurn = async (config, signal, emit) => {
     return { fullContent, wireCalls, reason }
   }
 
-  // 迭代生成器：转发 yield 并取 return 值
-  async function collect(
-    gen: AsyncGenerator<StreamYield, StreamResult>
-  ): Promise<{ events: StreamYield[]; value: StreamResult }> {
-    const events: StreamYield[] = []
+  // 迭代生成器并实时上送 token（不等待整轮完成；每次 message_update 是增量 delta）
+  async function drain(gen: AsyncGenerator<StreamYield, StreamResult>): Promise<StreamResult> {
     while (true) {
       const it = await gen.next()
-      if (it.done) return { events, value: it.value }
-      events.push(it.value)
+      if (it.done) return it.value
+      if (it.value.content) {
+        emitEvent({
+          type: 'message_update',
+          message: { role: 'assistant', content: it.value.content },
+        })
+      }
     }
   }
 
-  const flushTokens = (events: StreamYield[]): void => {
-    let acc = ''
-    for (const ev of events) acc += ev.content
-    if (acc) emitEvent({ type: 'message_update', message: { role: 'assistant', content: acc } })
+  // 转发 yield 并取 return 值（length 恢复轮用，由外层 drain 逐 token 上送）
+  async function* forward(
+    gen: AsyncGenerator<StreamYield, StreamResult>
+  ): AsyncGenerator<StreamYield, StreamResult> {
+    while (true) {
+      const it = await gen.next()
+      if (it.done) return it.value
+      yield it.value
+    }
   }
 
   // §8.2 length 三级恢复
@@ -255,14 +262,13 @@ export const runTurn: RunTurn = async (config, signal, emit) => {
         msgs.push({ role: 'user', content: RESUME_META_PROMPT } as TurnMessage)
       }
       attempt++
-      const r = await collect(streamOnce(msgs))
-      for (const ev of r.events) yield ev
+      const r = yield* forward(streamOnce(msgs))
       msgs.push({
         role: 'assistant',
-        content: r.value.fullContent,
-        tool_calls: r.value.wireCalls.length ? (r.value.wireCalls as unknown as TurnMessage['tool_calls']) : undefined,
+        content: r.fullContent,
+        tool_calls: r.wireCalls.length ? (r.wireCalls as unknown as TurnMessage['tool_calls']) : undefined,
       } as TurnMessage)
-      if (r.value.reason !== 'length') return r.value
+      if (r.reason !== 'length') return r
     }
     return { fullContent: '', wireCalls: [], reason: 'stop' }
   }
@@ -296,9 +302,8 @@ export const runTurn: RunTurn = async (config, signal, emit) => {
       }
 
       // ③ 流式应答
-      const out = await collect(streamOnce(messages))
-      flushTokens(out.events)
-      const { fullContent, wireCalls, reason } = out.value
+      const out = await drain(streamOnce(messages))
+      const { fullContent, wireCalls, reason } = out
       messages.push({
         role: 'assistant',
         content: fullContent,
@@ -320,9 +325,7 @@ export const runTurn: RunTurn = async (config, signal, emit) => {
       // ④ length 三级恢复
       let finalCalls = wireCalls
       if (reason === 'length') {
-        const rec = await collect(recoverFromLength(messages))
-        flushTokens(rec.events)
-        const r = rec.value
+        const r = await drain(recoverFromLength(messages))
         if (r.reason === 'aborted') {
           outcome.stopReason = 'aborted'
           break outer

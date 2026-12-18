@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useCallback } from 'react'
+import { memo, useEffect, useLayoutEffect, useRef, useState, useCallback } from 'react'
 import { useStore } from '../store'
 import { fetchSkills, fetchFileContent, formatCost, formatTokens, type Skill } from '../api'
 
@@ -16,6 +16,12 @@ import { PermissionDialog } from '../components/chat/PermissionDialog'
 import { SessionRestore } from '../components/chat/SessionRestore'
 import WorkModePage from './WorkModePage'
 
+// 流式输出期间父组件每帧都会重渲染：面板组件用 memo 隔离，避免文件树/网页/设置面板跟着逐帧重绘
+const MemoEnvironmentPanel = memo(EnvironmentPanel)
+const MemoBrowserPanel = memo(BrowserPanel)
+const MemoSettingsPanel = memo(SettingsPanel)
+const MemoFileEditor = memo(FileEditor)
+
 export default function ChatPage() {
   const store = useStore()
   const { config, setConfig, messages, streaming, resetMessages } = store
@@ -27,7 +33,9 @@ export default function ChatPage() {
   const [skills, setSkills] = useState<Skill[]>([])
   const [inputText, setInputText] = useState('')
   const [showModelPicker, setShowModelPicker] = useState(false)
-  const msgEndRef = useRef<HTMLDivElement>(null)
+  const scrollContainerRef = useRef<HTMLDivElement>(null)
+  // 是否贴底跟随（用户上翻查看历史时不再强行拉回底部）
+  const stickToBottomRef = useRef(true)
   const inputRef = useRef<HTMLTextAreaElement>(null)
 
   const [openFiles, setOpenFiles] = useState<Array<{ path: string; content: string }>>([])
@@ -53,6 +61,7 @@ export default function ChatPage() {
     resumeInfo,
     sendMessage,
     handleStop,
+    abortForNewSession,
     handlePermission,
     handleResume,
     handleDiscardResume,
@@ -67,15 +76,28 @@ export default function ChatPage() {
   })
 
 
-  useEffect(() => {
-    msgEndRef.current?.scrollIntoView({ behavior: 'smooth' })
+  const onMessagesScroll = useCallback(() => {
+    const el = scrollContainerRef.current
+    if (!el) return
+    stickToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80
+  }, [])
+  // 贴底时用瞬时滚动（不再每 token 重启动 smooth 动画，避免卡顿）；用户上翻时不打扰
+  useLayoutEffect(() => {
+    if (!stickToBottomRef.current) return
+    const el = scrollContainerRef.current
+    if (el) el.scrollTop = el.scrollHeight
   }, [messages])
+  useEffect(() => {
+    if (streaming) stickToBottomRef.current = true
+  }, [streaming])
   useEffect(() => {
     if (!streaming) inputRef.current?.focus()
   }, [streaming])
 
   useEffect(() => {
-    fetchSkills().then(setSkills)
+    fetchSkills()
+      .then(setSkills)
+      .catch(() => {})
   }, [])
 
   const appendToInput = useCallback((text: string) => {
@@ -83,7 +105,10 @@ export default function ChatPage() {
   }, [])
 
   const handleSend = () => {
+    // 生成中按 Enter 不发送、也不清空输入框（避免用户输入被静默丢弃）
+    if (streaming) return
     if (inputText.trim()) {
+      stickToBottomRef.current = true
       sendMessage(inputText.trim())
       setInputText('')
     }
@@ -100,7 +125,7 @@ export default function ChatPage() {
 
   const hasMessages = messages.length > 0
 
-  const handleFileSelect = async (path: string) => {
+  const handleFileSelect = useCallback(async (path: string) => {
     if (!config.workspace) return
     // 已打开则直接切换到该标签页
     const existingIdx = openFiles.findIndex((f) => f.path === path)
@@ -122,10 +147,10 @@ export default function ChatPage() {
       setOpenFiles(newFiles)
       setActiveFileIndex(newFiles.length - 1)
     }
-  }
+  }, [config.workspace, openFiles])
 
   // 关闭标签页(不点关闭就一直保留)
-  const handleCloseFile = (index: number) => {
+  const handleCloseFile = useCallback((index: number) => {
     const newFiles = openFiles.filter((_, i) => i !== index)
     setOpenFiles(newFiles)
     if (newFiles.length === 0) {
@@ -133,30 +158,46 @@ export default function ChatPage() {
     } else if (index <= activeFileIndex) {
       setActiveFileIndex(Math.max(0, activeFileIndex - 1))
     }
-  }
+  }, [openFiles, activeFileIndex])
 
   // 联网按钮:切换 webview 面板开关
-  const handleToggleWebview = () => {
-    setWebviewActive(!webviewActive)
-  }
+  const handleToggleWebview = useCallback(() => {
+    setWebviewActive((prev) => !prev)
+  }, [])
 
-  const newSession = () => {
+  const newSession = useCallback(() => {
+    // 生成中开新对话：先中止当前流，避免旧 token 写入新会话
+    abortForNewSession()
     setConfig({ sessionId: crypto.randomUUID() })
     resetMessages()
-  }
+  }, [abortForNewSession, setConfig, resetMessages])
 
-  const handleSelectedToContext = () => {
+  const handleSelectedToContext = useCallback(() => {
     if (!config.workspace || selectedFiles.size === 0) return
     const refs = Array.from(selectedFiles)
       .map((f) => `@file:${f}`)
       .join(' ')
     appendToInput(refs)
     setSelectedFiles(new Set())
-  }
+  }, [config.workspace, selectedFiles, appendToInput, setSelectedFiles])
 
-  const handleEditorSelect = (text: string, filePath: string) => {
-    appendToInput(`@file:${filePath}`)
-  }
+  const handleEditorSelect = useCallback(
+    (_text: string, filePath: string) => {
+      appendToInput(`@file:${filePath}`)
+    },
+    [appendToInput]
+  )
+
+  const closeLeftPanel = useCallback(() => setLeftOpen(false), [])
+  const closeRightPanel = useCallback(() => setRightOpen(false), [])
+  const closeBrowserPanel = useCallback(() => setWorkOpen(false), [])
+  const openLeftPanel = useCallback(() => setLeftOpen(true), [])
+  const openRightPanel = useCallback(() => setRightOpen(true), [])
+  const openBrowserPanel = useCallback(() => setWorkOpen(true), [])
+  const closeActiveFile = useCallback(
+    () => handleCloseFile(activeFileIndex),
+    [handleCloseFile, activeFileIndex]
+  )
 
   return (
     <div className="h-full flex flex-col">
@@ -196,7 +237,7 @@ export default function ChatPage() {
       )}
       <div className="flex-1 flex overflow-hidden">
         {mode === 'chat' && leftOpen && (
-          <EnvironmentPanel
+          <MemoEnvironmentPanel
             config={config}
             setConfig={setConfig}
             selectedFiles={selectedFiles}
@@ -205,7 +246,7 @@ export default function ChatPage() {
             onSelectedToContext={handleSelectedToContext}
             webviewActive={webviewActive}
             setWebviewActive={setWebviewActive}
-            onClose={() => setLeftOpen(false)}
+            onClose={closeLeftPanel}
             appendToInput={appendToInput}
           />
         )}
@@ -259,11 +300,11 @@ export default function ChatPage() {
             {/* 当前标签页的文件内容 */}
             {openFiles[activeFileIndex] && (
               <div className="flex-1 flex flex-col min-h-0">
-                <FileEditor
+                <MemoFileEditor
                   wsPath={config.workspace || ''}
                   filePath={openFiles[activeFileIndex].path}
                   content={openFiles[activeFileIndex].content}
-                  onClose={() => handleCloseFile(activeFileIndex)}
+                  onClose={closeActiveFile}
                   onSelect={handleEditorSelect}
                 />
               </div>
@@ -277,7 +318,7 @@ export default function ChatPage() {
           {/* 左上角：环境 + 新对话 */}
           <div className="absolute top-2 left-2 z-20 flex items-center gap-1">
             <button
-              onClick={() => setLeftOpen(true)}
+              onClick={openLeftPanel}
               className="p-2 rounded-xl transition-all hover:opacity-70"
               style={{ background: 'var(--bg-secondary)', color: 'var(--text-tertiary)' }}
             >
@@ -294,14 +335,14 @@ export default function ChatPage() {
           {/* 右上角：网页 + 设置 */}
           <div className="absolute top-2 right-2 z-20 flex items-center gap-1">
             <button
-              onClick={() => setWorkOpen(true)}
+              onClick={openBrowserPanel}
               className="p-2 rounded-xl transition-all hover:opacity-70"
               style={{ background: 'var(--bg-secondary)', color: 'var(--text-tertiary)' }}
             >
               <Globe size={18} />
             </button>
             <button
-              onClick={() => setRightOpen(true)}
+              onClick={openRightPanel}
               className="p-2 rounded-xl transition-all hover:opacity-70"
               style={{ background: 'var(--bg-secondary)', color: 'var(--text-tertiary)' }}
             >
@@ -328,8 +369,8 @@ export default function ChatPage() {
                   setConfig={setConfig}
                   showModelPicker={showModelPicker}
                   setShowModelPicker={setShowModelPicker}
-                  onOpenEnvironment={() => setLeftOpen(true)}
-                  onOpenSettings={() => setRightOpen(true)}
+                  onOpenEnvironment={openLeftPanel}
+                  onOpenSettings={openRightPanel}
                   onStop={handleStop}
                   webviewActive={webviewActive}
                   onToggleWebview={handleToggleWebview}
@@ -339,7 +380,11 @@ export default function ChatPage() {
           ) : (
             <div className="flex-1 flex overflow-hidden">
               <div className="flex-1 flex flex-col overflow-hidden">
-                <div className="flex-1 overflow-y-auto px-4">
+                <div
+                  ref={scrollContainerRef}
+                  onScroll={onMessagesScroll}
+                  className="flex-1 overflow-y-auto px-4"
+                >
                   <div className="w-full max-w-2xl mx-auto py-4 space-y-4">
                     {messages.map((msg, i) => (
                       <MessageBubble key={i} msg={msg} onChoiceSelect={handleChoiceSelect} />
@@ -370,7 +415,6 @@ export default function ChatPage() {
                         {sessionUsage.model ? `（${sessionUsage.model}）` : ''}
                       </div>
                     )}
-                    <div ref={msgEndRef} />
                   </div>
                 </div>
 
@@ -387,8 +431,8 @@ export default function ChatPage() {
                       setConfig={setConfig}
                       showModelPicker={showModelPicker}
                       setShowModelPicker={setShowModelPicker}
-                      onOpenEnvironment={() => setLeftOpen(true)}
-                      onOpenSettings={() => setRightOpen(true)}
+                      onOpenEnvironment={openLeftPanel}
+                      onOpenSettings={openRightPanel}
                       onStop={handleStop}
                       webviewActive={webviewActive}
                       onToggleWebview={handleToggleWebview}
@@ -401,17 +445,17 @@ export default function ChatPage() {
         </div>
         <WorkModePage config={config} setConfig={setConfig} visible={mode === 'work'} />
         {mode === 'chat' && rightOpen && (
-          <SettingsPanel
+          <MemoSettingsPanel
             config={config}
             setConfig={setConfig}
             skills={skills}
-            onClose={() => setRightOpen(false)}
+            onClose={closeRightPanel}
           />
         )}
         {mode === 'chat' && workOpen && (
-          <BrowserPanel
+          <MemoBrowserPanel
             url={browserUrl}
-            onClose={() => setWorkOpen(false)}
+            onClose={closeBrowserPanel}
             appendToInput={appendToInput}
           />
         )}

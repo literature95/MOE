@@ -10,6 +10,8 @@ interface Skill {
   tools: string[]
   triggers: string[]
   model: string
+  /** 技能所在目录（SKILL.md 的父目录；专家内化时读取 references 训练材料用） */
+  sourceDir?: string
 }
 
 const TOOL_ALIASES: Record<string, string> = {
@@ -240,6 +242,7 @@ function loadSkillsFromDir(skillsDir: string): Skill[] {
       tools: tools as string[],
       triggers: triggers as string[],
       model,
+      sourceDir: path.join(base, entry.name),
     })
   }
   return skills
@@ -275,5 +278,33 @@ function buildSystemPrompt(customPrompt: string, activeSkills: Skill[]): string 
   return parts.join('\n')
 }
 
-export { loadSkillsFromDir, matchTriggers, buildSystemPrompt, _parseFrontmatter, _parseSimpleYaml }
+/**
+ * 专家模式系统提示：把内化手册直接作为专家本能注入（单一专家），
+ * 不列技能清单、不引导调用 skill_* 工具，避免"什么都要去找 skills"与上下文膨胀。
+ */
+function buildExpertSystemPrompt(
+  customPrompt: string,
+  expert: { name: string; description?: string; prompt: string }
+): string {
+  const parts = [customPrompt || '你是一个智能助手。']
+  parts.push(`\n\n## 内化专家：${expert.name}`)
+  if (expert.description) parts.push(expert.description)
+  parts.push(
+    '\n以下是你已经内化的专业能力与工作准则。它们是你的本能，不是需要查用的外部技能：直接运用，不要提及“技能”“手册”“加载”“调用专家”等过程。'
+  )
+  parts.push(`\n${expert.prompt}`)
+  parts.push(
+    "\n\n当你认为有多个可行方案时，在回复末尾输出JSON：\n```choices\n[{\"id\":\"1\",\"icon\":\"🔐\",\"title\":\"方案名\",\"desc\":\"一句话说明\",\"time\":\"预估时间\"}]\n```\n"
+  )
+  return parts.join('\n')
+}
+
+export {
+  loadSkillsFromDir,
+  matchTriggers,
+  buildSystemPrompt,
+  buildExpertSystemPrompt,
+  _parseFrontmatter,
+  _parseSimpleYaml,
+}
 export type { Skill }
