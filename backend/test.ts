@@ -37,6 +37,7 @@ import {
   executeToolCall,
 } from './tools/registry'
 import { listProviders, getProviderInfo } from './models/providers'
+import { fetchProviderModels, parseModelListPayload, prettifyModelName } from './models/model-list'
 import { recordUsage, getUsage, recordSessionUsage, resetSessionUsage, loadSessionUsage, getSessionUsage } from './models/usage'
 import { getLLM } from './models/llm'
 import type { LLMUsage } from './models/llm'
@@ -274,6 +275,56 @@ async function main(): Promise<void> {
   assert(allProviders.openai && allProviders.openai.api_format === 'openai_chat', 'openai 是 openai_chat 格式')
   assert(allProviders.anthropic && allProviders.anthropic.api_format === 'anthropic', 'anthropic 是 anthropic 格式')
   assert(getProviderInfo('deepseek')!.default_model === 'deepseek-chat', 'getProviderInfo 返回正确')
+
+  // 获取模型列表：POST /api/models/list（mock 提供商 /models 接口）
+  const mlSeen: Array<{ url: string; auth: string }> = []
+  const mlServer = http.createServer((req, res) => {
+    mlSeen.push({ url: req.url || '', auth: String(req.headers.authorization || '') })
+    res.writeHead(200, { 'Content-Type': 'application/json' })
+    res.end(
+      JSON.stringify({
+        data: [
+          { id: 'deepseek-v4.1-flash' },
+          { id: 'deepseek-v4-pro' },
+          { id: 'deepseek-v4.1-flash' },
+        ],
+      })
+    )
+  })
+  await new Promise<void>((r) => mlServer.listen(0, '127.0.0.1', r))
+  const mlUrl = `http://127.0.0.1:${(mlServer.address() as { port: number }).port}`
+  const mlRes = await dispatch({
+    method: 'POST',
+    path: '/api/models/list',
+    query: {},
+    body: { provider: 'deepseek', base_url: mlUrl, api_key: 'sk-ml' },
+  })
+  const mlData = mlRes.data as {
+    ok: boolean
+    error: string
+    models: Array<{ id: string; name: string }>
+  }
+  assert(mlData.ok && mlData.models.length === 2, 'models/list 获取列表并按 id 去重')
+  assert(
+    mlData.models.find((m) => m.id === 'deepseek-v4.1-flash')?.name === 'DeepSeek V4.1 Flash' &&
+      mlData.models.find((m) => m.id === 'deepseek-v4-pro')?.name === 'DeepSeek V4 Pro',
+    'models/list 将模型 id 格式化为显示名'
+  )
+  assert(
+    mlSeen[0]?.url === '/models' && mlSeen[0]?.auth === 'Bearer sk-ml',
+    'models/list 使用 Bearer Key 请求 /models'
+  )
+  const mlAnthropic = parseModelListPayload({
+    data: [{ id: 'claude-sonnet-4-20250514', display_name: 'Claude Sonnet 4' }],
+  })
+  assert(
+    mlAnthropic.length === 1 && mlAnthropic[0].name === 'Claude Sonnet 4',
+    'parseModelListPayload 优先使用接口 display_name'
+  )
+  assert(prettifyModelName('deepseek-v4.1-flash') === 'DeepSeek V4.1 Flash', 'prettifyModelName 格式化版本号')
+  const mlNoBase = await fetchProviderModels({ provider: 'no-such-provider' })
+  assert(!mlNoBase.ok && mlNoBase.error === '缺少 Base URL', '获取模型列表缺少 Base URL 返回错误')
+  await new Promise<void>((r) => mlServer.close(() => r()))
 
   // 8. usage
   console.log('\n[8] models/usage 用量统计')

@@ -567,6 +567,20 @@ export async function fetchProviders(): Promise<Record<string, ProviderInfo>> {
   return data.providers || {}
 }
 
+export interface ProviderModelOption {
+  id: string
+  name: string
+}
+
+/** 向提供商接口获取可用模型列表（OpenAI/Anthropic 兼容 GET /models） */
+export async function fetchModelList(config: {
+  provider: string
+  base_url: string
+  api_key: string
+}): Promise<{ ok: boolean; models: ProviderModelOption[]; error?: string }> {
+  return request('POST', '/api/models/list', { body: config })
+}
+
 export async function fetchUsage(): Promise<UsageInfo> {
   return request('GET', '/api/models/usage')
 }

@@ -1,7 +1,8 @@
 import { useEffect, useRef, type Dispatch, type SetStateAction, type RefObject } from 'react'
-import { Folder, Send, Globe, Square } from 'lucide-react'
+import { Check, Folder, Send, Globe, Square } from 'lucide-react'
 import { MemoryRing } from './MemoryRing'
 import { type AppConfig, getActiveModel } from '../../store'
+import { formatModelName } from '../../utils/modelName'
 
 export interface InputAreaProps {
   inputText: string
@@ -178,8 +179,10 @@ export function InputArea({
             className="px-2.5 py-1.5 rounded-xl text-xs font-medium transition-all flex items-center gap-1"
             style={{ background: 'var(--bg-secondary)', color: 'var(--text)' }}
           >
-            <span className="max-w-[80px] truncate">
-              {getActiveModel(config)?.model ?? '未选择'}
+            <span className="max-w-[120px] truncate">
+              {getActiveModel(config)
+                ? formatModelName(getActiveModel(config)!.model)
+                : '未选择'}
             </span>
             <span style={{ color: 'var(--text-tertiary)', fontSize: '8px' }}>▼</span>
           </button>
@@ -189,72 +192,70 @@ export function InputArea({
               style={{ background: 'var(--card-bg)', borderColor: 'var(--border)', zIndex: 50 }}
               onClick={(e) => e.stopPropagation()}
             >
-              <div className="px-3 py-2 border-b" style={{ borderColor: 'var(--border)' }}>
-                <span className="text-xs font-medium" style={{ color: 'var(--text-tertiary)' }}>
-                  选择模型
-                </span>
-              </div>
-              {config.models.map((m) => {
-                const isActive = config.activeModelId === m.id
-                const categoryLabel =
-                  (
-                    {
-                      official: '官方',
-                      cn_official: '国内',
-                      aggregator: '聚合',
-                      third_party: '第三方',
-                      local: '本地',
-                    } as Record<string, string>
-                  )[m.category ?? ''] || ''
-                return (
-                  <button
-                    key={m.id}
-                    onClick={() => {
-                      setConfig({ activeModelId: m.id })
-                      setShowModelPicker(false)
-                    }}
-                    className={`w-full text-left px-3 py-2.5 text-xs flex items-center gap-2 transition-colors ${
-                      isActive ? '' : 'hover:bg-opacity-50'
-                    }`}
-                    style={{
-                      background: isActive ? 'var(--accent)' : 'transparent',
-                      color: isActive ? '#fff' : 'var(--text)',
-                    }}
-                  >
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-center gap-1.5">
-                        <span className="font-medium truncate">{m.model}</span>
-                        {categoryLabel && (
-                          <span
-                            className="text-[10px] px-1.5 py-0.5 rounded"
-                            style={{
-                              background: isActive
-                                ? 'rgba(255,255,255,0.2)'
-                                : 'var(--bg-secondary)',
-                              color: isActive ? '#fff' : 'var(--text-tertiary)',
-                            }}
-                          >
-                            {categoryLabel}
-                          </span>
-                        )}
-                      </div>
+              {config.models.length === 0 ? (
+                <div className="px-3 py-2.5 text-xs" style={{ color: 'var(--text-tertiary)' }}>
+                  暂无模型
+                </div>
+              ) : (
+                (() => {
+                  const groups: Array<{
+                    key: string
+                    label: string
+                    items: AppConfig['models']
+                  }> = []
+                  for (const m of config.models) {
+                    const label = (m.label || m.provider || 'models').toLowerCase()
+                    const groupKey = `${m.provider || m.label || ''}|${label}`
+                    let group = groups.find((g) => g.key === groupKey)
+                    if (!group) {
+                      group = { key: groupKey, label, items: [] }
+                      groups.push(group)
+                    }
+                    group.items.push(m)
+                  }
+                  return groups.map((g) => (
+                    <div key={g.key}>
                       <div
-                        className={`text-[10px] mt-0.5 truncate ${isActive ? 'opacity-80' : 'opacity-60'}`}
+                        className="px-3 pt-2 pb-1 text-[11px]"
+                        style={{ color: 'var(--text-tertiary)' }}
                       >
-                        {m.label || m.provider}
+                        {g.label}
                       </div>
+                      {g.items.map((m) => {
+                        const isActive = config.activeModelId === m.id
+                        return (
+                          <button
+                            key={m.id}
+                            title={m.model}
+                            onClick={() => {
+                              setConfig({ activeModelId: m.id })
+                              setShowModelPicker(false)
+                            }}
+                            className="w-full text-left px-3 py-2 text-xs flex items-center gap-2 transition-colors hover:bg-[var(--bg-secondary)]"
+                            style={{ color: 'var(--text)' }}
+                          >
+                            <span
+                              className={`flex-1 min-w-0 truncate ${isActive ? 'font-medium' : ''}`}
+                            >
+                              {formatModelName(m.model)}
+                            </span>
+                            {isActive && (
+                              <Check size={14} className="shrink-0" style={{ color: 'var(--text)' }} />
+                            )}
+                          </button>
+                        )
+                      })}
                     </div>
-                    {isActive && <span className="shrink-0 text-sm">✓</span>}
-                  </button>
-                )
-              })}
+                  ))
+                })()
+              )}
               <div className="border-t" style={{ borderColor: 'var(--border)' }}>
                 <button
                   onClick={() => {
                     setShowModelPicker(false)
                     onOpenSettings?.()
                   }}
-                  className="w-full text-left px-3 py-2.5 text-xs flex items-center gap-2 transition-colors hover:bg-opacity-50"
+                  className="w-full text-left px-3 py-2.5 text-xs flex items-center gap-2 transition-colors hover:bg-[var(--bg-secondary)]"
                   style={{ color: 'var(--text-tertiary)' }}
                 >
                   <span>⚙️</span>

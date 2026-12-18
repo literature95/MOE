@@ -7,6 +7,7 @@ import {
   type UsageInfo,
 } from '../../api'
 import { type AppConfig, getActiveModel } from '../../store'
+import { ModelListSelect } from '../ModelListSelect'
 
 export interface ModelTabProps {
   config: AppConfig
@@ -215,12 +216,13 @@ export function ModelTab({ config, setConfig }: ModelTabProps) {
             className="w-full px-2.5 py-1.5 rounded-lg border text-xs"
             style={{ background: 'var(--bg)', color: 'var(--text)', borderColor: 'var(--border)' }}
           />
-          <input
+          <ModelListSelect
+            provider={selectedProvider}
+            providerLabel={providers[selectedProvider]?.name || selectedProvider}
+            baseUrl={editBaseUrl}
+            apiKey={editApiKey}
             value={editModel}
-            onChange={(e) => setEditModel(e.target.value)}
-            placeholder="模型名"
-            className="w-full px-2.5 py-1.5 rounded-lg border text-xs"
-            style={{ background: 'var(--bg)', color: 'var(--text)', borderColor: 'var(--border)' }}
+            onChange={setEditModel}
           />
           <div className="flex gap-2">
             <button

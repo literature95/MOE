@@ -12,6 +12,7 @@ import {
 } from '../../api'
 import { loadRoles, type Role } from '../../roles'
 import type { AppConfig, ModelEntry } from '../../store'
+import { ModelListSelect } from '../ModelListSelect'
 
 interface SetupWizardProps {
   config: AppConfig
@@ -68,7 +69,10 @@ export default function SetupWizard({ config, setConfig, onDone }: SetupWizardPr
     const entry = {
       id: existing ? existing.id : `setup-${newProvider}-${newModel}`,
       provider: newProvider,
-      label: newBaseUrl.replace('https://', '').split('.')[0] || '自定义',
+      label:
+        providers[newProvider]?.name ||
+        newBaseUrl.replace(/^https?:\/\//, '').split('/')[0] ||
+        '自定义',
       baseUrl: newBaseUrl,
       apiKey: newApiKey,
       model: newModel,
@@ -297,16 +301,13 @@ export default function SetupWizard({ config, setConfig, onDone }: SetupWizardPr
                     borderColor: 'var(--border)',
                   }}
                 />
-                <input
+                <ModelListSelect
+                  provider={newProvider}
+                  providerLabel={providers[newProvider]?.name || newProvider}
+                  baseUrl={newBaseUrl}
+                  apiKey={newApiKey}
                   value={newModel}
-                  onChange={(e) => setNewModel(e.target.value)}
-                  placeholder="模型名 (如 gpt-4o)"
-                  className="w-full px-2.5 py-1.5 rounded-lg border text-xs"
-                  style={{
-                    background: 'var(--bg)',
-                    color: 'var(--text)',
-                    borderColor: 'var(--border)',
-                  }}
+                  onChange={setNewModel}
                 />
                 <button
                   onClick={addModel}

@@ -108,6 +108,8 @@ Layer 9  store/session.ts    JSONL append-only 会话存储 + turn 级 save poin
 
 **能力标记** `capabilities`：`vision`（图像输入）、`tool_calling`（函数调用）、`streaming`。Anthropic 格式由 [backend/models/llm.ts](backend/models/llm.ts) 的 `_streamAnthropic` 自动完成 OpenAI ↔ Anthropic 消息/tool 结果格式互转。
 
+**模型列表获取与选择**：`POST /api/models/list { provider, base_url, api_key }` 会按协议请求提供商的 `GET /models`（OpenAI 兼容 `/models`，404/405 时回退 `/v1/models`；Anthropic 为 `/v1/models`，带 `x-api-key`/`anthropic-version`），统一返回 `{ ok, models: [{ id, name }], error }`；`name` 优先取接口 `display_name/displayName/name`，否则由 id 美化（如 `deepseek-v4.1-flash` → `DeepSeek V4.1 Flash`）。设置面板与首启向导的模型字段改为下拉选择器 `ModelListSelect`：点击后拉取列表并按提供商分组展示显示名与当前项 ✓，可刷新列表或切换「手动输入」模型 ID；聊天输入栏的模型选择器按提供商分组（小写组名）展示美化后的模型名，当前模型右侧显示 ✓。
+
 ### 2.4 专家内化（Expert cultivation）
 
 > 一句话：**技能是训练数据，专家是最终形态**。一个会话只启用一个专家；把技能蒸馏成一份紧凑的「内化手册」直接注入系统提示，不再每次对话都去调用 `skill_*` 工具，也不再叠加多个 skills 把上下文撑爆。
@@ -248,6 +250,7 @@ daemon 在两种传输层下暴露**同一套路由**（[backend/router.ts](back
 | ----- | ------------------------------- | -------------------------------------------------------------- | ------------------------------------------------------ |
 | GET   | `/api/health`                   | —                                                              | `{ status: 'ok' }`                                     |
 | GET   | `/api/models/providers`         | —                                                              | `{ providers: Record<id, ProviderInfo> }`              |
+| POST  | `/api/models/list`              | body: `{ provider, base_url, api_key }`                        | `{ ok, models: [{ id, name }], error }`（请求提供商 `/models`） |
 | GET   | `/api/skills`                   | —                                                              | `{ skills: Skill[] }`                                  |
 | GET   | `/api/experts`                  | —                                                              | `{ experts: ExpertInfo[] }`（内化专家列表，见 §2.4）   |
 | POST  | `/api/experts/compile`          | body: `{ skill_name, llm?, use_llm?, max_chars? }`            | `{ ok, expert }`（技能 → 内化手册）                    |
@@ -410,7 +413,7 @@ function configureDispatcher(config?: { proxy?; connectTimeout?; headersTimeout?
 - **供应链硬化**（对齐 Pi 工程纪律）：直接依赖全部精确锁定（`.npmrc` `save-exact=true`，无 `^`/`~`）；`package-lock.json` 是依赖事实基准；`.npmrc` 另设 `min-release-age=2` 拒绝解析"同日发布"的依赖（npm 11 会提示 Unknown config 属正常，行为仍生效）
 - **lockfile 闸门**：暂存 `package-lock.json` 提交时若无 `MOE_ALLOW_LOCKFILE_CHANGE=1` 环境变量则直接拒绝，依赖变更必须有意识提交
 - **hooks 换行**：`.gitattributes` 强制钩子脚本 LF（`eol=lf`），防止 Windows 检出 CRLF 破坏 `/bin/sh`
-- 仓库已配置版本化 pre-commit 钩子（`scripts/hooks/pre-commit`），提交前自动执行 `check:lockfile` + `check:providers`（seed 与生成产物一致性）+ `build:backend` + 全量测试套件（`test.js` 592 断言 + `verify-tools.js` 286 断言，共 878）+ `check-readme-numbers`（文档断言数门禁，P1-5）
+- 仓库已配置版本化 pre-commit 钩子（`scripts/hooks/pre-commit`），提交前自动执行 `check:lockfile` + `check:providers`（seed 与生成产物一致性）+ `build:backend` + 全量测试套件（`test.js` 598 断言 + `verify-tools.js` 286 断言，共 884）+ `check-readme-numbers`（文档断言数门禁，P1-5）
 - 启用方式（克隆后执行一次）：`git config core.hooksPath scripts/hooks`
 - 目的：杜绝修订记录"全绿"声明与实际测试结果脱节（历史教训见 TURN-BASED-LOOP.md §20 "修复"行）
 
@@ -528,6 +531,7 @@ MOE/
 │       ├── workspace/      # EnvironmentPanel（文件树 + 网页工作区，左栏）+ BrowserPanel（内置 WebContentsView，iframe + 文本兜底 + web_fetch 联动）
 │       ├── settings/       # SettingsPanel（Model/Role/Memory/Skill Tab，停靠式右栏 w-[300px]）
 │       ├── FileTree.tsx    # 资源管理器风格文件树（根节点/箭头懒加载/彩色类型图标/右侧选中圆点）
+│       ├── ModelListSelect.tsx # 模型下拉选择器（拉取提供商模型列表/分组显示名/✓/手动输入）
 │       └── FileEditor.tsx
 ├── backend/                # Node.js 后端（全部 TypeScript，tsc in-place 编译）
 │   ├── tsconfig.json       # 后端 TS 编译配置（include backend/**/*.ts，含 vendor/cbor/）
@@ -546,6 +550,7 @@ MOE/
 │   │   ├── providers.ts    # 提供商查询层（类型契约 + getProviderInfo/listProviders，无手写数据）
 │   │   ├── providers.seed.json    # 提供商数据源（62 家专有元数据，手改入口）
 │   │   ├── providers.generated.ts # 生成产物（由 scripts/generate-providers.mjs 生成，禁止手改）
+│   │   ├── model-list.ts   # 获取提供商模型列表（GET /models + 显示名格式化）
 │   │   └── usage.ts        # Token 用量统计
 │   ├── skills/manager.ts   # 技能加载（YAML frontmatter + markdown）+ 触发匹配 + 旧模式系统提示
 │   ├── experts/manager.ts  # 专家内化：技能→内化手册（LLM/确定性压缩）+ refine/rollback + 版本历史
@@ -580,7 +585,7 @@ MOE/
 │   ├── hooks/
 │   │   ├── postSamplingHooks.ts  # T1.3 采样后副动作注册表（记忆提取/摘要/审计，失败隔离）
 │   │   └── nota.ts         # Nota 生命周期钩子：三语义执行器（emit 通知 / serial 决策链 / waterfall 值链）
-│   ├── test.ts             # 后端冒烟测试脚本（592 断言，含工作模式与专家评测测试）
+│   ├── test.ts             # 后端冒烟测试脚本（598 断言，含工作模式与专家评测测试）
 │   ├── verify-tools.ts     # 工具适配验证脚本（286 断言：元数据一致性 + 动态注册 + 落盘 + MCP 端到端）
 │   └── vendor/cbor/        # CBOR 编解码（pi 项目严格 RFC 8949 子集，MIT，零依赖）
 │       ├── encoder.ts

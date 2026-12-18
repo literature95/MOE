@@ -19,6 +19,7 @@ import {
 } from './store/memory'
 import { listProviders } from './models/providers'
 import { getUsage } from './models/usage'
+import { fetchProviderModels } from './models/model-list'
 import { getLLM } from './models/llm'
 import { loadSkillsFromDir } from './skills/manager'
 import { getSkillsDir } from './paths'
@@ -217,6 +218,16 @@ async function dispatch(req: DispatchRequest): Promise<DispatchResult> {
 
   if (p === '/api/models/providers' && method === 'GET') {
     return { status: 200, data: { providers: listProviders() } }
+  }
+
+  if (p === '/api/models/list' && method === 'POST') {
+    const b = (body || {}) as { provider?: string; base_url?: string; api_key?: string }
+    const result = await fetchProviderModels({
+      provider: b.provider,
+      base_url: b.base_url,
+      api_key: b.api_key,
+    })
+    return { status: 200, data: result }
   }
 
   if (p === '/api/skills' && method === 'GET') {
