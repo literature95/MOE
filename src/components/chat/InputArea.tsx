@@ -23,6 +23,10 @@ interface PickerGroup {
   models: PickerModel[]
 }
 
+function modelNameKey(provider: string, baseUrl: string, apiKey: string, id: string): string {
+  return `${provider || ''}|${baseUrl || ''}|${apiKey || ''}|${id}`
+}
+
 export interface InputAreaProps {
   inputText: string
   setInputText: Dispatch<SetStateAction<string>>
@@ -62,6 +66,15 @@ export function InputArea({
   const pickerSeq = useRef(0)
   const [pickerLoading, setPickerLoading] = useState(false)
   const [pickerGroups, setPickerGroups] = useState<PickerGroup[]>([])
+  const [modelNames, setModelNames] = useState<Record<string, string>>({})
+  const activeModel = getActiveModel(config)
+  const activeProvider = activeModel?.provider || ''
+  const activeBaseUrl = activeModel?.baseUrl || ''
+  const activeApiKey = activeModel?.apiKey || ''
+  const activeModelId = activeModel?.model || ''
+  const activeNameKey = activeModel
+    ? modelNameKey(activeProvider, activeBaseUrl, activeApiKey, activeModelId)
+    : ''
   const permissionLabels: Record<AppConfig['permissionMode'], string> = {
     default: '逐条询问',
     auto: '自动放行',
@@ -79,6 +92,30 @@ export function InputArea({
     document.addEventListener('mousedown', handleClickOutside)
     return () => document.removeEventListener('mousedown', handleClickOutside)
   }, [showModelPicker, setShowModelPicker])
+
+  // 当前选中模型：后台拉取其提供商模型列表以解析官方显示名（与下拉列表一致，避免按钮显示原始 id）
+  useEffect(() => {
+    if (!activeProvider || !activeModelId) return
+    let cancelled = false
+    fetchModelList({
+      provider: activeProvider,
+      base_url: activeBaseUrl,
+      api_key: activeApiKey,
+    })
+      .then((res) => {
+        if (cancelled || !res.ok || !res.models?.length) return
+        const hit = res.models.find((m) => m.id === activeModelId)
+        if (!hit || !hit.name) return
+        const key = modelNameKey(activeProvider, activeBaseUrl, activeApiKey, activeModelId)
+        setModelNames((prev) => (prev[key] === hit.name ? prev : { ...prev, [key]: hit.name }))
+      })
+      .catch(() => {
+        // 拉取失败时使用 formatModelName 兜底
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [activeProvider, activeBaseUrl, activeApiKey, activeModelId])
 
   // 打开模型下拉时，按已配置提供商的 Base URL / API Key 拉取完整模型列表
   useEffect(() => {
@@ -163,6 +200,14 @@ export function InputArea({
       })
     ).then((groups) => {
       if (seq !== pickerSeq.current) return
+      const names: Record<string, string> = {}
+      for (const g of groups) {
+        for (const m of g.models) {
+          names[modelNameKey(g.provider, g.baseUrl, g.apiKey, m.id)] =
+            m.name || formatModelName(m.id)
+        }
+      }
+      setModelNames((prev) => ({ ...prev, ...names }))
       setPickerGroups(groups)
       setPickerLoading(false)
     })
@@ -306,9 +351,7 @@ export function InputArea({
             style={{ background: 'var(--bg-secondary)', color: 'var(--text)' }}
           >
             <span className="max-w-[120px] truncate">
-              {getActiveModel(config)
-                ? formatModelName(getActiveModel(config)!.model)
-                : '未选择'}
+              {activeModel ? modelNames[activeNameKey] || formatModelName(activeModel.model) : '未选择'}
             </span>
             <span style={{ color: 'var(--text-tertiary)', fontSize: '8px' }}>▼</span>
           </button>
@@ -340,7 +383,6 @@ export function InputArea({
                       {g.header}
                     </div>
                     {g.models.map((m) => {
-                      const activeModel = getActiveModel(config)
                       const isActive =
                         !!activeModel &&
                         activeModel.provider === g.provider &&
