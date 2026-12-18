@@ -137,6 +137,7 @@ export default function WorkModePage({ config, setConfig, visible }: Props) {
   const abortRef = useRef<AbortController | null>(null)
   const inputAreaRef = useRef<RichRefInputHandle | null>(null)
   const imageThumbsRef = useRef<Record<string, string>>({})
+  const insertImagesRef = useRef<(files: File[]) => void>(() => {})
   const pendingThumbsRef = useRef<Set<string>>(new Set())
 
   inputContentRef.current = inputContent
@@ -557,6 +558,10 @@ export default function WorkModePage({ config, setConfig, visible }: Props) {
   const insertImages = async (files: File[]) => {
     const w = wsRef.current
     if (!w || !files.length) return
+    if (!inputPathRef.current) {
+      setRunError('请先选择输入文档')
+      return
+    }
     setAssetUploading(true)
     setRunError('')
     try {
@@ -589,6 +594,27 @@ export default function WorkModePage({ config, setConfig, visible }: Props) {
       setAssetUploading(false)
     }
   }
+  insertImagesRef.current = insertImages
+
+  // 焦点在资源管理器等非输入区域时，Ctrl+V 粘贴截图也保存并插入当前输入文档
+  useEffect(() => {
+    if (!visible) return
+    const onPaste = (e: ClipboardEvent) => {
+      const target = e.target as HTMLElement | null
+      if (target && typeof target.closest === 'function') {
+        const editable = target.closest('input, textarea, [contenteditable="true"]')
+        if (editable) return
+      }
+      const files = Array.from(e.clipboardData?.files || []).filter((f) =>
+        f.type.startsWith('image/')
+      )
+      if (!files.length || !inputPathRef.current) return
+      e.preventDefault()
+      insertImagesRef.current(files)
+    }
+    document.addEventListener('paste', onPaste)
+    return () => document.removeEventListener('paste', onPaste)
+  }, [visible])
 
   const handleRunNow = async () => {
     if (inputTimerRef.current) {
