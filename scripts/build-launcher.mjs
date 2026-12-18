@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Compile the tiny C# launcher with the .NET Framework csc bundled with Windows.
-// Output: resources/MOE-Agent-Launcher.exe (packaged as "MOE Agent.exe").
+// Output: resources/MOE-Agent-Launcher.exe (packaged as "MOE.exe").
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'

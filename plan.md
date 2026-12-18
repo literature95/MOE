@@ -327,3 +327,8 @@
 - **自动更新**：新增运行时依赖 `electron-updater`（6.8.11）；`electron/main.ts` 集成自动检查（打包态启动 8s 后 + 每 6h）、下载进度、`update-downloaded` 事件与 IPC（`updater:check|status|install`）；`electron/preload.ts` + `src/electron.d.ts` 暴露 `electronAPI.updater`；`src/components/UpdateBanner.tsx` 显示下载进度/「重启并安装」/手动检查结果；帮助菜单增加「检查更新」。`electron-builder.yml` 显式配置 `publish: github literature95/MOE`；`latest.yml` 校验与签名后安装包 sha512/size 一致。
 - **沙箱兼容**：包装器 `MoeLauncher.cs` 改为先以正常 Chromium 沙箱启动，4 秒内若核心以非 0 退出（本机为 `0x80000003/0xC0000005`）则写 `data/launcher.log` 并自动用 `--no-sandbox` 重试一次；`MOE_FORCE_NO_SANDBOX=1` 可强制跳过首次尝试。`Start-MOE-Agent.cmd` 不再硬编码 `--no-sandbox`，只做环境隔离后调用包装器。
 - **验证**：三处 `tsc --noEmit` 0 错、lint 0 error；`npm test` 660+286 断言通过；打包成功；最终免安装版从 DSH 环境直接启动时记录 sandbox 失败并自动 `--no-sandbox` 回退成功（5 进程存活/窗口标题 MOE Agent），`electronAPI.updater` 可用。
+
+### 启动器改名（2026-12-18）
+
+- 按用户要求把免安装版入口从 `MOE Agent.exe` 改为 **`MOE.exe`**：`electron-builder.yml` extraFiles 输出名、`Start-MOE-Agent.cmd`、`scripts/dist-win.mjs` 签名校验路径、README 同步；核心仍为 `MOE-Agent-Core.exe`。
+- 重新打包并验证：`win-unpacked` 仅存在 `MOE.exe`（包装器）与 `MOE-Agent-Core.exe`，无旧 `MOE Agent.exe`；`MOE.exe` 签名 `Valid`，直接双击可启动（DSH 环境沙箱失败后自动 `--no-sandbox` 回退，窗口标题 MOE Agent）；`latest.yml` 与安装包 sha512/大小一致。

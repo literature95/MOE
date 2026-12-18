@@ -1,6 +1,6 @@
 // MOE Agent direct-launch wrapper.
 // The real Electron binary is shipped as MOE-Agent-Core.exe and this wrapper is
-// installed as MOE Agent.exe. Double-clicking MOE Agent.exe therefore always:
+// installed as MOE.exe. Double-clicking MOE.exe therefore always:
 //  - clears ELECTRON_RUN_AS_NODE (inherited from Electron/DSH host processes so
 //    the app is not forced to run as plain Node);
 //  - stores TEMP/TMP/APPDATA/LOCALAPPDATA/userData inside <app>\data;

@@ -82,7 +82,7 @@ function verifySignatures() {
   if (process.env.MOE_SKIP_SIGN === '1') return
   const outDir = path.join(root, 'dist-package')
   const files = [
-    path.join(outDir, 'win-unpacked', 'MOE Agent.exe'),
+    path.join(outDir, 'win-unpacked', 'MOE.exe'),
     path.join(outDir, 'win-unpacked', 'MOE-Agent-Core.exe'),
   ]
   try {
