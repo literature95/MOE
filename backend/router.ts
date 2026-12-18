@@ -672,6 +672,76 @@ async function dispatch(req: DispatchRequest): Promise<DispatchResult> {
     }
   }
 
+  // ===== 工作模式：输入文档图片资产（保存到 input-assets/，读取为 data URL） =====
+  if (p === '/api/work/asset' && method === 'POST') {
+    const b = body as { ws_path?: string; data_url?: string }
+    const wsPath = b.ws_path || ''
+    if (!wsPath || !fs.existsSync(wsPath) || !fs.statSync(wsPath).isDirectory()) {
+      return { status: 200, data: { ok: false, path: '', error: '工作区目录不存在' } }
+    }
+    const m = /^data:image\/(png|jpeg|jpg|gif|webp|bmp);base64,([\s\S]+)$/i.exec(b.data_url || '')
+    if (!m) {
+      return {
+        status: 200,
+        data: { ok: false, path: '', error: '仅支持 png/jpg/gif/webp/bmp 格式的图片' },
+      }
+    }
+    const rawType = m[1].toLowerCase()
+    const ext = rawType === 'jpeg' || rawType === 'jpg' ? '.jpg' : `.${rawType}`
+    let buf: Buffer
+    try {
+      buf = Buffer.from(m[2].replace(/\s+/g, ''), 'base64')
+    } catch (_e) {
+      return { status: 200, data: { ok: false, path: '', error: '图片数据解析失败' } }
+    }
+    if (!buf.length) return { status: 200, data: { ok: false, path: '', error: '图片内容为空' } }
+    if (buf.length > 5 * 1024 * 1024) {
+      return { status: 200, data: { ok: false, path: '', error: '图片超过 5MB 限制' } }
+    }
+    const rel = `input-assets/${Date.now()}-${randomUUID().slice(0, 8)}${ext}`
+    const full = resolveWorkspaceFile(wsPath, rel)
+    if (!full) return { status: 200, data: { ok: false, path: '', error: 'access denied' } }
+    try {
+      fs.mkdirSync(path.dirname(full), { recursive: true })
+      fs.writeFileSync(full, buf)
+      return { status: 200, data: { ok: true, path: rel, error: '' } }
+    } catch (e) {
+      return { status: 200, data: { ok: false, path: '', error: String((e as Error).message || e) } }
+    }
+  }
+
+  if (p === '/api/work/asset' && method === 'GET') {
+    const full = resolveWorkspaceFile(q.ws_path || '', q.file_path || '')
+    if (!full) return { status: 200, data: { ok: false, data_url: '', error: 'access denied' } }
+    if (!fs.existsSync(full) || !fs.statSync(full).isFile()) {
+      return { status: 200, data: { ok: false, data_url: '', error: 'file not found' } }
+    }
+    const ext = path.extname(full).toLowerCase()
+    const mime =
+      ext === '.png'
+        ? 'image/png'
+        : ext === '.jpg' || ext === '.jpeg'
+          ? 'image/jpeg'
+          : ext === '.gif'
+            ? 'image/gif'
+            : ext === '.webp'
+              ? 'image/webp'
+              : ext === '.bmp'
+                ? 'image/bmp'
+                : ''
+    if (!mime) return { status: 200, data: { ok: false, data_url: '', error: 'not an image' } }
+    try {
+      const stat = fs.statSync(full)
+      if (stat.size > 5 * 1024 * 1024) {
+        return { status: 200, data: { ok: false, data_url: '', error: '图片超过 5MB 限制' } }
+      }
+      const b64 = fs.readFileSync(full).toString('base64')
+      return { status: 200, data: { ok: true, data_url: `data:${mime};base64,${b64}`, error: '' } }
+    } catch (e) {
+      return { status: 200, data: { ok: false, data_url: '', error: String((e as Error).message || e) } }
+    }
+  }
+
   // ===== 工作模式：历史版本与手动保存 =====
   if (p === '/api/work/history' && method === 'GET') {
     const full = resolveWorkspaceFile(q.ws_path || '', q.file_path || '')

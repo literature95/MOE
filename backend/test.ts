@@ -39,7 +39,7 @@ import {
 import { listProviders, getProviderInfo } from './models/providers'
 import { fetchProviderModels, parseModelListPayload, prettifyModelName } from './models/model-list'
 import { recordUsage, getUsage, recordSessionUsage, resetSessionUsage, loadSessionUsage, getSessionUsage } from './models/usage'
-import { getLLM } from './models/llm'
+import { getLLM, toOpenAIWireMessages } from './models/llm'
 import type { LLMUsage } from './models/llm'
 import { saveSessionUsage } from './store/session'
 import { searchSessions, clearSearchIndex } from './store/search'
@@ -144,7 +144,19 @@ import {
   resolveWorkspaceFile,
   WORK_HISTORY_LIMIT,
 } from './work-history'
-import { streamWork } from './work'
+import {
+  streamWork,
+  buildWorkspaceListing,
+  extractInputImageRefs,
+  loadInputImages,
+} from './work'
+import {
+  setWorkStateDir,
+  loadWorkState,
+  computeLineDiff,
+  decideAnalysisMode,
+  formatLineDiff,
+} from './work-state'
 
 let pass = 0
 let fail = 0
@@ -3032,6 +3044,8 @@ async function main(): Promise<void> {
   console.log('\n[28] 工作模式历史版本与接口')
   const workHistDir = path.join(tmpDir, 'work-history')
   setWorkHistoryDir(workHistDir)
+  const workStateDir = path.join(tmpDir, 'work-runs')
+  setWorkStateDir(workStateDir)
   const workWs = path.join(tmpDir, 'work-ws')
   fs.mkdirSync(path.join(workWs, 'docs'), { recursive: true })
   fs.writeFileSync(path.join(workWs, 'input.md'), '# 输入\n编辑要求：把 out 改成 hello', 'utf-8')
@@ -3185,6 +3199,128 @@ async function main(): Promise<void> {
 
   // [29] 工作模式 AI 流：mock LLM 校验工具白名单/写前快照/禁改输入文档
   console.log('\n[29] 工作模式 AI 流（mock LLM）')
+
+  // 工作区上下文、截图输入与全量/增量判定
+  const wsListing = buildWorkspaceListing(workWs, 'input.md')
+  assert(
+    wsListing.includes('input.md') && wsListing.includes('输入文档（只读）'),
+    '工作区文件清单列出文件并标注输入文档只读'
+  )
+  const diff1 = computeLineDiff('a\nb\nc', 'a\nB\nc\nd')
+  assert(
+    !diff1.identical &&
+      diff1.removed.includes('b') &&
+      diff1.added.includes('B') &&
+      diff1.added.includes('d'),
+    'computeLineDiff 定位增删行'
+  )
+  assert(computeLineDiff('same', 'same').identical === true, 'computeLineDiff 相同文本标记 identical')
+  assert(decideAnalysisMode(null, 'hello').mode === 'full', '首次分析判定为全量')
+  const prevWorkState = {
+    input: '第一行\n第二行\n第三行要求写文档',
+    summary: '上次摘要',
+    changed: ['docs/out.md'],
+    mode: 'full' as const,
+    at: '2026-01-01T00:00:00.000Z',
+  }
+  assert(
+    decideAnalysisMode(prevWorkState, prevWorkState.input).mode === 'full',
+    '输入未变化重跑判定为全量'
+  )
+  const smallDecision = decideAnalysisMode(
+    prevWorkState,
+    prevWorkState.input.replace('第二行', '第二行改')
+  )
+  assert(
+    smallDecision.mode === 'incremental' &&
+      !!smallDecision.diff &&
+      formatLineDiff(smallDecision.diff).includes('第二行改'),
+    '同一文档小改判定为增量并给出 diff'
+  )
+  assert(
+    decideAnalysisMode(prevWorkState, prevWorkState.input + '\n请重新分析全部文档').mode === 'full',
+    '包含「重新分析」指令时判定为全量'
+  )
+  assert(
+    decideAnalysisMode(prevWorkState, prevWorkState.input + '\n' + '新增要求'.repeat(150)).mode ===
+      'full',
+    '新增内容超过 500 字符判定为全量'
+  )
+
+  const png1x1 = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+    'base64'
+  )
+  fs.mkdirSync(path.join(workWs, 'input-assets'), { recursive: true })
+  fs.writeFileSync(path.join(workWs, 'input-assets/shot.png'), png1x1)
+  const imgMd = '说明\n![截图](input-assets/shot.png)\n![远程](https://example.com/a.png)'
+  const imgRefs = extractInputImageRefs(imgMd)
+  assert(
+    imgRefs.length === 1 && imgRefs[0] === 'input-assets/shot.png',
+    'extractInputImageRefs 只提取本地图片引用'
+  )
+  const noVisionImages = loadInputImages(workWs, imgMd, false)
+  assert(
+    noVisionImages.totalRefs === 1 && noVisionImages.dataUrls.length === 0,
+    '非视觉模型不附带图片 data URL'
+  )
+  const visionImages = loadInputImages(workWs, imgMd, true)
+  assert(
+    visionImages.dataUrls.length === 1 &&
+      visionImages.dataUrls[0].startsWith('data:image/png;base64,'),
+    '视觉模型把输入图片读为 data URL'
+  )
+  const wireMsgs = toOpenAIWireMessages([
+    { role: 'user', content: '看图', images: [visionImages.dataUrls[0]] },
+  ])
+  const wireContent = wireMsgs[0].content as Array<Record<string, unknown>>
+  assert(
+    Array.isArray(wireContent) &&
+      wireContent.some((p) => p.type === 'image_url') &&
+      !('images' in wireMsgs[0]),
+    'toOpenAIWireMessages 把 images 转成 OpenAI image_url 内容块'
+  )
+
+  // /api/work/asset：保存/读取输入文档图片资产
+  const assetPost = await dispatch({
+    method: 'POST',
+    path: '/api/work/asset',
+    query: {},
+    body: { ws_path: workWs, data_url: 'data:image/png;base64,' + png1x1.toString('base64') },
+  })
+  const assetPostData = assetPost.data as { ok: boolean; path: string; error: string }
+  assert(
+    assetPostData.ok === true &&
+      assetPostData.path.startsWith('input-assets/') &&
+      assetPostData.path.endsWith('.png'),
+    '/api/work/asset 保存 data URL 图片到 input-assets'
+  )
+  assert(fs.existsSync(path.join(workWs, assetPostData.path)), '保存的图片文件落盘')
+  const assetGet = await dispatch({
+    method: 'GET',
+    path: '/api/work/asset',
+    query: { ws_path: workWs, file_path: assetPostData.path },
+    body: null,
+  })
+  assert(
+    (assetGet.data as { data_url: string }).data_url.startsWith('data:image/png;base64,'),
+    '/api/work/asset 读取图片返回 data URL'
+  )
+  const assetBad = await dispatch({
+    method: 'POST',
+    path: '/api/work/asset',
+    query: {},
+    body: { ws_path: workWs, data_url: 'data:text/plain;base64,aGVsbG8=' },
+  })
+  assert((assetBad.data as { ok: boolean }).ok === false, '/api/work/asset 拒绝非图片 data URL')
+  const assetEscape = await dispatch({
+    method: 'GET',
+    path: '/api/work/asset',
+    query: { ws_path: workWs, file_path: '../outside.png' },
+    body: null,
+  })
+  assert((assetEscape.data as { ok: boolean }).ok === false, '/api/work/asset 拒绝工作区外路径')
+
   const wmBodies: string[] = []
   let wmRound = 0
   let wmScript: Array<
@@ -3285,14 +3421,26 @@ async function main(): Promise<void> {
     '请求携带输入文档全文并开放写文件工具'
   )
   assert(!wmBodies[0].includes('"bash"'), '工作模式工具白名单不包含 bash')
+  assert(
+    run1Events.some((e) => e.type === 'analysis_mode' && e.mode === 'full'),
+    '首次运行推送 analysis_mode=full'
+  )
+  assert(
+    wmBodies[0].includes('【工作区文件清单】') && wmBodies[0].includes('本次为全量分析'),
+    '全量请求注入工作区文件清单并标明全量分析'
+  )
   const histAfterRun1 = listWorkHistory(path.join(workWs, 'docs/out.md'))
   assert(
     histAfterRun1.length >= 1 && histAfterRun1[0].reason === 'ai',
     'AI 覆盖前旧内容进入历史快照（reason=ai）'
   )
 
-  // 运行 2：新建文档场景（输出文件原本不存在）
+  // 运行 2：小改输入文档 → 自动增量；新建文档场景（输出文件原本不存在）
   fs.rmSync(path.join(workWs, 'docs/new.md'), { force: true })
+  const inputForRun2 =
+    fs.readFileSync(path.join(workWs, 'input.md'), 'utf-8') + '\n再补充一条要求'
+  fs.writeFileSync(path.join(workWs, 'input.md'), inputForRun2, 'utf-8')
+  const wm2Start = wmBodies.length
   wmRound = 0
   wmScript = [
     { kind: 'tool', name: 'write_file', args: { path: 'docs/new.md', content: 'new doc' } },
@@ -3318,6 +3466,32 @@ async function main(): Promise<void> {
   assert(
     listWorkHistory(path.join(workWs, 'docs/new.md')).length === 0,
     '新建文档不产生旧版本快照'
+  )
+  assert(
+    run2Events.some((e) => e.type === 'analysis_mode' && e.mode === 'incremental'),
+    '输入文档少量改动后自动切换为增量分析'
+  )
+  const wm2Body = wmBodies[wm2Start] || ''
+  assert(
+    wm2Body.includes('【本次输入改动】') &&
+      wm2Body.includes('再补充一条要求') &&
+      wm2Body.includes('本次为增量分析'),
+    '增量分析请求携带输入改动与增量指令'
+  )
+  assert(
+    wm2Body.includes('【上次运行摘要】') &&
+      wm2Body.includes('已完成编辑') &&
+      wm2Body.includes('【上次修改的文件】') &&
+      wm2Body.includes('docs/out.md'),
+    '增量分析携带上次摘要与上次修改文件列表'
+  )
+  assert(!wm2Body.includes('【输入文档内容开始】'), '增量分析请求不重复携带输入文档全文')
+  const savedWorkState = loadWorkState(path.join(workWs, 'input.md'))
+  assert(
+    savedWorkState?.input === inputForRun2 &&
+      savedWorkState.mode === 'incremental' &&
+      savedWorkState.changed.includes('docs/new.md'),
+    '运行成功后保存输入/摘要/改动文件与模式状态'
   )
 
   // 运行 3：禁止修改输入文档
@@ -3349,6 +3523,48 @@ async function main(): Promise<void> {
     '被拒绝的写入不推送 file_changed'
   )
 
+  // 运行 3.5：截图输入对视觉/非视觉模型的差异处理
+  const imgInput = inputForRun2 + '\n![截图](input-assets/shot.png)'
+  fs.writeFileSync(path.join(workWs, 'input.md'), imgInput, 'utf-8')
+  const wmVisionStart = wmBodies.length
+  wmRound = 0
+  wmScript = [{ kind: 'text', content: '看图完成' }]
+  const visionEvents: Array<Record<string, unknown>> = []
+  for await (const evt of streamWork({
+    work: true,
+    ws_path: workWs,
+    input_path: 'input.md',
+    config: { ...workRunCfg, vision: true },
+  })) {
+    visionEvents.push(evt as unknown as Record<string, unknown>)
+  }
+  assert(
+    wmBodies[wmVisionStart].includes('image_url') &&
+      wmBodies[wmVisionStart].includes('data:image/png;base64,'),
+    '视觉模型请求体把输入图片转换为 image_url 多模态内容'
+  )
+  assert(
+    !visionEvents.some((e) => e.type === 'warning'),
+    '视觉模型附带图片成功时不产生 warning'
+  )
+  const wmNoVisionStart = wmBodies.length
+  wmRound = 0
+  wmScript = [{ kind: 'text', content: '纯文本完成' }]
+  const noVisionEvents: Array<Record<string, unknown>> = []
+  for await (const evt of streamWork({
+    work: true,
+    ws_path: workWs,
+    input_path: 'input.md',
+    config: { ...workRunCfg, provider: 'deepseek', vision: false },
+  })) {
+    noVisionEvents.push(evt as unknown as Record<string, unknown>)
+  }
+  assert(
+    noVisionEvents.some((e) => e.type === 'warning' && String(e.message).includes('不支持图片')),
+    '非视觉模型遇到截图输入时推送 warning 提示'
+  )
+  assert(!wmBodies[wmNoVisionStart].includes('image_url'), '非视觉模型请求体不附带图片')
+
   // 运行 4：缺模型配置直接报错
   const run4Events: Array<Record<string, unknown>> = []
   for await (const evt of streamWork({
@@ -3363,9 +3579,14 @@ async function main(): Promise<void> {
     run4Events.some((e) => e.type === 'error' && String(e.message).includes('模型')),
     '未配置活跃模型时返回 error 事件'
   )
+  assert(
+    loadWorkState(path.join(workWs, 'input.md'))?.summary === '纯文本完成',
+    '失败的运行不覆盖上次工作状态'
+  )
 
   await new Promise<void>((r) => wmServer.close(() => r()))
   setWorkHistoryDir(null)
+  setWorkStateDir(null)
   // [50] 流式实时性：token 按到达节奏逐 token 上送，不缓冲整轮响应
   console.log('\n[50] 流式实时性')
   let liveResponseDone = false

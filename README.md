@@ -195,6 +195,9 @@ npm run dev:electron        # 自动 build:backend + build:electron → spawn da
 - 输入文档与「打开文件」在桌面端直接从**系统文件选择器**选择（`dialog:openFile`）；所选文件不在当前工作区时自动以其所在目录作为工作区（并确保 `input.md` 存在）；未选工作区时工作模式页面内也提供「选择工作区文件夹」入口。
 - 右侧为编辑文档页面：AI 按输入文档自行判断新建/修改工作区中的输出文档（可多个），改动/新建的文档自动出现在顶部标签页，运行结束停在最后一个改动的文档；用户也可手动编辑（约 800ms 自动保存）或点「打开文件」编辑工作区其他文档。
 - AI 只能使用工作区文件类工具（read_file/grep/glob/list_files/write_file/edit_file），**输入文档只读**；运行期间不锁编辑、无取消按钮，左侧再次改动会排队并在当前运行结束后用最新输入重跑一次。
+- **截图输入**：输入框支持粘贴（Ctrl+V）、拖拽图片或点「插入图片」按钮选择图片，图片保存到工作区 `input-assets/` 并在 `input.md` 光标处插入 `![名称](input-assets/xxx.png)`，输入区显示缩略图；运行时仅支持视觉的模型会把引用的本地图片（最多 6 张、单张 ≤5MB）作为多模态内容发给模型，非视觉模型会推送 warning 提示截图不会被识别。
+- **自动全量 / 增量分析**：每个输入文档上次成功运行的输入、摘要、修改文件与模式记录在 `~/.moe-agent/work-runs/<sha1>.json`。首次分析、输入未变化的手动重跑、输入改动较大（变化 >500 字符、或 ≤500 但比例较大且 >60 字符）或新增内容包含「重新分析 / 全部重写 / 从头 / 全量」等指令时走**全量**；同一文档只做少量修改时走**增量**，只把本次 diff、上次摘要与上次修改文件列表发给模型，要求只做最小修改；界面提示区显示本轮为「全量」或「增量（仅处理改动）」及原因。
+- **工作区上下文与文档一致性**：运行请求会附带工作区根目录文件清单（排除隐藏项与 `node_modules/.git/dist/build/.moe-agent` 等），系统提示要求先查看清单、优先读取工作区已有原始资料（HTML 快照/文本/Markdown/图片）并以事实为依据、注明来源文件，禁止编造或用「待核实/示意」替代；同一主题优先用 edit_file 更新已有相关文档、不反复新建近义重复文档；删除/改名/替换结论时必须同步修改所有相关现有文档。
 - 每个文件的每次 AI 覆盖、手动保存与恢复前都会先快照旧内容，历史存于 `~/.moe-agent/work-history/`，最多保留最近 20 版；页面右上角「历史版本」可预览并一键恢复。
 - 若配置的工作区目录已被删除/改名/无法访问，文件树与工作模式页面会明确提示「工作区目录不存在或无法访问」并显示原路径，同时提供「重新选择文件夹 / 重新选择工作区文件夹」与「从系统选择输入文档」入口（`/api/workspace/tree` 返回 `{ tree: [], error }`，`fetchFileTree` 抛出错误由界面捕获）。
 - 左侧「资源管理器」文件树按编辑器资源管理器样式展示：工作区根目录（工作区文件夹名）为根节点并默认展开，目录带折叠/展开箭头且按需懒加载子目录，文件按扩展名显示彩色类型图标（md/js/ts/json/图片/压缩包等）且不显示文件大小；选中加入上下文的文件在右侧显示圆点（悬停出现空心圆可点击切换），目录含已选文件时名称高亮并显示圆点；顶部「…」菜单提供刷新文件树、全部折叠、更换文件夹、关闭工作区、关闭资源管理器。
@@ -233,7 +236,8 @@ npm run dev:electron        # 自动 build:backend + build:electron → spawn da
 ├── permissions.json             # 权限规则（三桶 allow/ask/deny，含 source:manual/auto-deny/plan 分层）
 ├── sessions/<session_id>.jsonl  # 会话记忆（append-only JSONL 事件流，旧 <id>.json 兼容）
 ├── plans/<session_id>-<n>.md     # T2.6 plan 磁盘资产（exit_plan_mode 写盘，序号递增，resume 时 loadPlanFile 取最新）
-└── work-history/<sha1>.json      # 工作模式历史版本快照（每文件保留最近 20 版，含 AI 覆盖/手动保存/恢复前）
+├── work-history/<sha1>.json      # 工作模式历史版本快照（每文件保留最近 20 版，含 AI 覆盖/手动保存/恢复前）
+└── work-runs/<sha1>.json         # 工作模式运行状态（输入文档上次内容/摘要/修改文件/分析模式，用于自动判断全量或增量）
 ```
 
 所有 JSON 写入采用**原子写**（临时文件 + `fs.renameSync`），见 [backend/store/io.ts](backend/store/io.ts)。
@@ -281,7 +285,9 @@ daemon 在两种传输层下暴露**同一套路由**（[backend/router.ts](back
 | GET   | `/api/workspace/search-content` | query: `ws_path, q, limit?, show_all?`                         | `{ results: FileSearchResult[] }`                      |
 | GET   | `/api/workspace/read`           | query: `ws_path, file_path`                                    | `{ content, error }`                                   |
 | POST  | `/api/workspace/write`          | body: `{ ws_path, file_path, content }`                        | `{ ok, error }`                                        |
-| POST  | `/api/work/run`                 | body: `{ ws_path, input_path, config }`                        | SSE 流（工作模式事件，见 5.3）                         |
+| POST  | `/api/work/run`                 | body: `{ ws_path, input_path, config }`（`config.vision?` 标记模型视觉能力） | SSE 流（工作模式事件，见 5.3）                         |
+| POST  | `/api/work/asset`               | body: `{ ws_path, data_url }`                                  | 保存输入文档图片到 `input-assets/`，返回 `{ ok, path, error }` |
+| GET   | `/api/work/asset`               | query: `ws_path, file_path`                                    | 读取工作区图片资产，返回 `{ ok, data_url, error }`     |
 | POST  | `/api/work/save`                | body: `{ ws_path, file_path, content }`                        | 快照旧内容后写入 `{ ok, error }`                       |
 | GET   | `/api/work/history`             | query: `ws_path, file_path`                                    | `{ versions: [{ id, time, size, reason }], error }`    |
 | GET   | `/api/work/history/item`        | query: `ws_path, file_path, id`                                | `{ content, version, error }`                          |
@@ -355,6 +361,8 @@ function configureDispatcher(config?: { proxy?; connectTimeout?; headersTimeout?
 | `type`         | 字段                     | 含义                                   |
 | -------------- | ------------------------ | -------------------------------------- |
 | `status`       | `message`                | 运行阶段提示                           |
+| `analysis_mode`| `mode`, `reason`         | 本轮自动判定的分析模式（`full`/`incremental`）与原因 |
+| `warning`      | `message`                | 非视觉模型遇到截图/部分图片未附带等提醒 |
 | `tool_start`   | `name`, `args`           | 白名单工具调用开始                     |
 | `tool_end`     | `name`, `ok`             | 工具调用结束（含被拒绝的写入）         |
 | `file_changed` | `path`, `created`        | AI 写入/新建文件（旧内容已先入历史）   |
@@ -413,7 +421,7 @@ function configureDispatcher(config?: { proxy?; connectTimeout?; headersTimeout?
 - **供应链硬化**（对齐 Pi 工程纪律）：直接依赖全部精确锁定（`.npmrc` `save-exact=true`，无 `^`/`~`）；`package-lock.json` 是依赖事实基准；`.npmrc` 另设 `min-release-age=2` 拒绝解析"同日发布"的依赖（npm 11 会提示 Unknown config 属正常，行为仍生效）
 - **lockfile 闸门**：暂存 `package-lock.json` 提交时若无 `MOE_ALLOW_LOCKFILE_CHANGE=1` 环境变量则直接拒绝，依赖变更必须有意识提交
 - **hooks 换行**：`.gitattributes` 强制钩子脚本 LF（`eol=lf`），防止 Windows 检出 CRLF 破坏 `/bin/sh`
-- 仓库已配置版本化 pre-commit 钩子（`scripts/hooks/pre-commit`），提交前自动执行 `check:lockfile` + `check:providers`（seed 与生成产物一致性）+ `build:backend` + 全量测试套件（`test.js` 599 断言 + `verify-tools.js` 286 断言，共 885）+ `check-readme-numbers`（文档断言数门禁，P1-5）
+- 仓库已配置版本化 pre-commit 钩子（`scripts/hooks/pre-commit`），提交前自动执行 `check:lockfile` + `check:providers`（seed 与生成产物一致性）+ `build:backend` + 全量测试套件（`test.js` 628 断言 + `verify-tools.js` 286 断言，共 914）+ `check-readme-numbers`（文档断言数门禁，P1-5）
 - 启用方式（克隆后执行一次）：`git config core.hooksPath scripts/hooks`
 - 目的：杜绝修订记录"全绿"声明与实际测试结果脱节（历史教训见 TURN-BASED-LOOP.md §20 "修复"行）
 
@@ -524,7 +532,7 @@ MOE/
 │   ├── roles.ts            # 内置角色定义
 │   ├── utils/              # contextAnalysis（上下文分析）+ modelConfig（同密钥模型组合并）+ modelName（模型显示名格式化）
 │   ├── hooks/              # useResizablePanel（三处面板拖拽去重）+ useChatStream（流式收发/权限/恢复）
-│   ├── pages/              # ChatPage：模式切换 + 对话编排（流式逻辑在 useChatStream）；WorkModePage：工作模式（输入文档防抖触发 + 多标签编辑页 + 排队运行）
+│   ├── pages/              # ChatPage：模式切换 + 对话编排（流式逻辑在 useChatStream）；WorkModePage：工作模式（输入文档防抖触发 + 截图粘贴/拖拽/插入 + 多标签编辑页 + 排队运行 + 全量/增量提示）
 │   └── components/
 │       ├── setup/          # SetupWizard（4 步首向导，从 App 抽出）
 │       ├── chat/           # InputArea / MessageBubble / MemoryRing / WebPreview / PermissionDialog / SessionRestore
@@ -537,10 +545,11 @@ MOE/
 │   ├── tsconfig.json       # 后端 TS 编译配置（include backend/**/*.ts，含 vendor/cbor/）
 │   ├── daemon.ts           # 统一入口：--pipe / --port 分发到传输层
 │   ├── protocol.ts         # 协议 v2 帧编解码 + CBOR + 消息工厂
-│   ├── router.ts           # 共享 dispatcher（非流式路由，pipe/http 共用；含 /api/work/* 历史与保存）
+│   ├── router.ts           # 共享 dispatcher（非流式路由，pipe/http 共用；含 /api/work/* 历史、保存与图片资产）
 │   ├── chat.ts             # streamChat 流式核心（上下文解析 + 工具调用 + 记忆 + cron executor 装配）
-│   ├── work.ts             # 工作模式流式核心（独立工具循环，文件类工具白名单，写前快照 + file_changed 事件）
+│   ├── work.ts             # 工作模式流式核心（独立工具循环，文件类工具白名单，写前快照 + file_changed 事件；截图多模态输入、工作区清单与全量/增量提示）
 │   ├── work-history.ts     # 工作模式历史版本存储（~/.moe-agent/work-history，每文件最近 20 版，去重/恢复）
+│   ├── work-state.ts       # 工作模式运行状态与全量/增量判定（~/.moe-agent/work-runs，行级 diff 与关键词/规模阈值）
 │   ├── paths.ts            # 项目路径解析（向上查 package.json 定位根，解析 skills/ 目录）
 │   ├── transports/
 │   │   ├── pipe.ts         # named pipe + CBOR（Electron 模式）
@@ -585,7 +594,7 @@ MOE/
 │   ├── hooks/
 │   │   ├── postSamplingHooks.ts  # T1.3 采样后副动作注册表（记忆提取/摘要/审计，失败隔离）
 │   │   └── nota.ts         # Nota 生命周期钩子：三语义执行器（emit 通知 / serial 决策链 / waterfall 值链）
-│   ├── test.ts             # 后端冒烟测试脚本（599 断言，含工作模式与专家评测测试）
+│   ├── test.ts             # 后端冒烟测试脚本（628 断言，含工作模式与专家评测测试）
 │   ├── verify-tools.ts     # 工具适配验证脚本（286 断言：元数据一致性 + 动态注册 + 落盘 + MCP 端到端）
 │   └── vendor/cbor/        # CBOR 编解码（pi 项目严格 RFC 8949 子集，MIT，零依赖）
 │       ├── encoder.ts

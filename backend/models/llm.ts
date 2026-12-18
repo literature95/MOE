@@ -10,6 +10,8 @@ import type { ToolDef } from '../types'
 interface LLMMessage {
   role: string
   content?: string
+  /** 多模态图片 data URL（OpenAI/Anthropic 各自转换） */
+  images?: string[]
   tool_calls?: Array<{
     id: string
     type: string
@@ -17,6 +19,26 @@ interface LLMMessage {
   }>
   tool_call_id?: string
   [key: string]: unknown
+}
+
+/** 把带 images 的消息转成 OpenAI 兼容 wire 格式（content 数组含 image_url） */
+export function toOpenAIWireMessages(messages: LLMMessage[]): Array<Record<string, unknown>> {
+  return messages.map((m) => {
+    const wire: Record<string, unknown> = {}
+    for (const [k, v] of Object.entries(m)) {
+      if (k === 'images') continue
+      wire[k] = v
+    }
+    if (m.role === 'user' && m.images && m.images.length) {
+      const parts: Array<Record<string, unknown>> = []
+      if (m.content) parts.push({ type: 'text', text: m.content })
+      for (const url of m.images) {
+        parts.push({ type: 'image_url', image_url: { url } })
+      }
+      wire.content = parts
+    }
+    return wire
+  })
 }
 
 interface ToolCall {
@@ -151,14 +173,14 @@ async function* _streamOpenAI(cfg: StreamConfig): AsyncGenerator<LLMEvent> {
   const url = `${baseUrl.replace(/\/$/, '')}/chat/completions`
   const body: {
     model: string
-    messages: LLMMessage[]
+    messages: Array<Record<string, unknown>>
     temperature: number
     stream: boolean
     max_tokens?: number
     tools?: Array<{ type: string; function: { name: string; description: string; parameters: Record<string, unknown> } }>
   } = {
     model,
-    messages,
+    messages: toOpenAIWireMessages(messages),
     temperature,
     stream: true,
   }
@@ -325,6 +347,20 @@ async function* _streamAnthropic(cfg: StreamConfig): AsyncGenerator<LLMEvent> {
         })
       }
       convertedMessages.push({ role: 'assistant', content })
+    } else if (m.role === 'user' && m.images && m.images.length) {
+      // 用户消息带图片 → Anthropic text + image 块
+      const content: Array<Record<string, unknown>> = []
+      if (m.content) content.push({ type: 'text', text: m.content })
+      for (const url of m.images) {
+        const match = /^data:([^;]+);base64,(.+)$/.exec(url)
+        if (match) {
+          content.push({
+            type: 'image',
+            source: { type: 'base64', media_type: match[1], data: match[2] },
+          })
+        }
+      }
+      convertedMessages.push({ role: 'user', content })
     } else {
       convertedMessages.push({ role: m.role, content: m.content || '' })
     }

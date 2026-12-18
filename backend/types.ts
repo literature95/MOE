@@ -10,6 +10,8 @@ export interface ToolCallArg {
 export interface TurnMessage {
   role: 'user' | 'assistant' | 'tool'
   content: string
+  /** 多模态图片（data URL 列表，仅 user 消息使用） */
+  images?: string[]
   tool_calls?: ToolCallArg[]
   tool_call_id?: string
   stopReason?: 'stop' | 'length' | 'tool_calls' | 'error' | 'aborted'

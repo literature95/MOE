@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import type { ClipboardEvent, DragEvent } from 'react'
 import { getActiveModel, type AppConfig } from '../store'
 import {
   ensureWorkInputDoc,
   fetchFileContent,
   fetchFileTree,
+  fetchWorkAsset,
   isLegacyWorkInputTemplate,
   saveFileContent,
+  saveWorkAsset,
   saveWorkFile,
   toWorkspaceRelPath,
   workStream,
@@ -49,6 +52,32 @@ function basenameOf(p: string): string {
   return idx >= 0 ? p.slice(idx + 1) : p
 }
 
+const LOCAL_IMAGE_RE = /!\[[^\]]*\]\(\s*<?([^)\s>]+)>?(?:\s+["'][^"']*["'])?\s*\)/g
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024
+const IMAGE_ACCEPT = 'image/png,image/jpeg,image/gif,image/webp,image/bmp'
+
+/** 与后端 extractInputImageRefs 一致：提取输入文档中的本地图片引用路径 */
+function extractLocalImageRefs(content: string): string[] {
+  const refs: string[] = []
+  let m: RegExpExecArray | null
+  LOCAL_IMAGE_RE.lastIndex = 0
+  while ((m = LOCAL_IMAGE_RE.exec(content)) !== null) {
+    const p = m[1].trim()
+    if (!p || /^(https?:|data:)/i.test(p)) continue
+    if (!refs.includes(p)) refs.push(p)
+  }
+  return refs
+}
+
+function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(String(reader.result || ''))
+    reader.onerror = () => reject(new Error('读取图片失败'))
+    reader.readAsDataURL(file)
+  })
+}
+
 /** 工作模式：左侧输入文档（停顿 5 秒自动保存并触发 AI），右侧编辑文档多标签页面（自动保存 + 历史版本） */
 export default function WorkModePage({ config, setConfig, visible }: Props) {
   const ws = config.workspace || ''
@@ -64,6 +93,13 @@ export default function WorkModePage({ config, setConfig, visible }: Props) {
   const [picker, setPicker] = useState<'' | 'input' | 'open'>('')
   const [historyPath, setHistoryPath] = useState('')
   const [wsError, setWsError] = useState('')
+  const [analysisInfo, setAnalysisInfo] = useState<{
+    mode: 'full' | 'incremental'
+    reason: string
+  } | null>(null)
+  const [runWarning, setRunWarning] = useState('')
+  const [assetUploading, setAssetUploading] = useState(false)
+  const [imageThumbs, setImageThumbs] = useState<Record<string, string>>({})
 
   const inputContentRef = useRef('')
   const inputPathRef = useRef('')
@@ -75,12 +111,17 @@ export default function WorkModePage({ config, setConfig, visible }: Props) {
   const runningRef = useRef(false)
   const pendingRerunRef = useRef(false)
   const abortRef = useRef<AbortController | null>(null)
+  const inputAreaRef = useRef<HTMLTextAreaElement | null>(null)
+  const imageFileInputRef = useRef<HTMLInputElement | null>(null)
+  const imageThumbsRef = useRef<Record<string, string>>({})
+  const pendingThumbsRef = useRef<Set<string>>(new Set())
 
   inputContentRef.current = inputContent
   inputPathRef.current = inputPath
   wsRef.current = ws
   configRef.current = config
   tabsRef.current = tabs
+  imageThumbsRef.current = imageThumbs
 
   const { width: leftWidth, onResizeStart: onLeftResizeStart } = useResizablePanel({
     initialWidth: 380,
@@ -94,6 +135,9 @@ export default function WorkModePage({ config, setConfig, visible }: Props) {
       clearTimeout(inputTimerRef.current)
       inputTimerRef.current = null
     }
+    setImageThumbs({})
+    imageThumbsRef.current = {}
+    pendingThumbsRef.current.clear()
     if (!ws || !inputPath) {
       setInputContent('')
       setInputStatus('idle')
@@ -124,6 +168,32 @@ export default function WorkModePage({ config, setConfig, visible }: Props) {
       cancelled = true
     }
   }, [ws, inputPath])
+
+  // 输入文档中的本地图片引用（用于缩略图预览）
+  const inputImageRefs = extractLocalImageRefs(inputContent)
+  const inputImageRefsKey = inputImageRefs.join('|')
+
+  useEffect(() => {
+    if (!ws || !inputImageRefsKey) return
+    let alive = true
+    for (const ref of inputImageRefsKey.split('|')) {
+      if (!ref || imageThumbsRef.current[ref] !== undefined || pendingThumbsRef.current.has(ref)) {
+        continue
+      }
+      pendingThumbsRef.current.add(ref)
+      fetchWorkAsset(ws, ref)
+        .then((url) => {
+          pendingThumbsRef.current.delete(ref)
+          if (alive) setImageThumbs((prev) => ({ ...prev, [ref]: url }))
+        })
+        .catch(() => {
+          pendingThumbsRef.current.delete(ref)
+        })
+    }
+    return () => {
+      alive = false
+    }
+  }, [ws, inputImageRefsKey])
 
   // 校验当前工作区目录是否存在（目录被删除/改名时给出明确提示与重选入口）
   useEffect(() => {
@@ -208,6 +278,8 @@ export default function WorkModePage({ config, setConfig, visible }: Props) {
     runningRef.current = true
     setRunStatus('running')
     setRunError('')
+    setRunWarning('')
+    setAnalysisInfo(null)
     setRunMessage('AI 正在分析输入文档…')
     const controller = new AbortController()
     abortRef.current = controller
@@ -224,12 +296,17 @@ export default function WorkModePage({ config, setConfig, visible }: Props) {
             api_key: activeModel?.apiKey ?? '',
             model: activeModel?.model ?? '',
             temperature: cfg.temperature,
+            vision: (activeModel?.capabilities || []).includes('vision'),
           },
         },
         controller.signal
       )) {
         if (evt.type === 'status') {
           setRunMessage(evt.message)
+        } else if (evt.type === 'analysis_mode') {
+          setAnalysisInfo({ mode: evt.mode, reason: evt.reason })
+        } else if (evt.type === 'warning') {
+          setRunWarning(evt.message)
         } else if (evt.type === 'tool_start') {
           const target = String(evt.args?.path || '')
           if (evt.name === 'write_file' || evt.name === 'edit_file') {
@@ -304,6 +381,84 @@ export default function WorkModePage({ config, setConfig, visible }: Props) {
     }, INPUT_DEBOUNCE_MS)
   }
 
+  /** 把图片文件保存到工作区 input-assets/ 并在输入框光标处插入 Markdown 引用 */
+  const insertImages = async (files: File[]) => {
+    const w = wsRef.current
+    if (!w || !files.length) return
+    setAssetUploading(true)
+    setRunError('')
+    try {
+      const snippets: string[] = []
+      for (const file of files) {
+        if (!file.type.startsWith('image/')) continue
+        if (file.size > MAX_IMAGE_BYTES) {
+          setRunError(`图片 ${file.name || ''} 超过 5MB 限制，未插入`)
+          continue
+        }
+        try {
+          const dataUrl = await readFileAsDataUrl(file)
+          const saved = await saveWorkAsset(w, dataUrl)
+          if (!saved.ok) {
+            setRunError(`保存图片失败：${saved.error}`)
+            continue
+          }
+          snippets.push(`![${file.name || '截图'}](${saved.path})`)
+          setImageThumbs((prev) => {
+            const next = { ...prev, [saved.path]: dataUrl }
+            imageThumbsRef.current = next
+            return next
+          })
+        } catch (e: unknown) {
+          setRunError(`插入图片失败：${errMsg(e)}`)
+        }
+      }
+      if (!snippets.length) return
+      const content = inputContentRef.current
+      const el = inputAreaRef.current
+      const start = el ? el.selectionStart : content.length
+      const end = el ? el.selectionEnd : content.length
+      const before = content.slice(0, start)
+      const after = content.slice(end)
+      const lead = before && !before.endsWith('\n') ? '\n' : ''
+      const block = snippets.join('\n')
+      const trail = after && !after.startsWith('\n') ? '\n' : ''
+      const next = `${before}${lead}${block}${trail}${after}`
+      const cursor = (before + lead + block).length
+      handleInputChange(next)
+      requestAnimationFrame(() => {
+        const ta = inputAreaRef.current
+        if (ta) {
+          ta.focus()
+          ta.setSelectionRange(cursor, cursor)
+        }
+      })
+    } finally {
+      setAssetUploading(false)
+    }
+  }
+
+  const handleInputPaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
+    const files = Array.from(e.clipboardData?.files || []).filter((f) =>
+      f.type.startsWith('image/')
+    )
+    if (!files.length) return
+    e.preventDefault()
+    void insertImages(files)
+  }
+
+  const handleInputDrop = (e: DragEvent<HTMLTextAreaElement>) => {
+    const files = Array.from(e.dataTransfer?.files || []).filter((f) =>
+      f.type.startsWith('image/')
+    )
+    if (!files.length) return
+    e.preventDefault()
+    void insertImages(files)
+  }
+
+  const handleInputDragOver = (e: DragEvent<HTMLTextAreaElement>) => {
+    if (Array.from(e.dataTransfer?.types || []).includes('Files')) e.preventDefault()
+  }
+
   const handleRunNow = () => {
     if (inputTimerRef.current) {
       clearTimeout(inputTimerRef.current)
@@ -375,6 +530,8 @@ export default function WorkModePage({ config, setConfig, visible }: Props) {
     setTabs([])
     setActivePath('')
     setRunError('')
+    setRunWarning('')
+    setAnalysisInfo(null)
     setRunMessage('')
     setRunStatus('idle')
     const r = await ensureWorkInputDoc(dir).catch(() => ({ ok: false, inputPath: '', created: false }))
@@ -427,6 +584,8 @@ export default function WorkModePage({ config, setConfig, visible }: Props) {
     setTabs([])
     setActivePath('')
     setRunError('')
+    setRunWarning('')
+    setAnalysisInfo(null)
     setRunMessage('')
     setRunStatus('idle')
     await ensureWorkInputDoc(dir).catch(() => null)
@@ -557,7 +716,34 @@ export default function WorkModePage({ config, setConfig, visible }: Props) {
                 <span className="text-xs font-semibold" style={{ color: 'var(--text-secondary)' }}>
                   输入文档
                 </span>
-                <div className="flex items-center gap-1">
+                <div className="flex items-center gap-1 flex-wrap justify-end">
+                  <input
+                    ref={imageFileInputRef}
+                    type="file"
+                    accept={IMAGE_ACCEPT}
+                    multiple
+                    className="hidden"
+                    onChange={(e) => {
+                      const files = Array.from(e.target.files || []).filter((f) =>
+                        f.type.startsWith('image/')
+                      )
+                      e.target.value = ''
+                      if (files.length) void insertImages(files)
+                    }}
+                  />
+                  <button
+                    onClick={() => imageFileInputRef.current?.click()}
+                    disabled={!inputPath || assetUploading}
+                    className="px-2 py-1 rounded text-xs transition-opacity hover:opacity-70"
+                    style={{
+                      background: 'var(--card-bg)',
+                      color: 'var(--text-secondary)',
+                      opacity: !inputPath || assetUploading ? 0.5 : 1,
+                    }}
+                    title="插入图片（也可直接粘贴或拖拽图片到输入框）"
+                  >
+                    {assetUploading ? '上传中…' : '插入图片'}
+                  </button>
                   <button
                     onClick={() => void chooseInputDoc()}
                     className="px-2 py-1 rounded text-xs transition-opacity hover:opacity-70"
@@ -594,7 +780,7 @@ export default function WorkModePage({ config, setConfig, visible }: Props) {
                         ? '已保存'
                         : inputStatus === 'error'
                           ? '保存失败'
-                          : '停顿 5 秒自动保存并触发 AI'}
+                          : '停顿 5 秒自动保存并触发 AI（可粘贴截图）'}
                   </span>
                 </div>
               )}
@@ -613,13 +799,69 @@ export default function WorkModePage({ config, setConfig, visible }: Props) {
                 </button>
               </div>
             ) : (
-              <textarea
-                value={inputContent}
-                onChange={(e) => handleInputChange(e.target.value)}
-                spellCheck={false}
-                className="flex-1 w-full min-h-0 p-3 text-sm font-mono resize-none outline-none select-text"
-                style={{ background: 'var(--bg)', color: 'var(--text)' }}
-              />
+              <>
+                {(analysisInfo || runWarning) && (
+                  <div
+                    className="px-3 py-1.5 border-b shrink-0 flex flex-col gap-1 text-[11px]"
+                    style={{ borderColor: 'var(--border)', background: 'var(--bg)' }}
+                  >
+                    {analysisInfo && (
+                      <div style={{ color: 'var(--text-secondary)' }} title={analysisInfo.reason}>
+                        本次分析：
+                        <span style={{ color: 'var(--accent)' }}>
+                          {analysisInfo.mode === 'incremental' ? '增量（仅处理改动）' : '全量'}
+                        </span>
+                        （{analysisInfo.reason}）
+                      </div>
+                    )}
+                    {runWarning && (
+                      <div style={{ color: '#d97706' }} title={runWarning}>
+                        {runWarning}
+                      </div>
+                    )}
+                  </div>
+                )}
+                {inputImageRefs.length > 0 && (
+                  <div
+                    className="px-3 py-1.5 border-b shrink-0 flex items-center gap-2 overflow-x-auto"
+                    style={{ borderColor: 'var(--border)', background: 'var(--bg)' }}
+                  >
+                    {inputImageRefs.map((ref) => (
+                      <div key={ref} className="shrink-0" title={ref}>
+                        {imageThumbs[ref] ? (
+                          <img
+                            src={imageThumbs[ref]}
+                            alt={basenameOf(ref)}
+                            className="h-12 w-auto max-w-[160px] object-cover rounded border"
+                            style={{ borderColor: 'var(--border)' }}
+                          />
+                        ) : (
+                          <div
+                            className="h-12 px-2 flex items-center rounded border text-[10px] font-mono"
+                            style={{
+                              borderColor: 'var(--border)',
+                              color: 'var(--text-tertiary)',
+                            }}
+                          >
+                            {basenameOf(ref)}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+                <textarea
+                  ref={inputAreaRef}
+                  value={inputContent}
+                  onChange={(e) => handleInputChange(e.target.value)}
+                  onPaste={handleInputPaste}
+                  onDrop={handleInputDrop}
+                  onDragOver={handleInputDragOver}
+                  spellCheck={false}
+                  className="flex-1 w-full min-h-0 p-3 text-sm font-mono resize-none outline-none select-text"
+                  style={{ background: 'var(--bg)', color: 'var(--text)' }}
+                />
+              </>
             )}
           </aside>
 

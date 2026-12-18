@@ -864,6 +864,8 @@ export async function* chatStream(
 
 export type WorkStreamEvent =
   | { type: 'status'; message: string }
+  | { type: 'analysis_mode'; mode: 'full' | 'incremental'; reason: string }
+  | { type: 'warning'; message: string }
   | { type: 'tool_start'; name: string; args: Record<string, unknown> }
   | { type: 'tool_end'; name: string; ok: boolean }
   | { type: 'file_changed'; path: string; created: boolean }
@@ -880,6 +882,8 @@ export interface WorkStreamBody {
     api_key: string
     model: string
     temperature: number
+    /** 当前模型是否支持视觉输入（缺省时后端按提供商目录推导） */
+    vision?: boolean
   }
 }
 
@@ -947,4 +951,28 @@ export async function saveWorkFile(
     body: { ws_path: wsPath, file_path: filePath, content },
   })
   if (!data.ok) throw new Error(data.error || '保存失败')
+}
+
+/** 保存输入文档中粘贴/拖拽/插入的图片到工作区 input-assets/，返回工作区相对路径 */
+export async function saveWorkAsset(
+  wsPath: string,
+  dataUrl: string
+): Promise<{ ok: boolean; path: string; error: string }> {
+  const data = await request<{ ok?: boolean; path?: string; error?: string }>(
+    'POST',
+    '/api/work/asset',
+    { body: { ws_path: wsPath, data_url: dataUrl } }
+  )
+  return { ok: data.ok === true, path: data.path || '', error: data.error || '' }
+}
+
+/** 读取工作区图片资产为 data URL（用于输入区缩略图预览） */
+export async function fetchWorkAsset(wsPath: string, filePath: string): Promise<string> {
+  const data = await request<{ ok?: boolean; data_url?: string; error?: string }>(
+    'GET',
+    '/api/work/asset',
+    { query: { ws_path: wsPath, file_path: filePath } }
+  )
+  if (!data.ok || !data.data_url) throw new Error(data.error || '读取图片失败')
+  return data.data_url
 }

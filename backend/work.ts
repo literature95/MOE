@@ -6,11 +6,19 @@ import { runTurn } from './agent'
 import type { TurnMessage, ToolDef, AgentEvent } from './types'
 import { setWorkspace, getAllTools } from './tools/registry'
 import { _resolve } from './tools/workspace'
+import { getProviderInfo } from './models/providers'
 import {
   resolveWorkspaceFile,
   normalizeWorkPath,
   recordWorkSnapshot,
 } from './work-history'
+import {
+  decideAnalysisMode,
+  formatLineDiff,
+  loadWorkState,
+  saveWorkState,
+  type WorkAnalysisMode,
+} from './work-state'
 
 export interface WorkChangedFile {
   path: string
@@ -19,6 +27,8 @@ export interface WorkChangedFile {
 
 export type WorkStreamEvent =
   | { type: 'status'; message: string }
+  | { type: 'analysis_mode'; mode: WorkAnalysisMode; reason: string }
+  | { type: 'warning'; message: string }
   | { type: 'tool_start'; name: string; args: Record<string, unknown> }
   | { type: 'tool_end'; name: string; ok: boolean }
   | { type: 'file_changed'; path: string; created: boolean }
@@ -35,21 +45,159 @@ export interface WorkRunBody {
     api_key?: string
     model?: string
     temperature?: number
+    /** 当前模型是否支持视觉输入（缺省时按提供商目录 capabilities 推导） */
+    vision?: boolean
   }
 }
 
 const MAX_READ_BYTES = 1024 * 1024
 const MAX_TURNS = 30
+const MAX_INPUT_IMAGES = 6
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024
+const IMAGE_EXT = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp'])
+const IGNORE_WORKSPACE_ENTRIES = new Set([
+  'node_modules',
+  '.git',
+  '__pycache__',
+  '.venv',
+  'venv',
+  'env',
+  'dist',
+  'build',
+  '.next',
+  '.nuxt',
+  'target',
+  '.cache',
+  '.idea',
+  '.moe-agent',
+])
 // 只开放工作区文件类工具，避免工作模式接触 shell / 网络 / 子代理等工具
 const WORK_TOOL_NAMES = new Set(['read_file', 'grep', 'glob', 'list_files', 'write_file', 'edit_file'])
 
-const SYSTEM_PROMPT = `你是工作模式的文档编辑助手。用户会提供一份输入文档，输入文档中包含对项目文档的编辑要求。
+function buildSystemPrompt(mode: WorkAnalysisMode): string {
+  return `你是工作模式的文档编辑助手。用户会要求你按一份输入文档对工作区文档进行编辑。
 请按以下规则工作：
-1. 仔细阅读输入文档中的编辑要求，自行判断需要新建或修改工作区中的哪些文档（可能是一个，也可能是多个）。
-2. 先用 read_file 读取相关现有文档，再用 write_file 或 edit_file 写入或修改目标文档；新建文档用 write_file。
-3. 输入文档本身是只读的，禁止修改输入文档。
-4. 保留未被要求改动的内容；文档语言与输入文档保持一致；保持原有格式与结构。
-5. 不要向用户提问，直接完成编辑。完成后用简短中文总结新建/修改了哪些文件。`
+1. 全量模式下用户消息会给出【输入文档内容】；增量模式下给出【本次输入改动】、【上次运行摘要】与输入文档只读路径（必要时可用 read_file 查看全文）。请按其中的要求完成编辑。
+2. 用户消息末尾会给出【工作区文件清单】：动手前先查看清单。若工作区存在与任务相关的原始资料（HTML 快照、文本、Markdown、图片等），必须先使用 read_file / grep 读取并以其为事实依据，不得凭常识编造规则或数据；已有原始资料时不要用"待核实/示意"代替实际内容，并在文档中注明依据来源文件。
+3. 同一主题优先用 edit_file 更新已有相关文档，不要反复新建近义名称的重复文档（例如 xxx-分析.md / xxx-分析与选题方案.md / xxx-选题推荐.md）；只有确实需要新主题或输入明确要求新建时才用 write_file 新建。
+4. 如果输入要求删除、改名或替换某个结论/名称，必须找到并修改所有相关现有文档，而不是只写一份新文档。
+5. 先用 read_file 读取相关现有文档，再用 write_file 或 edit_file 写入或修改目标文档；多份文档之间的结论、名称与数字必须保持一致。
+6. 输入文档本身是只读的，禁止修改输入文档。
+7. 保留未被要求改动的内容；文档语言与输入文档保持一致；保持原有格式与结构。
+8. 不要向用户提问，直接完成编辑。完成后用简短中文总结新建/修改了哪些文件。${
+    mode === 'incremental'
+      ? `\n9. 【本次为增量分析】输入文档只改动了部分内容：只处理用户消息"本次输入改动"中列出的增删内容，未涉及的要求与文档保持不变；禁止重写未受影响的文档或段落，优先用 edit_file 做最小修改。`
+      : `\n9. 【本次为全量分析】请综合输入文档全文与工作区现有资料，更新或创建相关文档并确保结论一致。`
+  }`
+}
+
+function formatSize(bytes: number): string {
+  if (bytes >= 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)}MB`
+  if (bytes >= 1024) return `${Math.round(bytes / 1024)}KB`
+  return `${bytes}B`
+}
+
+/** 生成工作区根目录文件清单（供模型知道有哪些原始资料与已有文档） */
+export function buildWorkspaceListing(ws: string, inputRel: string): string {
+  let entries: fs.Dirent[]
+  try {
+    entries = fs.readdirSync(ws, { withFileTypes: true })
+  } catch (_e) {
+    return '(工作区目录读取失败)'
+  }
+  entries = entries
+    .filter((e) => !IGNORE_WORKSPACE_ENTRIES.has(e.name) && !e.name.startsWith('.'))
+    .sort((a, b) => {
+      const ad = a.isDirectory() ? 0 : 1
+      const bd = b.isDirectory() ? 0 : 1
+      if (ad !== bd) return ad - bd
+      return a.name.toLowerCase().localeCompare(b.name.toLowerCase())
+    })
+  const lines: string[] = []
+  for (const e of entries.slice(0, 80)) {
+    if (e.isDirectory()) {
+      lines.push(`- ${e.name}/（目录）`)
+    } else if (e.isFile()) {
+      let size = 0
+      try {
+        size = fs.statSync(path.join(ws, e.name)).size
+      } catch (_e) {
+        /* ignore */
+      }
+      const tag = e.name === inputRel ? '，输入文档（只读）' : ''
+      lines.push(`- ${e.name}（${formatSize(size)}${tag}）`)
+    }
+  }
+  if (lines.length === 0) return '(工作区暂无文件)'
+  return lines.join('\n')
+}
+
+/** 从输入文档 Markdown 中提取本地图片引用路径（![alt](path)） */
+export function extractInputImageRefs(content: string): string[] {
+  const refs: string[] = []
+  const re = /!\[[^\]]*\]\(\s*<?([^)\s>]+)>?(?:\s+["'][^"']*["'])?\s*\)/g
+  let m: RegExpExecArray | null
+  while ((m = re.exec(content)) !== null) {
+    const p = m[1].trim()
+    if (!p || /^(https?:|data:)/i.test(p)) continue
+    if (!refs.includes(p)) refs.push(p)
+  }
+  return refs
+}
+
+function imageMimeOf(ext: string): string {
+  return (
+    {
+      '.png': 'image/png',
+      '.jpg': 'image/jpeg',
+      '.jpeg': 'image/jpeg',
+      '.gif': 'image/gif',
+      '.webp': 'image/webp',
+      '.bmp': 'image/bmp',
+    } as Record<string, string>
+  )[ext] || 'application/octet-stream'
+}
+
+/** 读取输入文档引用图片为 data URL（仅在模型支持视觉时真正附带） */
+export function loadInputImages(
+  ws: string,
+  inputContent: string,
+  supportsVision: boolean
+): { dataUrls: string[]; totalRefs: number; skipped: number } {
+  const refs = extractInputImageRefs(inputContent)
+  if (refs.length === 0) return { dataUrls: [], totalRefs: 0, skipped: 0 }
+  if (!supportsVision) return { dataUrls: [], totalRefs: refs.length, skipped: refs.length }
+  const dataUrls: string[] = []
+  let skipped = 0
+  for (const ref of refs) {
+    if (dataUrls.length >= MAX_INPUT_IMAGES) {
+      skipped++
+      continue
+    }
+    const abs = resolveWorkspaceFile(ws, ref)
+    if (!abs || !fs.existsSync(abs) || !fs.statSync(abs).isFile()) {
+      skipped++
+      continue
+    }
+    const ext = path.extname(abs).toLowerCase()
+    if (!IMAGE_EXT.has(ext)) {
+      skipped++
+      continue
+    }
+    try {
+      const stat = fs.statSync(abs)
+      if (stat.size > MAX_IMAGE_BYTES) {
+        skipped++
+        continue
+      }
+      const b64 = fs.readFileSync(abs).toString('base64')
+      dataUrls.push(`data:${imageMimeOf(ext)};base64,${b64}`)
+    } catch (_e) {
+      skipped++
+    }
+  }
+  return { dataUrls, totalRefs: refs.length, skipped }
+}
 
 function toPosixRel(ws: string, abs: string): string {
   return path.relative(ws, abs).replace(/\\/g, '/')
@@ -150,15 +298,52 @@ async function executeWork(
 
   const cfg = body.config || {}
   if (!cfg.model) throw new Error('未配置活跃模型，请先在设置中选择模型')
+  const provider = cfg.provider || 'openai'
+  const providerInfo = getProviderInfo(provider)
+  const supportsVision =
+    cfg.vision === true || (providerInfo?.capabilities || []).includes('vision')
 
   setWorkspace(ws)
   const changed = new Map<string, WorkChangedFile>()
   const tools = buildWorkTools(ws, inputAbs, emit, changed)
 
-  const userContent =
-    `请阅读下面的输入文档，并按其内容/要求完成对工作区文档的编辑。\n` +
-    `输入文档路径（只读）：${inputRel}\n\n` +
-    `【输入文档内容开始】\n${inputContent}\n【输入文档内容结束】`
+  // 自动判定全量 / 增量：首次、输入无变化、大改或要求重做 → 全量；同一文档小改 → 只处理 diff
+  const prev = loadWorkState(inputAbs)
+  const decision = decideAnalysisMode(prev, inputContent)
+  emit({ type: 'analysis_mode', mode: decision.mode, reason: decision.reason })
+
+  // 输入文档里的本地截图：仅视觉模型真正附带；非视觉模型给出明确提示
+  const images = loadInputImages(ws, inputContent, supportsVision)
+  if (images.totalRefs > 0 && !supportsVision) {
+    emit({
+      type: 'warning',
+      message: `当前模型不支持图片输入（无视觉能力），输入文档中的 ${images.totalRefs} 张截图不会被识别；请切换到支持视觉的模型或改为文字说明`,
+    })
+  } else if (supportsVision && images.skipped > 0) {
+    emit({
+      type: 'warning',
+      message: `输入文档中有 ${images.skipped} 张图片未附带（文件不存在、格式不支持、超过 5MB 或超过 ${MAX_INPUT_IMAGES} 张上限）`,
+    })
+  }
+
+  const listing = buildWorkspaceListing(ws, inputRel)
+  let userContent: string
+  if (prev && decision.mode === 'incremental' && decision.diff) {
+    userContent =
+      `请按输入文档的最新改动，对受影响的工作区文档做最小修改；未列出的要求与文档保持不变。\n` +
+      `输入文档路径（只读）：${inputRel}\n\n` +
+      `【本次输入改动】（输入文档相对上次运行只改了以下内容）\n${formatLineDiff(decision.diff)}\n\n` +
+      `【上次运行摘要】\n${prev.summary || '(无)'}\n` +
+      `【上次修改的文件】\n${prev.changed.length ? prev.changed.map((p) => `- ${p}`).join('\n') : '(无)'}\n\n` +
+      `【工作区文件清单】\n${listing}\n\n` +
+      `如需查看输入文档全文，可用 read_file 读取上述只读路径。`
+  } else {
+    userContent =
+      `请阅读下面的输入文档，并按其内容/要求完成对工作区文档的编辑。\n` +
+      `输入文档路径（只读）：${inputRel}\n\n` +
+      `【工作区文件清单】\n${listing}\n\n` +
+      `【输入文档内容开始】\n${inputContent}\n【输入文档内容结束】`
+  }
 
   emit({ type: 'status', message: 'AI 正在分析输入文档…' })
 
@@ -182,12 +367,15 @@ async function executeWork(
     }
   }
 
+  const userMessage: TurnMessage = { role: 'user', content: userContent }
+  if (images.dataUrls.length > 0) userMessage.images = images.dataUrls
+
   const messages = (await runTurn(
     {
-      systemPrompt: SYSTEM_PROMPT,
-      messages: [{ role: 'user', content: userContent }] as unknown as TurnMessage[],
+      systemPrompt: buildSystemPrompt(decision.mode),
+      messages: [userMessage],
       tools,
-      provider: cfg.provider || 'openai',
+      provider,
       base_url: cfg.base_url || '',
       api_key: cfg.api_key || '',
       model: cfg.model,
@@ -211,7 +399,17 @@ async function executeWork(
     }
   }
 
-  emit({ type: 'done', changed: Array.from(changed.values()), summary })
+  const changedList = Array.from(changed.values())
+  // 仅成功运行后保存状态，供下次自动判断是否可增量；失败不覆盖上次状态
+  saveWorkState(inputAbs, {
+    input: inputContent,
+    summary,
+    changed: changedList.map((c) => c.path),
+    mode: decision.mode,
+    at: new Date().toISOString(),
+  })
+
+  emit({ type: 'done', changed: changedList, summary })
 }
 
 /**

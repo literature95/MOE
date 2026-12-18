@@ -27,6 +27,7 @@
     "router.ts",
     "work.ts",
     "work-history.ts",
+    "work-state.ts",
     "test.ts",
     "verify-tools.ts",
     "browser-exec.ts",
