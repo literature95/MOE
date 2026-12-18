@@ -64,6 +64,8 @@ export interface AppConfig {
   memoryTurns: number
   /** 上下文窗口 token 上限（可选；空/0 = 后端按提供商目录自动推导，用于循环顶部压缩触发阈值） */
   contextWindow?: number
+  /** 上下文管理方式：auto=阈值自动压缩（默认）；model=模型自管（实验） */
+  contextMode?: 'auto' | 'model'
   /** 权限模式：default 逐条询问 / auto 分类器放行 / bypass 全放行 / plan 只读集 */
   permissionMode: 'default' | 'auto' | 'bypass' | 'plan'
   sessionId: string
@@ -110,6 +112,7 @@ function defaultConfig(): AppConfig {
     models: [],
     memoryMode: 'basic',
     memoryTurns: 20,
+    contextMode: 'auto',
     // 空串表示「尚未绑定会话」：首次发消息时懒生成，避免每次启动凭空生成新 UUID
     // 导致 bootstrap 拉不回旧 sessionId 时历史对话「找不到」
     sessionId: '',

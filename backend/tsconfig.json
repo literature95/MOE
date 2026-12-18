@@ -52,6 +52,7 @@
     "tools/pipeline.ts",
     "tools/plan-mode.ts",
     "tools/agent-tool.ts",
+    "tools/context-tools.ts",
     "tools/read-file.ts",
     "tools/diff.ts",
     "tools/git-tools.ts",

@@ -362,3 +362,11 @@
 - **MOE 自用路由模型**：RoutingTab 新增「设为 MOE 当前模型」按钮：保存当前路由草稿并强制 `enabled=true`，读取保存后的 `snapshot.models`（路由名 + 聚合模型），在 `config.models` 中新增/更新一条 `id='moe-router-local'`、`provider='openai'`、`apiKey='moe-local'`、`baseUrl=snapshot.status.baseUrl`、`label='MOE 本地路由'` 的模型条目，并 `setConfig({ models, activeModelId: entry.id })`；之后 MOE 自己的对话/工具循环经本地网关执行，自动获得优先级故障转移、熔断与聚合模型列表。`RoutingTab` 通过 SettingsPanel 接收 `setConfig`。
 - **防自环**：gateway `configuredEntries()` 与 RoutingTab 的 target 选择器均跳过 `id='moe-router-local'` 或 `apiKey='moe-local'` 的条目，不把它当作上游 target，也不进入 `/v1/models` 聚合目录；测试新增断言验证。
 - **验证**：`test.js` 680 通过 0 失败、`verify-tools.js` 286 通过 0 失败（共 966）；三处 tsc 0 错、lint 0 error；重新打包签名 Valid；打包版实测「设为 MOE 当前模型」写入 config 并切为当前模型、网关统计/日志正常。
+
+### 模型自管上下文 + 用量计量表（参考 FreeHand，2026-12-18）
+
+- 用户确认从 FreeHand 的启发中先做两件事：**模型可见用量计量表** + **可选模型自管上下文**（不接其他智能体）。
+- 新增 `backend/tools/context-tools.ts`：`formatContextMeter` 生成 `[context-meter] round=... context_tokens≈... context_window=... session_requests=... input_tokens=... output_tokens=... cost_usd=... elapsed_s=... [/context-meter]`；`createContextTools` 提供 `context_view`（可编辑前缀编号 1..N 的 role/chars/estimated_tokens/preview；排除 system 与当前 assistant 工具调用消息）与 `context_edit`（remove/replace 区间，replace 支持 user/assistant 摘要）；`validateTranscript` 校验 assistant `tool_calls` 与 `tool` 结果配对（缺失/孤立/未知 id 均拒绝；system 不可编辑）。两个工具 `isReadOnly=true`，不会执行文件操作。
+- `backend/chat.ts`：`ChatConfig.context_mode`（默认 auto；model 才启用自管）。model 模式跳过循环顶部阈值压缩（413 反应式兜底保留），把两个 context 工具加入 batchTools（不传给子代理 agentTool）；系统提示追加自管说明。两种模式在每轮工具结果（含 Nota 全拒绝路径）末尾用 `appendContextMeter` 追加 meter；`activeMessages` 在 messages 构造后赋值供工具闭包使用；`llmRounds` 记录模型调用轮次、`lastCallUsage` 记录最近 usage、耗时用 `streamStartedAt`。`attemptStream` 返回值补 usage（上一轮已做）。
+- 前端：`AppConfig.contextMode?: 'auto' | 'model'`（默认 auto），`useChatStream` 发送 `context_mode`；`ContextTab` 增加「自动压缩（默认）/模型自管（实验）」切换与说明。
+- 测试：`test.js [54]` 10 断言（context_view 编号、非法配对拒绝、remove、replace、计量表格式化×2、streamChat 工具结果含 [context-meter]、auto 模式不暴露 context 工具、model 模式暴露两工具、context_edit 删除旧历史并立即影响下一次模型请求）；`test.js` 690 + `verify-tools.js` 286 = 976 通过；三处 tsc 0 错、lint 0 error；重新打包签名 Valid。

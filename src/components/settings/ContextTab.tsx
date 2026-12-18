@@ -30,7 +30,10 @@ function BlockCell({ label, value, pct }: { label: string; value: number; pct: n
         {fmtTokens(value)} tok
       </div>
       <div className="h-1 rounded-full mt-1.5" style={{ background: 'var(--bg-tertiary)' }}>
-        <div className="h-full rounded-full transition-all" style={{ width: `${Math.min(pct, 100)}%`, background: barColor(pct) }} />
+        <div
+          className="h-full rounded-full transition-all"
+          style={{ width: `${Math.min(pct, 100)}%`, background: barColor(pct) }}
+        />
       </div>
     </div>
   )
@@ -41,10 +44,11 @@ export interface ContextTabProps {
   setConfig: (c: Partial<AppConfig>) => void
 }
 
-export function ContextTab({ config }: ContextTabProps) {
+export function ContextTab({ config, setConfig }: ContextTabProps) {
   const messages = useStore((s) => s.messages)
   const analysis = useMemo(() => analyzeContext(messages), [messages])
   const windowTokens = config.contextWindow ?? 128_000
+  const contextMode = config.contextMode || 'auto'
   const totalPct = Math.round((analysis.totalTokens / windowTokens) * 1000) / 10
   const block = analysis.block
   const blockTotal = Math.max(1, analysis.totalTokens)
@@ -74,18 +78,69 @@ export function ContextTab({ config }: ContextTabProps) {
             />
           </div>
           {totalPct >= 70 && (
-            <div className="text-[10px] mt-1.5" style={{ color: totalPct >= 90 ? 'var(--danger)' : '#f59e0b' }}>
+            <div
+              className="text-[10px] mt-1.5"
+              style={{ color: totalPct >= 90 ? 'var(--danger)' : '#f59e0b' }}
+            >
               上下文接近上限：即将触发自动压缩或 413 重试
             </div>
           )}
         </div>
       </div>
 
+      <div
+        className="p-3 rounded-xl space-y-2"
+        style={{ background: 'var(--card-bg)', border: '1px solid var(--border)' }}
+      >
+        <div className="text-xs font-medium" style={{ color: 'var(--text)' }}>
+          上下文管理方式
+        </div>
+        <div className="flex gap-2">
+          <button
+            onClick={() => setConfig({ contextMode: 'auto' })}
+            className="flex-1 px-2 py-1.5 rounded-lg text-xs"
+            style={{
+              background: contextMode === 'auto' ? 'var(--accent)' : 'var(--bg-secondary)',
+              color: contextMode === 'auto' ? '#fff' : 'var(--text-secondary)',
+            }}
+          >
+            自动压缩（默认）
+          </button>
+          <button
+            onClick={() => setConfig({ contextMode: 'model' })}
+            className="flex-1 px-2 py-1.5 rounded-lg text-xs"
+            style={{
+              background: contextMode === 'model' ? 'var(--accent)' : 'var(--bg-secondary)',
+              color: contextMode === 'model' ? '#fff' : 'var(--text-secondary)',
+            }}
+          >
+            模型自管（实验）
+          </button>
+        </div>
+        <div className="text-[10px] leading-relaxed" style={{ color: 'var(--text-tertiary)' }}>
+          {contextMode === 'model'
+            ? '关闭阈值自动压缩（仅 413 超限时兜底一次）；向模型提供 context_view / context_edit 工具，并把 [context-meter] 上下文/Token/费用/耗时追加到每轮工具结果末尾。'
+            : '保持现有阈值微压缩/自动压缩；每轮工具结果末尾会追加模型可见的 [context-meter] 用量计量。'}
+        </div>
+      </div>
+
       <div className="grid grid-cols-2 gap-2">
         <BlockCell label="用户输入" value={block.user} pct={(block.user / blockTotal) * 100} />
-        <BlockCell label="助手回复" value={block.assistant} pct={(block.assistant / blockTotal) * 100} />
-        <BlockCell label="工具调用参数" value={block.toolCalls} pct={(block.toolCalls / blockTotal) * 100} />
-        <BlockCell label="工具结果" value={block.toolResults} pct={(block.toolResults / blockTotal) * 100} />
+        <BlockCell
+          label="助手回复"
+          value={block.assistant}
+          pct={(block.assistant / blockTotal) * 100}
+        />
+        <BlockCell
+          label="工具调用参数"
+          value={block.toolCalls}
+          pct={(block.toolCalls / blockTotal) * 100}
+        />
+        <BlockCell
+          label="工具结果"
+          value={block.toolResults}
+          pct={(block.toolResults / blockTotal) * 100}
+        />
       </div>
 
       {analysis.tools.length > 0 && (
@@ -106,7 +161,10 @@ export function ContextTab({ config }: ContextTabProps) {
                     ×{t.count}
                   </span>
                 </span>
-                <span className="shrink-0 text-[10px]" style={{ color: t.errors ? 'var(--danger)' : 'var(--text-tertiary)' }}>
+                <span
+                  className="shrink-0 text-[10px]"
+                  style={{ color: t.errors ? 'var(--danger)' : 'var(--text-tertiary)' }}
+                >
                   {fmtTokens(t.argTokens)} 参 + {fmtTokens(t.resultTokens)} 果
                   {t.errors > 0 ? ` · ${t.errors} 失败` : ''}
                 </span>
@@ -147,7 +205,8 @@ export function ContextTab({ config }: ContextTabProps) {
         className="text-[10px] p-2 rounded-lg"
         style={{ background: 'var(--bg-secondary)', color: 'var(--text-tertiary)' }}
       >
-        当前会话维度：流式期间的实时数据（tools）与历史透传（tool_calls/tool 消息）。正常完成的会话 reload 后工具痕迹以存档为准。
+        当前会话维度：流式期间的实时数据（tools）与历史透传（tool_calls/tool 消息）。正常完成的会话
+        reload 后工具痕迹以存档为准。
       </div>
     </div>
   )

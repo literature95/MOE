@@ -159,6 +159,7 @@ export function useChatStream({ config, actions, onBrowserUrl }: Options) {
             memory_mode: config.memoryMode,
             memory_turns: config.memoryTurns,
             contextWindow: config.contextWindow,
+            context_mode: config.contextMode || 'auto',
             permission_mode: config.permissionMode,
             resume,
           },

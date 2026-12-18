@@ -20,6 +20,7 @@ import { getCurrentBrowserUrl } from './tools/web-fetch'
 import { prepareToolBatch, executePreparedToolBatch } from './tools/pipeline'
 import { createPlanModeTools, defaultPlanAdapter, getSessionPlanState, EXIT_PLAN_MODE_TOOL_NAME } from './tools/plan-mode'
 import { createAgentTool } from './tools/agent-tool'
+import { createContextTools, formatContextMeter } from './tools/context-tools'
 import { setCronExecutor } from './tools/cron'
 import { setSkillLLMConfig } from './tools/skill-tool'
 import { recallMemories, buildMemoryInjection } from './store/memdir'
@@ -50,6 +51,8 @@ interface ChatConfig {
   memory_mode?: string
   memory_turns?: number
   contextWindow?: number
+  /** 上下文管理方式：auto=现有阈值压缩（默认）；model=模型自管（实验，提供 context_view/context_edit，关闭阈值压缩） */
+  context_mode?: string
   maybeCompact?: (
     ctx: { messages: TurnMessage[]; tokens: number },
     signal?: AbortSignal
@@ -360,10 +363,21 @@ async function* streamChat(
     maybeCompact: config.maybeCompact,
     contextWindow: config.contextWindow,
   })
-  const toolDefs = [...baseBatchTools, agentTool] as unknown as LLMToolDef[]
-  const batchTools = [...baseBatchTools, agentTool]
+  const modelManagedContext = String(config.context_mode || 'auto') === 'model'
+  let activeMessages: LLMMessage[] | null = null
+  const contextTools = modelManagedContext
+    ? createContextTools({
+        getMessages: () => activeMessages || [],
+        getContextWindow: () => config.contextWindow,
+      })
+    : []
+  const batchTools = [...baseBatchTools, ...contextTools, agentTool]
+  const toolDefs = batchTools as unknown as LLMToolDef[]
   const abortSignal = signal || new AbortController().signal
   let upgradedMaxTokens = false
+  let llmRounds = 0
+  let lastCallUsage: LLMUsage | undefined
+  const streamStartedAt = Date.now()
 
   // 专家自动进化（后台、不阻塞当前流）：仅在出现错误或用户纠正信号时触发，
   // 且必须已有评测用例（无用例不做无门禁的自动改提示词）；结果写入 evolutionLog。
@@ -509,7 +523,10 @@ async function* streamChat(
             wireCalls = toWireCalls(event.tool_calls || [])
             reason = event.stopReason
             // T1.2：每轮 LLM 响应真实 usage 记账（error 前的 partial 轮也会在异常路径兜底）
-            if (event.usage) accUsage(llmConfig.model || 'unknown', event.usage, fullContent)
+            if (event.usage) {
+              accUsage(llmConfig.model || 'unknown', event.usage, fullContent)
+              lastCallUsage = event.usage
+            }
             // T1.3：每次采样完成触发 post-sampling hooks（记忆提取/摘要/审计等副动作解耦出口；
             // 失败被注册表吞掉，不影响主循环；含 413 重试轮与 length 恢复轮在内的所有采样均触发）
             await runPostSamplingHooks(
@@ -643,7 +660,11 @@ async function* streamChat(
       '若你记不清某个网站的确切域名，先用 web_search 搜索其官方网址，再调用 open_browser，绝不要编造或拼凑残缺网址。' +
       '把用户给的网址或网站首页网址【原样】传给 open_browser，不要自行添加 ?force_mobile、?from 等多余参数，也不要改动域名。' +
       '2) 当用户要求 查看/分析/读取/总结 内置浏览器里的"当前页面/这个页面/此页面"时，你必须调用 web_fetch 工具并【省略 url 参数】（它会抓取内置浏览器当前展示的页面）来查看页面内容，并基于抓取到的真实文本作答；禁止凭对话记忆或猜测凭空总结页面内容。'
-    const finalSystemPrompt = systemPrompt + toolInjection + browserAnchor + toolUseRules + memoryInjection
+    const contextModeInjection = modelManagedContext
+      ? '\n\n上下文自管模式（实验）已开启：你可以用 context_view 查看当前上下文消息编号（从 1 开始、不含 system），再用 context_edit 删除或替换旧的 user/assistant/tool 消息（replace 会用一条摘要消息替代区间）。不要编辑 system。若编辑破坏 assistant tool_call 与 tool 结果的配对会被拒绝且不修改。阈值自动压缩已关闭，仅在上下文超限报错时兜底压缩一次；请优先保留任务目标、关键结论和最近工具结果。'
+      : ''
+    const finalSystemPrompt =
+      systemPrompt + toolInjection + browserAnchor + toolUseRules + memoryInjection + contextModeInjection
 
     // §14.2 恢复：config.resume 且存在崩溃遗留 activeTurn → 以其现场为上下文基座继续（不走 LLM 重放）
     let resumeBase: TurnMessage[] | null = null
@@ -661,6 +682,32 @@ async function* streamChat(
           ...history.map((m) => m as LLMMessage),
           { role: 'user', content: resolvedMessage },
         ]
+
+    activeMessages = messages
+    const appendContextMeter = (): void => {
+      if (!activeMessages) return
+      const last = activeMessages[activeMessages.length - 1]
+      if (!last || last.role !== 'tool') return
+      if (String(last.content || '').includes('[context-meter]')) return
+      const contextTokens = estimateTokens(
+        activeMessages as unknown as Array<{ content?: string }>
+      )
+      last.content =
+        String(last.content || '') +
+        '\n\n' +
+        formatContextMeter({
+          round: llmRounds,
+          contextTokens,
+          contextWindow: config.contextWindow,
+          sessionRequests: sessionUsage?.requests,
+          inputTokens: sessionUsage?.inputTokens,
+          outputTokens: sessionUsage?.outputTokens,
+          lastPromptTokens: lastCallUsage?.promptTokens,
+          costUsd: sessionUsage?.costUsd,
+          elapsedMs: Date.now() - streamStartedAt,
+          modelManaged: modelManagedContext,
+        })
+    }
 
     // P1-6 KV cache 前缀回填：压缩请求前缀 = system + 保留 tail（与压缩后主请求一致，
     // OpenAI 兼容提供商按前缀自动命中 prompt cache；仅装配压缩器时消费）
@@ -703,7 +750,7 @@ async function* streamChat(
 
         // ② 循环顶部压缩检查（Layer 7，§12.1/§12.3）
         // T2.2a 移除外层门限：三层决策集中在 maybeCompact 内部（50% micro / 80% auto）
-        if (config.maybeCompact && config.contextWindow) {
+        if (!modelManagedContext && config.maybeCompact && config.contextWindow) {
           // Nota：压缩前触点（serial deny → 跳过本次压缩检查）
           const notaCompact = await runNotaSerial(
             'pre_compact',
@@ -744,6 +791,7 @@ async function* streamChat(
         }
 
         // ③ 流式 LLM 响应（含 stopReason）
+        llmRounds += 1
         const outcome = yield* forward(streamAssistant(messages))
         const { fullContent, wireCalls, reason } = outcome
         yield* flushPartials()
@@ -821,7 +869,10 @@ async function* streamChat(
           }
         }
         const allowedCalls = batchCalls.filter((tc) => !notaDenied.has(tc))
-        if (!allowedCalls.length) continue
+        if (!allowedCalls.length) {
+          appendContextMeter()
+          continue
+        }
 
         // 工具批执行（Layer 2 管道，两段式）：先 prepare（含 §10 权限决策）→ 冲刷权限事件 → 执行
         const preparedBatch = await prepareToolBatch(
@@ -854,6 +905,7 @@ async function* streamChat(
             ok: !r.isError,
           }
         }
+        appendContextMeter()
         yield* flushPartials()
         persistActive()
 

@@ -44,7 +44,7 @@ import { listProviders, getProviderInfo } from './models/providers'
 import { fetchProviderModels, parseModelListPayload, prettifyModelName } from './models/model-list'
 import { recordUsage, getUsage, recordSessionUsage, resetSessionUsage, loadSessionUsage, getSessionUsage } from './models/usage'
 import { getLLM, toOpenAIWireMessages } from './models/llm'
-import type { LLMUsage } from './models/llm'
+import type { LLMUsage, LLMMessage } from './models/llm'
 import { saveSessionUsage } from './store/session'
 import { searchSessions, clearSearchIndex } from './store/search'
 import { syncSkillTools } from './tools/skill-tool'
@@ -87,6 +87,7 @@ import { TaskStore, createTaskTools } from './tools/tasks'
 import { CronStore, createCronTools, cronMatches, scanDueJobs, setCronExecutor } from './tools/cron'
 import { askUserTool } from './tools/ask-user'
 import { agentGetStatusTool, agentCancelTool, getBgAgent } from './tools/agent-tool'
+import { createContextTools, formatContextMeter } from './tools/context-tools'
 import { McpClient } from './tools/mcp-client'
 import { registerExternalServer, resetMcpForTest, isMcpTool, parseMcpToolName, waitForMcpTools } from './tools/mcp'
 import { TurnAgent, withRetry, retryBackoffMs, isRetryableError } from './agent'
@@ -4424,6 +4425,327 @@ async function main(): Promise<void> {
   else process.env.MOE_CONFIG_PATH = prevConfigPath
   if (prevRoutingPath === undefined) delete process.env.MOE_ROUTING_PATH
   else process.env.MOE_ROUTING_PATH = prevRoutingPath
+
+  // [54] 模型自管上下文（实验）+ 用量计量表（参考 FreeHand）
+  console.log('\n[54] 模型自管上下文 + 用量计量表')
+  const ctxMessages: LLMMessage[] = [
+    { role: 'system', content: 'sys' },
+    { role: 'user', content: 'user task' },
+    {
+      role: 'assistant',
+      content: '',
+      tool_calls: [{ id: 'call1', type: 'function', function: { name: 'bash', arguments: '{}' } }],
+    },
+    { role: 'tool', content: 'tool result', tool_call_id: 'call1' },
+    { role: 'user', content: 'next question' },
+    {
+      role: 'assistant',
+      content: '',
+      tool_calls: [
+        { id: 'edit1', type: 'function', function: { name: 'context_edit', arguments: '{}' } },
+      ],
+    },
+  ]
+  const contextTools = createContextTools({
+    getMessages: () => ctxMessages,
+    getContextWindow: () => 8000,
+  })
+  const contextViewTool = contextTools.find((t) => t.name === 'context_view')!
+  const contextEditTool = contextTools.find((t) => t.name === 'context_edit')!
+  const viewRaw = await contextViewTool.invoke({})
+  const viewJson = JSON.parse(viewRaw) as {
+    editable_count?: number
+    messages?: Array<{ index?: number }>
+  }
+  assert(
+    viewJson.editable_count === 4 &&
+      viewJson.messages?.length === 4 &&
+      viewJson.messages?.[0]?.index === 1,
+    'context_view 列出可编辑消息编号（排除 system 与当前 assistant）'
+  )
+  const beforeInvalid = ctxMessages.length
+  const invalidEdit = await contextEditTool.invoke({ action: 'remove', start: 2 })
+  assert(
+    invalidEdit.includes('拒绝') && ctxMessages.length === beforeInvalid,
+    'context_edit 破坏工具调用配对时拒绝且不修改'
+  )
+  const removeResult = await contextEditTool.invoke({ action: 'remove', start: 2, end: 3 })
+  assert(
+    removeResult.includes('已应用') &&
+      ctxMessages.length === 4 &&
+      !ctxMessages.some((m) => m.tool_calls?.some((c) => c.id === 'call1')),
+    'context_edit remove 可删除 assistant tool_call + 对应 tool 结果'
+  )
+  const replaceResult = await contextEditTool.invoke({
+    action: 'replace',
+    start: 1,
+    end: 2,
+    content: 'SUMMARY: 用户先前的任务与结果',
+    role: 'assistant',
+  })
+  assert(
+    replaceResult.includes('已应用') &&
+      ctxMessages[1]?.role === 'assistant' &&
+      (ctxMessages[1]?.content || '').includes('SUMMARY') &&
+      ctxMessages.length === 3,
+    'context_edit replace 用一条摘要消息替换区间'
+  )
+  const meterManaged = formatContextMeter({
+    round: 2,
+    contextTokens: 1200,
+    contextWindow: 8000,
+    sessionRequests: 3,
+    inputTokens: 500,
+    outputTokens: 100,
+    costUsd: 0.0123,
+    elapsedMs: 3400,
+    modelManaged: true,
+  })
+  assert(
+    meterManaged.includes('[context-meter]') &&
+      meterManaged.includes('context_tokens≈1200') &&
+      meterManaged.includes('context_window=8000') &&
+      meterManaged.includes('cost_usd=0.0123') &&
+      meterManaged.includes('context_view'),
+    '用量计量表包含上下文/窗口/费用/耗时并提示自管工具'
+  )
+  const meterAuto = formatContextMeter({ round: 1, contextTokens: 100, elapsedMs: 1000 })
+  assert(
+    meterAuto.includes('[context-meter]') && !meterAuto.includes('context_view'),
+    '自动模式计量表不提示自管工具'
+  )
+
+  const t54Requests: Array<{
+    messages?: Array<{ role?: string; content?: string }>
+    tools?: Array<{ function?: { name?: string } }>
+  }> = []
+  const t54Server = http.createServer((req, res) => {
+    let body = ''
+    req.on('data', (c) => (body += c))
+    req.on('end', () => {
+      const parsed = JSON.parse(body || '{}') as (typeof t54Requests)[number]
+      t54Requests.push(parsed)
+      const n = parsed.messages?.length ?? 0
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+      if (n <= 2) {
+        res.write(
+          'data: ' +
+            JSON.stringify({
+              choices: [
+                {
+                  index: 0,
+                  delta: {
+                    tool_calls: [
+                      {
+                        index: 0,
+                        id: 'call_t54',
+                        function: {
+                          name: 'read_file',
+                          arguments: '{"path":"not-exist-54.txt"}',
+                        },
+                      },
+                    ],
+                  },
+                  finish_reason: 'tool_calls',
+                },
+              ],
+            }) +
+            '\n\n'
+        )
+      } else {
+        res.write(
+          'data: ' +
+            JSON.stringify({
+              choices: [{ index: 0, delta: { content: 't54-final' }, finish_reason: null }],
+            }) +
+            '\n\n'
+        )
+        res.write(
+          'data: ' +
+            JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] }) +
+            '\n\n'
+        )
+      }
+      res.end()
+    })
+  })
+  await new Promise<void>((r) => t54Server.listen(0, '127.0.0.1', r))
+  const t54Url = `http://127.0.0.1:${(t54Server.address() as { port: number }).port}`
+  const t54Sid = 't54-meter-' + Date.now()
+  const t54Config = buildChatConfig({
+    provider: 'openai',
+    base_url: t54Url,
+    api_key: 'mock',
+    model: 'gpt-4o',
+    contextWindow: 100000,
+    memory_mode: 'off',
+    permission_mode: 'bypass',
+    context_mode: 'auto',
+    workspace: tmpDir,
+  })
+  for await (const _evt of streamChat('meter integration', t54Sid, t54Config, new AbortController().signal)) {
+    /* 消费 */
+  }
+  const t54Second = t54Requests[1]
+  const t54LastTool = [...(t54Second?.messages || [])].reverse().find((m) => m.role === 'tool')
+  assert(
+    !!t54Second &&
+      String(t54LastTool?.content || '').includes('[context-meter]') &&
+      String(t54LastTool?.content || '').includes('context_tokens≈') &&
+      String(t54LastTool?.content || '').includes('cost_usd='),
+    'streamChat 在工具结果末尾追加模型可见的 [context-meter]'
+  )
+  const t54AutoTools = (t54Requests[0]?.tools || []).map((t) => t.function?.name || '')
+  assert(
+    !t54AutoTools.includes('context_view') && !t54AutoTools.includes('context_edit'),
+    '自动模式不暴露 context_view/context_edit'
+  )
+  fs.rmSync(sessionPath(t54Sid), { force: true })
+
+  const t54ModelRequests: Array<{ tools?: Array<{ function?: { name?: string } }> }> = []
+  const t54ModelServer = http.createServer((req, res) => {
+    let body = ''
+    req.on('data', (c) => (body += c))
+    req.on('end', () => {
+      t54ModelRequests.push(JSON.parse(body || '{}') as (typeof t54ModelRequests)[number])
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+      res.write(
+        'data: ' +
+          JSON.stringify({
+            choices: [{ index: 0, delta: { content: 'managed-ok' }, finish_reason: null }],
+          }) +
+          '\n\n'
+      )
+      res.write(
+        'data: ' +
+          JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] }) +
+          '\n\n'
+      )
+      res.end()
+    })
+  })
+  await new Promise<void>((r) => t54ModelServer.listen(0, '127.0.0.1', r))
+  const t54ModelUrl = `http://127.0.0.1:${(t54ModelServer.address() as { port: number }).port}`
+  const t54ModelSid = 't54-model-' + Date.now()
+  const t54ModelConfig = buildChatConfig({
+    provider: 'openai',
+    base_url: t54ModelUrl,
+    api_key: 'mock',
+    model: 'gpt-4o',
+    contextWindow: 100000,
+    memory_mode: 'off',
+    permission_mode: 'bypass',
+    context_mode: 'model',
+  })
+  for await (const _evt of streamChat(
+    'managed context test',
+    t54ModelSid,
+    t54ModelConfig,
+    new AbortController().signal
+  )) {
+    /* 消费 */
+  }
+  const t54ModelTools = (t54ModelRequests[0]?.tools || []).map((t) => t.function?.name || '')
+  assert(
+    t54ModelTools.includes('context_view') && t54ModelTools.includes('context_edit'),
+    '上下文自管模式向模型暴露 context_view / context_edit 工具'
+  )
+  fs.rmSync(sessionPath(t54ModelSid), { force: true })
+
+  const t54EditRequests: Array<{
+    messages?: Array<{ role?: string; content?: string }>
+  }> = []
+  const t54EditServer = http.createServer((req, res) => {
+    let body = ''
+    req.on('data', (c) => (body += c))
+    req.on('end', () => {
+      t54EditRequests.push(JSON.parse(body || '{}') as (typeof t54EditRequests)[number])
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+      if (t54EditRequests.length === 1) {
+        res.write(
+          'data: ' +
+            JSON.stringify({
+              choices: [
+                {
+                  index: 0,
+                  delta: {
+                    tool_calls: [
+                      {
+                        index: 0,
+                        id: 'call_ctx_edit',
+                        function: {
+                          name: 'context_edit',
+                          arguments: JSON.stringify({ action: 'remove', start: 1, end: 2 }),
+                        },
+                      },
+                    ],
+                  },
+                  finish_reason: 'tool_calls',
+                },
+              ],
+            }) +
+            '\n\n'
+        )
+      } else {
+        res.write(
+          'data: ' +
+            JSON.stringify({
+              choices: [{ index: 0, delta: { content: 't54-edit-final' }, finish_reason: null }],
+            }) +
+            '\n\n'
+        )
+        res.write(
+          'data: ' +
+            JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] }) +
+            '\n\n'
+        )
+      }
+      res.end()
+    })
+  })
+  await new Promise<void>((r) => t54EditServer.listen(0, '127.0.0.1', r))
+  const t54EditUrl = `http://127.0.0.1:${(t54EditServer.address() as { port: number }).port}`
+  const t54EditSid = 't54-edit-' + Date.now()
+  saveMessages(t54EditSid, [
+    { role: 'user', content: 'old-user' },
+    { role: 'assistant', content: 'old-assistant' },
+  ])
+  const t54EditConfig = buildChatConfig({
+    provider: 'openai',
+    base_url: t54EditUrl,
+    api_key: 'mock',
+    model: 'gpt-4o',
+    contextWindow: 100000,
+    memory_mode: 'on',
+    permission_mode: 'bypass',
+    context_mode: 'model',
+  })
+  let t54EditToolOk = false
+  for await (const evt of streamChat(
+    'new-user',
+    t54EditSid,
+    t54EditConfig,
+    new AbortController().signal
+  )) {
+    if (evt.type === 'tool_end' && evt.name === 'context_edit' && evt.ok) t54EditToolOk = true
+  }
+  const t54EditSecondMsgs = t54EditRequests[1]?.messages || []
+  assert(
+    t54EditToolOk &&
+      t54EditSecondMsgs.every(
+        (m) =>
+          !String(m.content || '').includes('old-user') &&
+          !String(m.content || '').includes('old-assistant')
+      ) &&
+      t54EditSecondMsgs.some((m) => String(m.content || '').includes('new-user')) &&
+      t54EditSecondMsgs.some((m) => m.role === 'tool'),
+    '模型自管模式可用 context_edit 删除旧历史并立即影响下一次模型请求'
+  )
+  fs.rmSync(sessionPath(t54EditSid), { force: true })
+  await new Promise<void>((r) => t54EditServer.close(() => r()))
+  await new Promise<void>((r) => t54Server.close(() => r()))
+  await new Promise<void>((r) => t54ModelServer.close(() => r()))
+
   // 清理
   try {
     fs.rmSync(tmpDir, { recursive: true })
