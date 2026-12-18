@@ -355,3 +355,10 @@
 - **Claude Code 配置接管**：RoutingConfig 新增 `clients.claudeCode`（默认 false）。`applyClaudeCodeTakeover(baseUrl)` 只改 `~/.claude/settings.json` 的 `env.ANTHROPIC_BASE_URL=http://127.0.0.1:<port>` 与 `env.ANTHROPIC_AUTH_TOKEN=PROXY_MANAGED`，首次接管前的原始值（含缺省状态）存入 `~/.moe-agent/routing-takeover.json`；`restoreClaudeCodeTakeover()` 按备份恢复。网关启用且接管开启时 applyNow 自动接管；关闭接管/停用路由时恢复；Electron `before-quit` 调 `POST /api/routing/takeover/restore {disable:false}` 临时恢复（下次启动重接管），daemon `exit` 钩子兜底；`MOE_CLAUDE_SETTINGS_PATH`/`MOE_TAKEOVER_PATH` 可覆盖路径。新增端点 `POST /api/routing/takeover/restore`（`disable:true` 还会写回 `clients.claudeCode=false`）。RoutingTab 增加接管开关、恢复按钮、Claude Code/OpenAI 环境变量复制按钮。
 - **请求统计与日志**：`RoutingSnapshot` 新增 `stats`（totalRequests/succeeded/failed/prompt/completion/totalTokens/byModel）、`requests`（最近 30 条返回；内存保留 100 条：模型、协议、stream、状态、target、attempts、latencyMs、tokens、error）与 `takeover`（claudeCode.active/settingsPath）。`runCompletion` 在成功/失败/无 target/不可重试/流式已提交失败等路径记录；attemptStream 返回值补 usage。RoutingTab 展示本次运行统计与最近请求日志。
 - **验证**：`test.ts [53]` 新增 3 断言（stats/requests 记录、接管写入并保留其他配置、关闭接管恢复原始值），`test.js` 681 通过 0 失败、`verify-tools.js` 286 通过 0 失败（共 967）；三处 tsc 0 错、lint 0 error；重新打包签名 Valid。
+
+### 方向修正：先做好 MOE 自己（2026-12-18）
+
+- 用户决定：**不和其他智能体/CLI 相连，先做好自己**。撤销上一节的 Claude Code 配置接管/退出恢复/恢复端点等外部接管代码（`clients`、takeover 状态、`before-quit` 钩子、`/api/routing/takeover/restore`、相关 UI 与环境变量覆盖均移除）；保留对 MOE 自身有用的网关请求统计/日志。
+- **MOE 自用路由模型**：RoutingTab 新增「设为 MOE 当前模型」按钮：保存当前路由草稿并强制 `enabled=true`，读取保存后的 `snapshot.models`（路由名 + 聚合模型），在 `config.models` 中新增/更新一条 `id='moe-router-local'`、`provider='openai'`、`apiKey='moe-local'`、`baseUrl=snapshot.status.baseUrl`、`label='MOE 本地路由'` 的模型条目，并 `setConfig({ models, activeModelId: entry.id })`；之后 MOE 自己的对话/工具循环经本地网关执行，自动获得优先级故障转移、熔断与聚合模型列表。`RoutingTab` 通过 SettingsPanel 接收 `setConfig`。
+- **防自环**：gateway `configuredEntries()` 与 RoutingTab 的 target 选择器均跳过 `id='moe-router-local'` 或 `apiKey='moe-local'` 的条目，不把它当作上游 target，也不进入 `/v1/models` 聚合目录；测试新增断言验证。
+- **验证**：`test.js` 680 通过 0 失败、`verify-tools.js` 286 通过 0 失败（共 966）；三处 tsc 0 错、lint 0 error；重新打包签名 Valid；打包版实测「设为 MOE 当前模型」写入 config 并切为当前模型、网关统计/日志正常。

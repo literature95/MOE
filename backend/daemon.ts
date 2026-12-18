@@ -3,7 +3,7 @@
 // Standalone 模式: node daemon.js --port 8720
 import { configureDispatcher } from './models/llm'
 import { startCronScheduler } from './tools/cron'
-import { registerTakeoverExitHandler, startRoutingGateway } from './routing/gateway'
+import { startRoutingGateway } from './routing/gateway'
 
 // 解析命令行参数
 function parseArgs(argv: string[]): { pipe?: string; port?: number } {
@@ -30,7 +30,6 @@ async function main(): Promise<void> {
 
   // cron 调度器：每分钟扫描到期 job（executor 由每次 streamChat 装配时注入，见 chat.ts）
   startCronScheduler()
-  registerTakeoverExitHandler()
 
   if (args.pipe) {
     // Electron 模式：named pipe + CBOR

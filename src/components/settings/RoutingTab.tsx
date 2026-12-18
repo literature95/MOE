@@ -3,15 +3,15 @@ import {
   fetchRouting,
   saveRouting,
   resetRoutingHealth,
-  restoreClientTakeover,
   type RoutingConfig,
   type RoutingSnapshot,
   type RoutingTarget,
 } from '../../api'
-import { type AppConfig } from '../../store'
+import { type AppConfig, type ModelEntry } from '../../store'
 
 export interface RoutingTabProps {
   config: AppConfig
+  setConfig: (c: Partial<AppConfig>) => void
 }
 
 function cloneConfig(cfg: RoutingConfig): RoutingConfig {
@@ -19,7 +19,7 @@ function cloneConfig(cfg: RoutingConfig): RoutingConfig {
 }
 
 // 本地模型路由（参考 CC Switch）：统一模型列表（聚合）、按优先级故障转移、熔断器。
-export function RoutingTab({ config }: RoutingTabProps) {
+export function RoutingTab({ config, setConfig }: RoutingTabProps) {
   const [snapshot, setSnapshot] = useState<RoutingSnapshot | null>(null)
   const [draft, setDraft] = useState<RoutingConfig | null>(null)
   const [message, setMessage] = useState('')
@@ -42,6 +42,8 @@ export function RoutingTab({ config }: RoutingTabProps) {
   const modelOptions = useMemo(() => {
     const out: Array<{ value: string; label: string }> = []
     for (const entry of config.models) {
+      // 不把 MOE 本地路由条目自身当作上游 target，避免自环
+      if (entry.id === 'moe-router-local' || entry.apiKey === 'moe-local') continue
       const models =
         Array.isArray(entry.models) && entry.models.length
           ? entry.models
@@ -187,24 +189,48 @@ export function RoutingTab({ config }: RoutingTabProps) {
     }
   }
 
-  const restoreTakeover = async () => {
+  // 把当前保存的路由/聚合配置变成 MOE 自己可选的模型：
+  // 在 config.models 里新增/更新一条指向本地网关的 OpenAI 兼容条目（apiKey=moe-local，不会加入聚合目录）。
+  const activateLocalRoutingModel = async () => {
+    if (!draft) return
+    setSaving(true)
+    setMessage('')
     try {
-      const s = await restoreClientTakeover(true)
+      const s = await saveRouting({ ...draft, enabled: true })
       setSnapshot(s)
       setDraft(cloneConfig(s.config))
-      setMessage('已恢复 Claude Code 原始配置并关闭接管')
+      const modelIds = s.models.map((m) => m.id)
+      if (modelIds.length === 0) {
+        setMessage('请先添加一个路由或启用聚合，再设为当前模型')
+        return
+      }
+      const defaultModel = s.config.routes[0]?.id || modelIds[0]
+      const existing = config.models.find(
+        (m) => m.id === 'moe-router-local' || m.apiKey === 'moe-local'
+      )
+      const entry: ModelEntry = {
+        ...(existing || {}),
+        id: existing?.id || 'moe-router-local',
+        provider: 'openai',
+        label: 'MOE 本地路由',
+        baseUrl: s.status.baseUrl,
+        apiKey: 'moe-local',
+        model: defaultModel,
+        models: modelIds,
+        capabilities: [],
+        category: 'local',
+      }
+      const models = existing
+        ? config.models.map((m) => (m.id === existing.id ? entry : m))
+        : [...config.models, entry]
+      setConfig({ models, activeModelId: entry.id })
+      setMessage(
+        `已将 MOE 当前模型设为「MOE 本地路由 · ${defaultModel}」，后续对话会经本地网关自动故障转移`
+      )
     } catch (e) {
-      setMessage('恢复失败：' + (e instanceof Error ? e.message : String(e)))
-    }
-  }
-
-  const copyText = async (text: string, label: string) => {
-    try {
-      if (!navigator.clipboard) throw new Error('clipboard unavailable')
-      await navigator.clipboard.writeText(text)
-      setMessage(`已复制 ${label}`)
-    } catch {
-      setMessage(`复制失败，请手动选择「${label}」文本`)
+      setMessage('设置失败：' + (e instanceof Error ? e.message : String(e)))
+    } finally {
+      setSaving(false)
     }
   }
 
@@ -222,7 +248,6 @@ export function RoutingTab({ config }: RoutingTabProps) {
     ? status.baseUrl.replace(/\/v1$/, '')
     : `http://127.0.0.1:${draft.port}`
   const stats = snapshot?.stats
-  const takeoverState = snapshot?.takeover?.claudeCode
 
   return (
     <div className="space-y-3 text-xs">
@@ -251,11 +276,11 @@ export function RoutingTab({ config }: RoutingTabProps) {
       </div>
 
       <div className="text-[10px] leading-relaxed" style={{ color: 'var(--text-tertiary)' }}>
-        OpenAI Base URL：<code>{origin}/v1</code>
+        本地网关（仅本机）：<code>{origin}</code>
         <br />
-        Anthropic Base URL：<code>{origin}</code>
+        OpenAI 兼容：<code>{origin}/v1</code> · Anthropic Messages：<code>{origin}</code>
         <br />
-        API Key 任意填写；模型名用下方「聚合模型」或路由名（仅本机访问）。
+        点击「设为 MOE 当前模型」让 MOE 自己的对话走本地路由/故障转移；模型用下方聚合模型或路由名。
       </div>
       {status?.error && (
         <div
@@ -367,26 +392,6 @@ export function RoutingTab({ config }: RoutingTabProps) {
             次
           </label>
         </div>
-        <label className="flex items-center gap-2 cursor-pointer pt-1">
-          <input
-            type="checkbox"
-            checked={draft.clients?.claudeCode === true}
-            onChange={(e) =>
-              updateDraft({
-                clients: {
-                  ...(draft.clients || { claudeCode: false }),
-                  claudeCode: e.target.checked,
-                },
-              })
-            }
-          />
-          <span>接管 Claude Code 配置（~/.claude/settings.json）</span>
-        </label>
-        <div className="text-[10px] leading-relaxed" style={{ color: 'var(--text-tertiary)' }}>
-          开启后写入 ANTHROPIC_BASE_URL 与
-          ANTHROPIC_AUTH_TOKEN=PROXY_MANAGED；关闭网关、关闭接管或退出 MOE 时恢复原始配置。
-          {takeoverState?.active ? ` 当前接管中：${takeoverState.settingsPath}` : ''}
-        </div>
       </div>
 
       {message && (
@@ -397,33 +402,6 @@ export function RoutingTab({ config }: RoutingTabProps) {
           {message}
         </div>
       )}
-
-      <div className="flex flex-wrap gap-1.5">
-        <button
-          onClick={() =>
-            void copyText(
-              `ANTHROPIC_BASE_URL=${origin}\nANTHROPIC_AUTH_TOKEN=PROXY_MANAGED`,
-              'Claude Code 环境变量'
-            )
-          }
-          className="px-2 py-1 rounded-lg text-[10px]"
-          style={{ background: 'var(--bg-secondary)', color: 'var(--text-secondary)' }}
-        >
-          复制 Claude Code 环境变量
-        </button>
-        <button
-          onClick={() =>
-            void copyText(
-              `OPENAI_BASE_URL=${origin}/v1\nOPENAI_API_KEY=PROXY_MANAGED`,
-              'OpenAI 环境变量'
-            )
-          }
-          className="px-2 py-1 rounded-lg text-[10px]"
-          style={{ background: 'var(--bg-secondary)', color: 'var(--text-secondary)' }}
-        >
-          复制 OpenAI 环境变量
-        </button>
-      </div>
 
       <div className="flex items-center justify-between">
         <span className="font-medium" style={{ color: 'var(--text)' }}>
@@ -622,11 +600,13 @@ export function RoutingTab({ config }: RoutingTabProps) {
           重置熔断状态
         </button>
         <button
-          onClick={() => void restoreTakeover()}
-          className="px-3 py-1.5 rounded-lg"
-          style={{ background: 'var(--bg-secondary)', color: 'var(--text-secondary)' }}
+          onClick={() => void activateLocalRoutingModel()}
+          disabled={saving}
+          className="px-3 py-1.5 rounded-lg text-white disabled:opacity-50"
+          style={{ background: '#2563eb' }}
+          title="保存路由并把 MOE 自己的当前模型切换为本地路由网关"
         >
-          恢复 Claude Code 配置
+          设为 MOE 当前模型
         </button>
       </div>
 

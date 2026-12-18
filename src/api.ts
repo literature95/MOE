@@ -642,7 +642,6 @@ export interface RoutingConfig {
   aggregate: boolean
   routes: RoutingRule[]
   circuit: RoutingCircuitConfig
-  clients: { claudeCode: boolean }
 }
 
 export interface RoutingCatalogModel {
@@ -705,7 +704,6 @@ export interface RoutingSnapshot {
   events: RoutingEventItem[]
   stats: RoutingStats
   requests: RoutingRequestLog[]
-  takeover: { claudeCode: { active: boolean; settingsPath: string } }
 }
 
 export async function fetchRouting(): Promise<RoutingSnapshot> {
@@ -724,16 +722,6 @@ export async function saveRouting(config: RoutingConfig): Promise<RoutingSnapsho
 
 export async function resetRoutingHealth(): Promise<RoutingSnapshot> {
   return request<RoutingSnapshot>('POST', '/api/routing/reset', { body: {} })
-}
-
-export async function restoreClientTakeover(disable = true): Promise<RoutingSnapshot> {
-  const data = await request<RoutingSnapshot & { ok?: boolean; error?: string }>(
-    'POST',
-    '/api/routing/takeover/restore',
-    { body: { disable } }
-  )
-  if (data.ok === false) throw new Error(data.error || '恢复 Claude Code 配置失败')
-  return data
 }
 
 // ============ MCP（阶段 4）============

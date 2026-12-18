@@ -145,7 +145,7 @@ export function SettingsPanel({ config, setConfig, skills, onClose }: SettingsPa
           )}
           {activeTab === 'mcp' && <McpTab />}
           {activeTab === 'context' && <ContextTab config={config} setConfig={setConfig} />}
-          {activeTab === 'routing' && <RoutingTab config={config} />}
+          {activeTab === 'routing' && <RoutingTab config={config} setConfig={setConfig} />}
         </div>
       </div>
     </div>

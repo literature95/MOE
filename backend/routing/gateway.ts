@@ -5,7 +5,6 @@
 // 配置存 ~/.moe-agent/routing.json（MOE_ROUTING_PATH 可覆盖，测试用）。
 // 上游真实的 provider/base_url/api_key 来自 ~/.moe-agent/config.json 的 models 条目。
 import crypto from 'crypto'
-import fs from 'fs'
 import http from 'http'
 import os from 'os'
 import path from 'path'
@@ -41,10 +40,6 @@ export interface CircuitConfig {
   successThreshold: number
 }
 
-export interface ClientTakeoverConfig {
-  claudeCode: boolean
-}
-
 export interface RoutingConfig {
   enabled: boolean
   port: number
@@ -52,7 +47,6 @@ export interface RoutingConfig {
   aggregate: boolean
   routes: RouteRule[]
   circuit: CircuitConfig
-  clients: ClientTakeoverConfig
 }
 
 export const DEFAULT_ROUTING_CONFIG: RoutingConfig = {
@@ -61,7 +55,6 @@ export const DEFAULT_ROUTING_CONFIG: RoutingConfig = {
   aggregate: true,
   routes: [],
   circuit: { failureThreshold: 3, resetTimeoutMs: 60000, successThreshold: 2 },
-  clients: { claudeCode: false },
 }
 
 export interface CatalogModel {
@@ -124,7 +117,6 @@ export interface RoutingSnapshot {
   events: RoutingEvent[]
   stats: RoutingStats
   requests: RoutingRequestLog[]
-  takeover: { claudeCode: { active: boolean; settingsPath: string } }
 }
 
 interface ConfiguredEntry {
@@ -228,13 +220,6 @@ export function normalizeRoutingConfig(raw: unknown): RoutingConfig {
         DEFAULT_ROUTING_CONFIG.circuit.successThreshold
       ),
     },
-    clients: (() => {
-      const c =
-        rec.clients && typeof rec.clients === 'object' && !Array.isArray(rec.clients)
-          ? (rec.clients as Record<string, unknown>)
-          : {}
-      return { claudeCode: c.claudeCode === true }
-    })(),
   }
 }
 
@@ -257,148 +242,6 @@ export async function updateRoutingConfig(raw: unknown): Promise<RoutingConfig> 
   return cfg
 }
 
-// ===== Claude Code 配置接管（参考 CC Switch 的应用路由）=====
-// 只改 ~/.claude/settings.json 的 env.ANTHROPIC_BASE_URL / ANTHROPIC_AUTH_TOKEN，
-// 首次接管前把这两个键的原始值存入 routing-takeover.json，关闭路由或退出时恢复。
-
-interface SavedEnvValue {
-  present: boolean
-  value?: unknown
-}
-
-interface ClaudeTakeoverRecord {
-  settingsPath: string
-  settingsExisted: boolean
-  envExisted: boolean
-  saved: Record<string, SavedEnvValue>
-  appliedAt: string
-}
-
-interface TakeoverStore {
-  claudeCode?: ClaudeTakeoverRecord
-}
-
-const TAKEOVER_ENV_KEYS = ['ANTHROPIC_BASE_URL', 'ANTHROPIC_AUTH_TOKEN'] as const
-
-export function claudeSettingsPath(): string {
-  return process.env.MOE_CLAUDE_SETTINGS_PATH || path.join(os.homedir(), '.claude', 'settings.json')
-}
-
-function takeoverStorePath(): string {
-  return process.env.MOE_TAKEOVER_PATH || path.join(os.homedir(), '.moe-agent', 'routing-takeover.json')
-}
-
-function loadTakeoverStore(): TakeoverStore {
-  const p = takeoverStorePath()
-  if (!fs.existsSync(p)) return {}
-  try {
-    const parsed = JSON.parse(fs.readFileSync(p, 'utf-8')) as TakeoverStore
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {}
-  } catch {
-    return {}
-  }
-}
-
-function saveTakeoverStore(store: TakeoverStore): void {
-  const p = takeoverStorePath()
-  if (store.claudeCode) writeJson(p, store)
-  else if (fs.existsSync(p)) fs.unlinkSync(p)
-}
-
-export function applyClaudeCodeTakeover(baseUrl: string): void {
-  const settingsPath = claudeSettingsPath()
-  const store = loadTakeoverStore()
-  const existed = fs.existsSync(settingsPath)
-  let settings: Record<string, unknown> = {}
-  if (existed) {
-    let parsed: unknown
-    try {
-      parsed = JSON.parse(fs.readFileSync(settingsPath, 'utf-8'))
-    } catch (e) {
-      throw new Error(`无法解析 Claude Code 配置（${settingsPath}）：${(e as Error).message}`)
-    }
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      throw new Error(`Claude Code 配置格式无效（${settingsPath}）`)
-    }
-    settings = parsed as Record<string, unknown>
-  }
-  let env: Record<string, unknown> = {}
-  let envExisted = false
-  if (settings.env !== undefined) {
-    if (!settings.env || typeof settings.env !== 'object' || Array.isArray(settings.env)) {
-      throw new Error(`Claude Code 配置的 env 字段不是对象（${settingsPath}）`)
-    }
-    env = { ...(settings.env as Record<string, unknown>) }
-    envExisted = true
-  }
-  if (!store.claudeCode) {
-    const saved: Record<string, SavedEnvValue> = {}
-    for (const key of TAKEOVER_ENV_KEYS) {
-      const present = Object.prototype.hasOwnProperty.call(env, key)
-      saved[key] = present ? { present: true, value: env[key] } : { present: false }
-    }
-    store.claudeCode = {
-      settingsPath,
-      settingsExisted: existed,
-      envExisted,
-      saved,
-      appliedAt: new Date().toISOString(),
-    }
-  }
-  env.ANTHROPIC_BASE_URL = baseUrl.replace(/\/+$/, '')
-  env.ANTHROPIC_AUTH_TOKEN = 'PROXY_MANAGED'
-  settings.env = env
-  writeJson(settingsPath, settings)
-  writeJson(takeoverStorePath(), store)
-}
-
-export function restoreClaudeCodeTakeover(): boolean {
-  const store = loadTakeoverStore()
-  const rec = store.claudeCode
-  if (!rec) return false
-  const settingsPath = rec.settingsPath || claudeSettingsPath()
-  if (fs.existsSync(settingsPath)) {
-    let settings: Record<string, unknown>
-    try {
-      const parsed: unknown = JSON.parse(fs.readFileSync(settingsPath, 'utf-8'))
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('配置格式无效')
-      settings = parsed as Record<string, unknown>
-    } catch (e) {
-      throw new Error(`无法恢复 Claude Code 配置（${settingsPath}）：${(e as Error).message}`)
-    }
-    if (settings.env && typeof settings.env === 'object' && !Array.isArray(settings.env)) {
-      const env = { ...(settings.env as Record<string, unknown>) }
-      for (const key of TAKEOVER_ENV_KEYS) {
-        const saved = rec.saved?.[key]
-        if (!saved) continue
-        if (saved.present) env[key] = saved.value
-        else delete env[key]
-      }
-      if (!rec.envExisted && Object.keys(env).length === 0) delete settings.env
-      else settings.env = env
-      writeJson(settingsPath, settings)
-    }
-  }
-  delete store.claudeCode
-  saveTakeoverStore(store)
-  return true
-}
-
-export function getClaudeCodeTakeoverState(): { active: boolean; settingsPath: string } {
-  const rec = loadTakeoverStore().claudeCode
-  return { active: !!rec, settingsPath: rec?.settingsPath || claudeSettingsPath() }
-}
-
-export function registerTakeoverExitHandler(): void {
-  process.once('exit', () => {
-    try {
-      restoreClaudeCodeTakeover()
-    } catch (e) {
-      console.warn('[routing] restore takeover on exit failed:', (e as Error).message)
-    }
-  })
-}
-
 // ===== 已配置模型（来自 config.models）=====
 
 function configuredEntries(): ConfiguredEntry[] {
@@ -409,6 +252,8 @@ function configuredEntries(): ConfiguredEntry[] {
     if (!m || typeof m !== 'object' || Array.isArray(m)) continue
     const rec = m as Record<string, unknown>
     if (typeof rec.id !== 'string' || !rec.id) continue
+    // MOE 自用自己的本地路由条目（apiKey=moe-local）不是上游提供商，跳过以免聚合目录自环
+    if (rec.id === 'moe-router-local' || rec.apiKey === 'moe-local') continue
     out.push(rec as ConfiguredEntry)
   }
   return out
@@ -755,20 +600,6 @@ export function getRoutingSnapshot(): RoutingSnapshot {
       ),
     },
     requests: requestLogs.slice(-30).map((r) => ({ ...r })),
-    takeover: { claudeCode: getClaudeCodeTakeoverState() },
-  }
-}
-
-function syncClientTakeover(cfg: RoutingConfig): void {
-  try {
-    if (cfg.enabled && cfg.clients?.claudeCode) {
-      applyClaudeCodeTakeover(`http://127.0.0.1:${boundPort}`)
-    } else {
-      restoreClaudeCodeTakeover()
-    }
-  } catch (e) {
-    gatewayError = `Claude Code 配置接管/恢复失败：${(e as Error).message}`
-    console.warn('[routing] client takeover:', (e as Error).message)
   }
 }
 
@@ -786,10 +617,7 @@ async function applyNow(cfg: RoutingConfig): Promise<void> {
     boundPort = 0
   }
   gatewayError = ''
-  if (!cfg.enabled) {
-    syncClientTakeover(cfg)
-    return
-  }
+  if (!cfg.enabled) return
   const srv = http.createServer((req, res) => {
     handleGatewayRequest(req, res).catch((e) => {
       console.warn('[routing] request error:', (e as Error).message)
@@ -801,11 +629,6 @@ async function applyNow(cfg: RoutingConfig): Promise<void> {
     const onError = (err: Error): void => {
       gatewayError = err.message
       console.warn('[routing] gateway listen error:', err.message)
-      try {
-        restoreClaudeCodeTakeover()
-      } catch (e) {
-        console.warn('[routing] restore takeover after listen error failed:', (e as Error).message)
-      }
       try {
         srv.close()
       } catch {
@@ -824,7 +647,6 @@ async function applyNow(cfg: RoutingConfig): Promise<void> {
       const address = srv.address()
       boundPort = typeof address === 'object' && address ? address.port : cfg.port
       console.log(`[routing] gateway listening on http://127.0.0.1:${boundPort}/v1`)
-      syncClientTakeover(cfg)
       resolve()
     })
   })
