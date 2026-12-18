@@ -4,7 +4,8 @@
 //  - clears ELECTRON_RUN_AS_NODE (inherited from Electron/DSH host processes so
 //    the app is not forced to run as plain Node);
 //  - stores TEMP/TMP/APPDATA/LOCALAPPDATA/userData inside <app>\data;
-//  - starts Chromium with --no-sandbox (needed on hosts where the sandbox fails).
+//  - tries the Chromium sandbox first; if the host cannot initialize it and the
+//    core exits immediately with an error, retries once with --no-sandbox.
 using System;
 using System.Diagnostics;
 using System.IO;
@@ -35,38 +36,84 @@ class MoeLauncher
             Directory.CreateDirectory(local);
             Directory.CreateDirectory(userData);
 
-            ProcessStartInfo psi = new ProcessStartInfo();
-            psi.FileName = core;
-            psi.WorkingDirectory = appDir;
-            psi.UseShellExecute = false;
-            psi.CreateNoWindow = true;
-            psi.WindowStyle = ProcessWindowStyle.Normal;
+            string extra = JoinArgs(args);
+            bool forceNoSandbox =
+                string.Equals(
+                    Environment.GetEnvironmentVariable("MOE_FORCE_NO_SANDBOX"),
+                    "1",
+                    StringComparison.OrdinalIgnoreCase
+                ) || Array.IndexOf(args, "--no-sandbox") >= 0;
 
-            StringBuilder sb = new StringBuilder();
-            sb.Append("--no-sandbox --user-data-dir=\"");
-            sb.Append(userData);
-            sb.Append("\"");
-            foreach (string a in args)
+            string common = "--user-data-dir=\"" + userData + "\"";
+            if (extra.Length > 0) common += " " + extra;
+
+            if (forceNoSandbox)
             {
-                sb.Append(' ');
-                sb.Append(QuoteArg(a));
+                int code = LaunchAndWait(core, appDir, temp, roaming, local, "--no-sandbox " + common);
+                return code == 0 ? 0 : 1;
             }
-            psi.Arguments = sb.ToString();
 
-            psi.EnvironmentVariables.Remove("ELECTRON_RUN_AS_NODE");
-            psi.EnvironmentVariables["TEMP"] = temp;
-            psi.EnvironmentVariables["TMP"] = temp;
-            psi.EnvironmentVariables["APPDATA"] = roaming;
-            psi.EnvironmentVariables["LOCALAPPDATA"] = local;
+            // First try with the Chromium sandbox enabled (secure default).
+            int first = LaunchAndWait(core, appDir, temp, roaming, local, common);
+            if (first == 0) return 0;
 
-            Process.Start(psi);
-            return 0;
+            // Sandbox failed to initialize (typically exits with 0xC0000005 instantly):
+            // retry once with --no-sandbox for compatibility.
+            WriteLog(dataDir, "sandboxed launch failed (exit " + FormatExit(first) + "), retrying with --no-sandbox");
+            int second = LaunchAndWait(core, appDir, temp, roaming, local, "--no-sandbox " + common);
+            if (second == 0)
+            {
+                WriteLog(dataDir, "launched with --no-sandbox fallback");
+                return 0;
+            }
+            WriteError(appDir, "core failed again with --no-sandbox (exit " + FormatExit(second) + ")");
+            return 1;
         }
         catch (Exception ex)
         {
             WriteError(appDir, ex.ToString());
             return 1;
         }
+    }
+
+    // Returns 0 when the app is running (or exited cleanly), else the non-zero exit code.
+    static int LaunchAndWait(
+        string core,
+        string appDir,
+        string temp,
+        string roaming,
+        string local,
+        string arguments
+    )
+    {
+        ProcessStartInfo psi = new ProcessStartInfo();
+        psi.FileName = core;
+        psi.WorkingDirectory = appDir;
+        psi.UseShellExecute = false;
+        psi.CreateNoWindow = true;
+        psi.WindowStyle = ProcessWindowStyle.Normal;
+        psi.Arguments = arguments;
+
+        psi.EnvironmentVariables.Remove("ELECTRON_RUN_AS_NODE");
+        psi.EnvironmentVariables["TEMP"] = temp;
+        psi.EnvironmentVariables["TMP"] = temp;
+        psi.EnvironmentVariables["APPDATA"] = roaming;
+        psi.EnvironmentVariables["LOCALAPPDATA"] = local;
+
+        Process p = Process.Start(psi);
+        if (p == null) return 1;
+        // Wait briefly: a sandbox crash exits almost immediately; a healthy app stays alive.
+        if (p.WaitForExit(4000))
+        {
+            if (p.ExitCode == 0) return 0;
+            return p.ExitCode;
+        }
+        return 0;
+    }
+
+    static string FormatExit(int code)
+    {
+        return "0x" + code.ToString("X8");
     }
 
     static string QuoteArg(string arg)
@@ -76,15 +123,51 @@ class MoeLauncher
         return "\"" + arg.Replace("\"", "\\\"") + "\"";
     }
 
-    static void WriteError(string appDir, string message)
+    static string JoinArgs(string[] args)
+    {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < args.Length; i++)
+        {
+            if (i > 0) sb.Append(' ');
+            sb.Append(QuoteArg(args[i]));
+        }
+        return sb.ToString();
+    }
+
+    static void WriteLog(string dataDir, string message)
     {
         try
         {
             File.AppendAllText(
-                Path.Combine(appDir, "launcher-error.log"),
+                Path.Combine(dataDir, "launcher.log"),
                 DateTime.Now.ToString("o") + " " + message + Environment.NewLine,
                 Encoding.UTF8
             );
+        }
+        catch
+        {
+            // best effort only
+        }
+    }
+
+    static void WriteError(string appDir, string message)
+    {
+        try
+        {
+            // appDir is the directory containing the launcher; data dir may not exist yet.
+            string dataDir = Path.Combine(appDir, "data");
+            if (Directory.Exists(dataDir))
+            {
+                WriteLog(dataDir, "ERROR " + message);
+            }
+            else
+            {
+                File.AppendAllText(
+                    Path.Combine(appDir, "launcher-error.log"),
+                    DateTime.Now.ToString("o") + " " + message + Environment.NewLine,
+                    Encoding.UTF8
+                );
+            }
         }
         catch
         {

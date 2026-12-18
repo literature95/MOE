@@ -88,6 +88,30 @@ interface ElectronMenu {
   popup(label: string, delta: { dx: number; dy: number }): void
 }
 
+type UpdaterState =
+  | 'idle'
+  | 'checking'
+  | 'available'
+  | 'not-available'
+  | 'downloading'
+  | 'downloaded'
+  | 'error'
+
+interface UpdaterStatus {
+  state: UpdaterState
+  version?: string
+  percent?: number
+  message?: string
+  manual?: boolean
+}
+
+interface ElectronUpdater {
+  check(): Promise<{ ok: boolean; error?: string; version?: string }>
+  status(): Promise<UpdaterStatus>
+  install(): Promise<{ ok: boolean; error?: string }>
+  onStatus(cb: (status: UpdaterStatus) => void): () => void
+}
+
 interface ElectronWindowControls {
   minimize(): void
   toggleMaximize(): void
@@ -112,6 +136,7 @@ interface ElectronAPI {
   openTerminal?(wsPath: string, relPath: string): Promise<{ ok: boolean; error: string }>
   window?: ElectronWindowControls
   menu?: ElectronMenu
+  updater?: ElectronUpdater
   api?: ElectronApi
   webview?: ElectronWebview
   constants?: ElectronConstants

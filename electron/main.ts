@@ -1,6 +1,7 @@
 // Electron 主进程：spawn daemon 子进程（named pipe）+ watchdog 重启 + IPC handlers
 // Electron 模式只走 named pipe + CBOR，不启动 HTTP server
 import { app, BrowserWindow, WebContentsView, ipcMain, dialog, shell, Menu, screen } from 'electron'
+import { autoUpdater } from 'electron-updater'
 import path from 'path'
 import os from 'os'
 import fs from 'fs'
@@ -17,6 +18,109 @@ let daemon: ChildProcess | null = null
 type DestroyableWebContents = Electron.WebContents & { destroy(): void }
 let shuttingDown = false
 let watchdogTimer: ReturnType<typeof setTimeout> | null = null
+
+// ===== 自动更新（electron-updater）=====
+type UpdaterState =
+  | 'idle'
+  | 'checking'
+  | 'available'
+  | 'not-available'
+  | 'downloading'
+  | 'downloaded'
+  | 'error'
+interface UpdaterStatus {
+  state: UpdaterState
+  version?: string
+  percent?: number
+  message?: string
+  manual?: boolean
+}
+let updateStatus: UpdaterStatus = { state: 'idle' }
+let updaterConfigured = false
+let availableUpdateVersion: string | undefined
+let updaterManualCheck = false
+
+function pushUpdaterStatus(status: UpdaterStatus): void {
+  updateStatus = status
+  if (win && !win.isDestroyed()) win.webContents.send('updater:status', status)
+  console.log(
+    `[updater] ${status.state}${status.version ? ` v${status.version}` : ''}${
+      typeof status.percent === 'number' ? ` ${status.percent.toFixed(1)}%` : ''
+    }${status.message ? ` ${status.message}` : ''}`
+  )
+}
+
+async function checkForUpdates(
+  manual = false
+): Promise<{ ok: boolean; error?: string; version?: string }> {
+  if (!app.isPackaged) {
+    if (manual) pushUpdaterStatus({ state: 'error', message: '开发模式不支持自动更新' })
+    return { ok: false, error: 'development build' }
+  }
+  updaterManualCheck = manual
+  try {
+    pushUpdaterStatus({ state: 'checking', manual })
+    const result = await autoUpdater.checkForUpdates()
+    return { ok: true, version: result?.updateInfo?.version }
+  } catch (e) {
+    const message = e instanceof Error ? e.message : String(e)
+    if (manual) pushUpdaterStatus({ state: 'error', message, manual: true })
+    else console.warn('[updater] check failed:', message)
+    return { ok: false, error: message }
+  }
+}
+
+function setupAutoUpdater(): void {
+  if (updaterConfigured) return
+  updaterConfigured = true
+  if (!app.isPackaged) return
+  try {
+    autoUpdater.autoDownload = true
+    autoUpdater.autoInstallOnAppQuit = true
+    autoUpdater.logger = {
+      info: (m?: unknown) => console.log('[updater]', m),
+      warn: (m?: unknown) => console.warn('[updater]', m),
+      error: (m?: unknown) => console.error('[updater]', m),
+      debug: (m?: unknown) => console.debug('[updater]', m),
+    }
+    autoUpdater.on('checking-for-update', () => pushUpdaterStatus({ state: 'checking' }))
+    autoUpdater.on('update-available', (info) => {
+      availableUpdateVersion = info.version
+      pushUpdaterStatus({ state: 'available', version: info.version })
+    })
+    autoUpdater.on('update-not-available', () => {
+      availableUpdateVersion = undefined
+      pushUpdaterStatus({ state: 'not-available', manual: updaterManualCheck })
+    })
+    autoUpdater.on('download-progress', (p) =>
+      pushUpdaterStatus({
+        state: 'downloading',
+        version: availableUpdateVersion,
+        percent: p.percent,
+      })
+    )
+    autoUpdater.on('update-downloaded', (info) =>
+      pushUpdaterStatus({ state: 'downloaded', version: info.version })
+    )
+    autoUpdater.on('error', (err) => {
+      const message = err?.message || String(err)
+      if (updaterManualCheck) pushUpdaterStatus({ state: 'error', message, manual: true })
+      else console.warn('[updater] error:', message)
+    })
+    // 启动后延迟检查，之后每 6 小时检查一次
+    setTimeout(() => {
+      void checkForUpdates(false)
+    }, 8000)
+    setInterval(
+      () => {
+        void checkForUpdates(false)
+      },
+      6 * 60 * 60 * 1000
+    )
+  } catch (e) {
+    console.warn('[updater] 初始化失败:', e)
+  }
+}
 
 // named pipe 路径：Windows 用 \\.\pipe\moe-agent，unix 用 /tmp/moe-agent.sock
 const PIPE_PATH = process.platform === 'win32' ? '\\\\.\\pipe\\moe-agent' : '/tmp/moe-agent.sock'
@@ -113,6 +217,13 @@ function buildAppMenu(): Menu {
     {
       label: '帮助(H)',
       submenu: [
+        {
+          label: '检查更新',
+          click: () => {
+            void checkForUpdates(true)
+          },
+        },
+        { type: 'separator' },
         {
           label: '文档',
           click: () => shell.openExternal('https://github.com/literature95/MOE'),
@@ -512,6 +623,7 @@ app.whenReady().then(async () => {
       .catch((e: unknown) => console.error('[ipc-bridge] connect error:', e))
     // 3. 创建窗口
     createWindow()
+    setupAutoUpdater()
   } catch (e) {
     dialog.showErrorBox('启动失败', `后端启动失败：\n${e instanceof Error ? e.message : String(e)}`)
     app.quit()
@@ -575,6 +687,21 @@ ipcBridge.setCallHandler(async (method, body) => {
 ipcMain.handle('dialog:openDir', async () => {
   const result = await dialog.showOpenDialog({ properties: ['openDirectory'] })
   return result.canceled ? null : result.filePaths[0]
+})
+
+// ===== 自动更新 IPC =====
+ipcMain.handle('updater:check', () => checkForUpdates(true))
+ipcMain.handle('updater:status', () => updateStatus)
+ipcMain.handle('updater:install', () => {
+  if (updateStatus.state !== 'downloaded') {
+    return { ok: false, error: '尚未下载完成更新' }
+  }
+  try {
+    autoUpdater.quitAndInstall()
+    return { ok: true }
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) }
+  }
 })
 
 // 从系统文件选择器选择单个文件（工作模式输入文档 / 编辑文档）

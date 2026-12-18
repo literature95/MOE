@@ -318,3 +318,12 @@
 - **前端**：`AppConfig.expertId`（ChatPage 传 `expert_id`）；设置「技能」页改「专家」页（内化/重新内化、设为当前专家、用对话进化、查看手册、回滚历史）；首启向导第 4 步改单选专家（点击即确定性瞬时内化）。
 - **验证**：`test.ts` 新增 [51] 14 断言（确定性内化/路由指令剥离/预算/索引/持久化/id 稳定/幂等/refine 版本/回滚/系统提示注入/不注入多技能/不暴露 skill_*）；`test.js` 550 通过 0 失败；`verify-tools.js` 286 通过 0 失败；三处 `tsc --noEmit` 0 错。
 - **自动进化门禁（[52]）**：新增 `setExpertCases` / `evolveExpert` / LLM 自动出题（`generateEvalCases`，compile 时 3–5 条用例）、`/api/experts/evolve|cases` 路由、`chat.ts` 错误/纠正信号后台触发（需 `expert_auto_evolve` 且已有用例）。候选评测严格优于当前才采纳，否则拒绝并记 `evolutionLog`（防退化）。`test.js` 557 通过 0 失败（[52] 7 断言）；`verify-tools.js` 286 通过 0 失败。
+
+---
+
+### 分发体验：签名 / 自动更新 / 沙箱兼容（2026-12-18）
+
+- **代码签名**：`scripts/dev-cert.ps1` 生成/复用当前用户自签名代码签名证书（`~/.moe-agent/certs/moe-dev-signing.{pfx,cer,pass}`，公钥加入 CurrentUser Root）；`scripts/electron-sign.cjs` 作为 electron-builder `win.signtoolOptions.sign` 自定义钩子，用 PowerShell `Set-AuthenticodeSignature` 签 app 内 exe 与 NSIS 安装包（本机 signtool 导入 PFX 失败，故用 PowerShell）。支持正式分发：设置 `CSC_LINK`/`CSC_KEY_PASSWORD` 时钩子回退 signtool；`MOE_SKIP_DEV_SIGN=1` 跳过签名；构建末尾打印各产物 Authenticode 状态（本次构建 `MOE Agent.exe` / `MOE-Agent-Core.exe` / 安装包全部 `Valid`）。
+- **自动更新**：新增运行时依赖 `electron-updater`（6.8.11）；`electron/main.ts` 集成自动检查（打包态启动 8s 后 + 每 6h）、下载进度、`update-downloaded` 事件与 IPC（`updater:check|status|install`）；`electron/preload.ts` + `src/electron.d.ts` 暴露 `electronAPI.updater`；`src/components/UpdateBanner.tsx` 显示下载进度/「重启并安装」/手动检查结果；帮助菜单增加「检查更新」。`electron-builder.yml` 显式配置 `publish: github literature95/MOE`；`latest.yml` 校验与签名后安装包 sha512/size 一致。
+- **沙箱兼容**：包装器 `MoeLauncher.cs` 改为先以正常 Chromium 沙箱启动，4 秒内若核心以非 0 退出（本机为 `0x80000003/0xC0000005`）则写 `data/launcher.log` 并自动用 `--no-sandbox` 重试一次；`MOE_FORCE_NO_SANDBOX=1` 可强制跳过首次尝试。`Start-MOE-Agent.cmd` 不再硬编码 `--no-sandbox`，只做环境隔离后调用包装器。
+- **验证**：三处 `tsc --noEmit` 0 错、lint 0 error；`npm test` 660+286 断言通过；打包成功；最终免安装版从 DSH 环境直接启动时记录 sandbox 失败并自动 `--no-sandbox` 回退成功（5 进程存活/窗口标题 MOE Agent），`electronAPI.updater` 可用。

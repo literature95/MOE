@@ -1,6 +1,12 @@
 appId: com.moe.agent
 productName: MOE Agent
 copyright: Copyright © 2026 MOE Agent
+publish:
+  # electron-builder 据此生成 resources/app-update.yml；electron-updater 检查 GitHub Releases 的 latest.yml
+  - provider: github
+    owner: literature95
+    repo: MOE
+    releaseType: release
 directories:
   output: dist-package
 files:
@@ -29,6 +35,9 @@ win:
   icon: resources/icon.png
   # 核心 Electron 可执行文件名；'MOE Agent.exe' 留给上面的包装器
   executableName: MOE-Agent-Core
+  signtoolOptions:
+    # 本地开发用 PowerShell + CurrentUser\My 自签名证书；CSC_LINK 外部证书时回退 signtool
+    sign: scripts/electron-sign.cjs
   target:
     - target: nsis
       arch:

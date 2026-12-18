@@ -163,16 +163,18 @@ npm run dev
 
 ```bash
 npm install
-npm run dist:win        # = npm run build && node scripts/dist-win.mjs
+npm run dist:win        # = npm run build && build-launcher.mjs && scripts/dist-win.mjs
 ```
 
 产物在 `dist-package/`：
 - `MOE-Agent-Setup-0.1.0.exe` —— NSIS 安装包（可选安装目录、创建桌面/开始菜单快捷方式）
 - `win-unpacked/MOE Agent.exe` —— 免安装版，双击直接运行
 
-> **免安装版启动说明**：真正的 Electron 可执行文件名为 `MOE-Agent-Core.exe`，同目录的 `MOE Agent.exe` 是启动包装器（[resources/launcher/MoeLauncher.cs](resources/launcher/MoeLauncher.cs)，由 `npm run dist:win` 自动编译）。直接双击 `MOE Agent.exe` 即可：包装器会清空 `ELECTRON_RUN_AS_NODE`、把 `TEMP/TMP/APPDATA/LOCALAPPDATA/userData` 隔离到 `win-unpacked/data`，并附加 `--no-sandbox` 再启动核心（避免本机 Chromium 沙箱初始化导致 `0xC0000005`）。`Start-MOE-Agent.cmd` 作为备用启动脚本保留。
+> **免安装版启动说明**：真正的 Electron 可执行文件名为 `MOE-Agent-Core.exe`，同目录的 `MOE Agent.exe` 是启动包装器（[resources/launcher/MoeLauncher.cs](resources/launcher/MoeLauncher.cs)，由 `npm run dist:win` 自动编译）。直接双击 `MOE Agent.exe`：包装器会清空 `ELECTRON_RUN_AS_NODE`、把 `TEMP/TMP/APPDATA/LOCALAPPDATA/userData` 隔离到 `win-unpacked/data`，然后**优先尝试正常沙箱启动**；若核心在 4 秒内以非 0 码退出（本机 Chromium 沙箱初始化失败的典型 `0xC0000005` 立即崩溃），会写 `data/launcher.log` 并自动用 `--no-sandbox` 重试一次（`MOE_FORCE_NO_SANDBOX=1` 可强制跳过首次尝试）。`Start-MOE-Agent.cmd` 作为备用启动脚本保留（不再硬编码 `--no-sandbox`）。
 
-> **SmartScreen 提示**：本地构建产物未进行代码签名，直接双击 `MOE Agent.exe` 时 Windows Defender SmartScreen 可能提示“Windows 已保护你的电脑”。点左下角「更多信息」→「仍要运行」即可（仅对该文件生效，重新构建后 exe 变化会再次提示）。不想看到该提示时，用 `Start-MOE-Agent.cmd`（或桌面快捷方式）启动即可绕过 Shell 层的 SmartScreen 检查。
+> **代码签名**：`npm run dist:win` 默认生成/复用本地开发自签名证书（`~/.moe-agent/certs/moe-dev-signing.pfx`，口令在同目录 `.pass` 文件，公钥证书自动加入当前用户 Root，供本机验证签名），并通过自定义签名钩子 [scripts/electron-sign.cjs](scripts/electron-sign.cjs)（本机用 PowerShell `Set-AuthenticodeSignature`，规避部分环境 signtool 导入 PFX 失败）自动签 `MOE-Agent-Core.exe`、`MOE Agent.exe`、`elevate.exe`、卸载器与 NSIS 安装包；构建结束会打印每个产物的 Authenticode 状态。正式分发请设置标准 electron-builder 环境变量 `CSC_LINK`（pfx 路径或 base64）与 `CSC_KEY_PASSWORD` 使用可信 CA/EV 证书（此时签名钩子回退 signtool）；`MOE_SKIP_DEV_SIGN=1` 可跳过本地签名做未签名构建。注意：自签名证书可让本机 Authenticode 校验通过，但 SmartScreen 仍可能基于云端信誉提示“Windows 已保护你的电脑”（可信 EV 证书或足够下载量才可消除），此时点「更多信息」→「仍要运行」，或用 `Start-MOE-Agent.cmd` 启动。
+
+> **自动更新**：集成 `electron-updater`（`src/components/UpdateBanner.tsx` 显示下载进度与「重启并安装」；程序菜单帮助 →「检查更新」可手动触发，手动无更新/失败会短暂提示，自动检查失败仅写日志不打扰）。打包版启动 8 秒后检查一次、之后每 6 小时检查 GitHub Releases；下载完成后右下角提示，点击即 `quitAndInstall()`。`electron-builder.yml` 已配置 `publish: github (literature95/MOE)`，构建会生成 `latest.yml` 与 `resources/app-update.yml`；`latest.yml` 的 sha512/文件大小由 electron-builder 在签名后的安装包上计算（签名钩子先于更新元数据生成）。发布新版本流程：改 `package.json` 版本号 → `npm run dist:win` → 把 `dist-package/MOE-Agent-Setup-<ver>.exe`、`latest.yml`、`.blockmap` 上传到 GitHub Releases。
 
 打包布局：`electron-builder.yml` 为唯一配置源；`dist/backend/**` 与其唯一外部依赖 `undici` 解包到 `resources/app.asar.unpacked/`，`skills/` 与 `icon.png` 外置到 `resources/`；主进程以 `app.isPackaged` 区分路径，daemon 经 `MOE_RESOURCES_PATH` 环境变量获知资源根。`scripts/dist-win.mjs` 设置 `ELECTRON_BUILDER_BINARIES_MIRROR` 走 npmmirror，避免 NSIS 工具链直连 GitHub 失败。打包版 DevTools Network 同样不应出现 `127.0.0.1:8720`。
 
@@ -542,9 +544,9 @@ curl 'http://127.0.0.1:8720/api/workspace/read?ws_path=/proj&file_path=../../etc
 MOE/
 ├── electron/               # Electron 主进程与 preload（TypeScript 源码，tsc -b 编译到 dist/electron/）
 │   ├── tsconfig.json       # electron TS 编译配置（include electron/**/*.ts，lib ES2022+DOM）
-│   ├── main.ts             # 主进程入口：spawn daemon + watchdog + IPC handlers + 窗口管理
+│   ├── main.ts             # 主进程入口：spawn daemon + watchdog + IPC handlers + 窗口管理 + electron-updater 自动更新
 │   ├── ipc-bridge.ts       # named pipe 客户端：帧解析 + 请求/流关联 + 指数退避重连
-│   ├── preload.ts          # 注入 window.electronAPI（api 命名空间 + webview）
+│   ├── preload.ts          # 注入 window.electronAPI（api 命名空间 + webview + updater）
 │   ├── webview-inject.ts   # 网页视图工具栏注入脚本（@ts-nocheck，纯字符串生成器）
 │   └── webview-preload.ts  # 网页视图 preload（选择器/元素拾取）
 ├── electron-builder.yml    # 打包配置唯一来源（asar + asarUnpack/extraResources + NSIS/dir）
@@ -629,7 +631,7 @@ MOE/
 ├── dist/                   # 编译产物（gitignore）：dist/backend/ + dist/electron/（tsc -b，含 .js + .d.ts）+ index.html + assets/（vite build，emptyOutDir:false 不清空 tsc 产物）
 ├── dist-package/            # 打包产物（gitignore）：MOE-Agent-Setup-<ver>.exe + win-unpacked/（免安装版）
 ├── docs/superpowers/        # 设计文档（specs/）+ 实施计划（plans/）
-├── scripts/                # generate-providers.mjs（目录生成器）+ dist-win.mjs（Windows 打包入口，设置 npmmirror 二进制镜像）+ hooks/pre-commit
+├── scripts/                # generate-providers.mjs + build-launcher.mjs（C# 启动器编译）+ dev-cert.ps1（本地自签名证书）+ electron-sign.cjs（自定义签名钩子）+ dist-win.mjs（Windows 打包入口）+ hooks/pre-commit
 ├── resources/              # 应用资源（icon.png 应用图标，BrowserWindow icon 引用）
 ├── skills/                 # 用户技能目录（每个子目录含 SKILL.md）
 ├── eslint.config.mjs       # ESLint 9 flat config

@@ -3,6 +3,7 @@ import { useStore, flushRemoteSave } from './store'
 import { checkHealth } from './api'
 import { bootstrapRoles } from './roles'
 import ChatPage from './pages/ChatPage'
+import UpdateBanner from './components/UpdateBanner'
 
 export default function App() {
   const { dark, backendReady, setBackendReady, bootstrapped, bootstrapConfig } = useStore()
@@ -73,6 +74,7 @@ export default function App() {
           </div>
         )}
       </div>
+      <UpdateBanner />
     </div>
   )
 }

@@ -92,6 +92,19 @@ export default tseslint.config(
     },
   },
 
+  // scripts/ 目录 CommonJS 脚本（electron-builder 签名钩子等）
+  {
+    files: ['scripts/**/*.cjs'],
+    languageOptions: {
+      ecmaVersion: 2022,
+      sourceType: 'commonjs',
+      globals: { ...globals.node },
+    },
+    rules: {
+      '@typescript-eslint/no-require-imports': 'off',
+    },
+  },
+
   // 全局规则调整：贴合现有代码基线，避免噪声
   {
     files: ['**/*.{ts,tsx,js,mjs}'],

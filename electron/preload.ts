@@ -71,6 +71,17 @@ contextBridge.exposeInMainWorld('electronAPI', {
     popup: (label: string, delta: { dx: number; dy: number }) =>
       ipcRenderer.send('menu:popup', { label, ...delta }),
   },
+  // ===== 自动更新 =====
+  updater: {
+    check: () => ipcRenderer.invoke('updater:check'),
+    status: () => ipcRenderer.invoke('updater:status'),
+    install: () => ipcRenderer.invoke('updater:install'),
+    onStatus: (cb: (status: unknown) => void) => {
+      const handler = (_e: Electron.IpcRendererEvent, status: unknown) => cb(status)
+      ipcRenderer.on('updater:status', handler)
+      return () => ipcRenderer.removeListener('updater:status', handler)
+    },
+  },
   // ===== 双通道 API 命名空间 =====
   api: {
     isReady: () => ipcRenderer.invoke('api:isReady'),
