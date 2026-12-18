@@ -1,5 +1,6 @@
 import {
   forwardRef,
+  useEffect,
   useImperativeHandle,
   useLayoutEffect,
   useRef,
@@ -125,6 +126,30 @@ function getCaretOffset(el: HTMLElement): number | null {
   return serializeRangeContents(pre.cloneContents()).length
 }
 
+/** 鼠标落点（拖拽）对应的文本光标偏移 */
+function caretOffsetFromPoint(el: HTMLElement, x: number, y: number): number | null {
+  const doc = document as Document & {
+    caretRangeFromPoint?: (px: number, py: number) => Range | null
+    caretPositionFromPoint?: (px: number, py: number) => { offsetNode: Node; offset: number } | null
+  }
+  let range: Range | null = null
+  if (typeof doc.caretRangeFromPoint === 'function') {
+    range = doc.caretRangeFromPoint(x, y)
+  } else if (typeof doc.caretPositionFromPoint === 'function') {
+    const pos = doc.caretPositionFromPoint(x, y)
+    if (pos) {
+      range = document.createRange()
+      range.setStart(pos.offsetNode, pos.offset)
+      range.collapse(true)
+    }
+  }
+  if (!range || !el.contains(range.startContainer)) return null
+  const pre = range.cloneRange()
+  pre.selectNodeContents(el)
+  pre.setEnd(range.startContainer, range.startOffset)
+  return serializeRangeContents(pre.cloneContents()).length
+}
+
 function placeCaret(el: HTMLElement, offset: number): void {
   const sel = window.getSelection()
   if (!sel) return
@@ -226,11 +251,24 @@ export const RichRefInput = forwardRef<RichRefInputHandle, Props>(function RichR
   const valueRef = useRef(value)
   const onChangeRef = useRef(onChange)
   const pendingCaretRef = useRef<number | null>(null)
+  const lastCaretRef = useRef<number | null>(null)
   const [preview, setPreview] = useState<{ path: string; left: number; top: number } | null>(
     null
   )
   valueRef.current = value
   onChangeRef.current = onChange
+
+  // 持续记录输入框内最后一次光标位置（焦点移出到资源管理器后仍可用该位置插入引用）
+  useEffect(() => {
+    const onSelectionChange = () => {
+      const el = editorRef.current
+      if (!el) return
+      const off = getCaretOffset(el)
+      if (off != null) lastCaretRef.current = off
+    }
+    document.addEventListener('selectionchange', onSelectionChange)
+    return () => document.removeEventListener('selectionchange', onSelectionChange)
+  }, [])
 
   useImperativeHandle(
     ref,
@@ -240,7 +278,9 @@ export const RichRefInput = forwardRef<RichRefInputHandle, Props>(function RichR
         const el = editorRef.current
         const content = valueRef.current
         const focused = !!el && document.activeElement === el
-        const caret = focused && el ? (getCaretOffset(el) ?? content.length) : content.length
+        const selectionOffset = focused && el ? getCaretOffset(el) : null
+        const savedOffset = selectionOffset ?? lastCaretRef.current ?? content.length
+        const caret = Math.max(0, Math.min(savedOffset, content.length))
         const before = content.slice(0, caret)
         const after = content.slice(caret)
         const allRefs = snippets.every((s) => /^@file:[^\s]+$/.test(s))
@@ -259,6 +299,7 @@ export const RichRefInput = forwardRef<RichRefInputHandle, Props>(function RichR
         }
         const next = `${before}${lead}${block}${trail}${after}`
         pendingCaretRef.current = (before + lead + block).length
+        lastCaretRef.current = pendingCaretRef.current
         onChangeRef.current(next)
       },
     }),
@@ -279,12 +320,14 @@ export const RichRefInput = forwardRef<RichRefInputHandle, Props>(function RichR
     if (pendingCaretRef.current != null) {
       const pos = pendingCaretRef.current
       pendingCaretRef.current = null
+      lastCaretRef.current = pos
       el.focus()
       placeCaret(el, pos)
       return
     }
-    if (changed && document.activeElement === el) {
-      placeCaret(el, value.length)
+    if (changed) {
+      lastCaretRef.current = value.length
+      if (document.activeElement === el) placeCaret(el, value.length)
     }
   }, [value, wsPath])
 
@@ -356,6 +399,16 @@ export const RichRefInput = forwardRef<RichRefInputHandle, Props>(function RichR
   }
 
   const handleDrop = (e: DragEvent<HTMLDivElement>) => {
+    // 拖拽落点即插入位置：优先按鼠标坐标定位光标
+    const el = editorRef.current
+    if (el) {
+      const off = caretOffsetFromPoint(el, e.clientX, e.clientY)
+      if (off != null) {
+        lastCaretRef.current = off
+        el.focus()
+        placeCaret(el, off)
+      }
+    }
     const files = Array.from(e.dataTransfer?.files || []).filter((f) =>
       f.type.startsWith('image/')
     )
