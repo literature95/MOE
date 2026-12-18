@@ -487,7 +487,11 @@ export async function saveFileContent(
 
 export const WORK_INPUT_FILE = 'input.md'
 
-export const WORK_INPUT_TEMPLATE = `# 输入文档
+/** 自动创建 input.md 时的初始内容：完全空白 */
+export const WORK_INPUT_TEMPLATE = ''
+
+/** 旧版本写入的占位模板：若文件内容仍与它完全一致，则视为未编辑并清空 */
+const LEGACY_INPUT_TEMPLATE = `# 输入文档
 
 请在这里写下对项目文档的编辑要求，例如：
 
@@ -496,6 +500,12 @@ export const WORK_INPUT_TEMPLATE = `# 输入文档
 
 （停止输入 5 秒后会自动保存，并触发 AI 按本文件的内容修改项目中的输出文档）
 `
+
+export function isLegacyWorkInputTemplate(text: string): boolean {
+  return (
+    text === LEGACY_INPUT_TEMPLATE || text === LEGACY_INPUT_TEMPLATE.replace(/\n/g, '\r\n')
+  )
+}
 
 /** 系统文件选择器选中的绝对路径 → 工作区相对路径（不在工作区内返回 ok:false） */
 export async function toWorkspaceRelPath(
@@ -512,7 +522,8 @@ export async function toWorkspaceRelPath(
 
 /**
  * 选择工作区后确保根目录存在 input.md：
- * 已存在则直接复用（不覆盖），不存在则创建默认模板。
+ * 已存在则直接复用（不覆盖），不存在则创建为空文件；
+ * 若内容仍是旧版未编辑的占位模板，则清空。
  */
 export async function ensureWorkInputDoc(
   wsPath: string
@@ -520,7 +531,16 @@ export async function ensureWorkInputDoc(
   if (!wsPath) return { ok: false, inputPath: '', created: false }
   try {
     const existing = await fetchFileContent(wsPath, WORK_INPUT_FILE)
-    if (existing !== undefined) return { ok: true, inputPath: WORK_INPUT_FILE, created: false }
+    if (existing !== undefined) {
+      if (isLegacyWorkInputTemplate(existing)) {
+        try {
+          await saveWorkFile(wsPath, WORK_INPUT_FILE, '')
+        } catch (e) {
+          console.warn('[work] clear legacy input.md failed:', e)
+        }
+      }
+      return { ok: true, inputPath: WORK_INPUT_FILE, created: false }
+    }
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e)
     if (!msg.includes('file not found')) {

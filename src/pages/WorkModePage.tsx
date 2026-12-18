@@ -4,6 +4,7 @@ import {
   ensureWorkInputDoc,
   fetchFileContent,
   fetchFileTree,
+  isLegacyWorkInputTemplate,
   saveFileContent,
   saveWorkFile,
   toWorkspaceRelPath,
@@ -104,6 +105,12 @@ export default function WorkModePage({ config, setConfig, visible }: Props) {
     fetchFileContent(ws, inputPath)
       .then((text) => {
         if (cancelled) return
+        if (isLegacyWorkInputTemplate(text)) {
+          void saveWorkFile(ws, inputPath, '').catch((e: unknown) => {
+            console.warn('[work] clear legacy input.md failed:', e)
+          })
+          text = ''
+        }
         setInputContent(text)
         inputContentRef.current = text
       })
@@ -610,7 +617,6 @@ export default function WorkModePage({ config, setConfig, visible }: Props) {
                 value={inputContent}
                 onChange={(e) => handleInputChange(e.target.value)}
                 spellCheck={false}
-                placeholder="输入文档内容…"
                 className="flex-1 w-full min-h-0 p-3 text-sm font-mono resize-none outline-none select-text"
                 style={{ background: 'var(--bg)', color: 'var(--text)' }}
               />
