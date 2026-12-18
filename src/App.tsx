@@ -1,19 +1,12 @@
-import { useEffect, useState } from 'react'
+import { useEffect } from 'react'
 import { useStore, flushRemoteSave } from './store'
 import { checkHealth } from './api'
 import { bootstrapRoles } from './roles'
 import ChatPage from './pages/ChatPage'
-import SetupWizard from './components/setup/SetupWizard'
 
 export default function App() {
-  const { dark, backendReady, setBackendReady, config, setConfig, bootstrapped, bootstrapConfig } =
-    useStore()
-  // 启动向导只在首次（未完成引导且没有任何模型）自动弹出；
-  // 已完成引导或已有模型配置时直接进入主界面，不再每次启动都挡住用户。
-  const [setupDismissed, setSetupDismissed] = useState(false)
+  const { dark, backendReady, setBackendReady, bootstrapped, bootstrapConfig } = useStore()
   const bootReady = backendReady && bootstrapped
-  const showSetup =
-    bootReady && !config.setupCompleted && config.models.length === 0 && !setupDismissed
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', dark)
@@ -80,16 +73,6 @@ export default function App() {
           </div>
         )}
       </div>
-      {showSetup && (
-        <SetupWizard
-          config={config}
-          setConfig={setConfig}
-          onDone={() => {
-            setConfig({ setupCompleted: true })
-            setSetupDismissed(true)
-          }}
-        />
-      )}
     </div>
   )
 }

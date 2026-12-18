@@ -129,7 +129,7 @@ Layer 9  store/session.ts    JSONL append-only 会话存储 + turn 级 save poin
   - 请求工具集过滤掉全部 `skill_*` 路由工具（避免“什么都要找 skills”与每技能一个工具 schema 的上下文膨胀），其余通用工具照常可用；
   - 专家手册属于 system 消息，上下文压缩（保留 messages[0]）后依旧生效。
 - **回退兼容**：`expert_id` 为空或专家不存在时回到旧的多技能模式（`active_skills` + triggers + `skill_*` 工具）；找不到专家会打印 `[expert] 未找到专家（回退旧技能模式）`。
-- **UI**：设置面板「技能」页改为「专家」page（[SkillTab.tsx](src/components/settings/SkillTab.tsx)）：逐个技能「内化为专家 / 重新内化」、「设为当前专家」、「用对话进化」（可选 notes）、查看手册、回滚历史版本；启动向导第 4 步改为单品专家选择（点击技能即确定性瞬时内化，不额外调用 LLM）。
+- **UI**：设置面板「技能」页改为「专家」page（[SkillTab.tsx](src/components/settings/SkillTab.tsx)）：逐个技能「内化为专家 / 重新内化」、「设为当前专家」、「用对话进化」（可选 notes）、查看手册、回滚历史版本；原启动向导组件仍保留在 `src/components/setup/`，但不再在启动时自动弹出（模型/角色/记忆/专家统一在设置面板配置）。
 
 ---
 
@@ -179,10 +179,10 @@ npm run dist:win        # = npm run build && node scripts/dist-win.mjs
 ```bash
 npm install
 npm run dev:electron        # 自动 build:backend + build:electron → spawn daemon → 开窗
-# 首次启动（未完成引导且尚无模型）弹出设置向导 → 选模型/角色/记忆/专家 → 点完成进入主界面 → 发消息
+# 启动直接进入主界面；模型/角色/记忆/专家在设置面板中配置（启动不再自动弹首次向导）
 ```
 
-> **首向导行为**：`src/App.tsx` 只在「后端就绪 + 配置已 bootstrap + `setupCompleted=false` + `models` 为空」时自动弹出 4 步向导（模型 → 角色 → 记忆 → 专家）；第 4 步点击技能会瞬时确定性内化并设为当前专家（单一专家）。点「开始使用」会写入 `setupCompleted=true` 并在后续启动直接进入主界面。已有模型配置的老用户不再被向导挡住。后端连接/配置拉取期间显示加载态，`ChatPage` 在两端就绪后才挂载（避免技能/历史请求打空）。
+> **启动行为**：`src/App.tsx` 不再自动显示 4 步设置向导（`SetupWizard` 组件保留但未挂载）；启动后端就绪 + 配置 bootstrap 完成后直接进入 `ChatPage`。后端连接/配置拉取期间显示加载态，`ChatPage` 在两端就绪后才挂载（避免技能/历史请求打空）。模型/角色/记忆/专家均在设置面板中配置。
 
 > **模型选中态**：Step 0「已有模型」列表点击某条卡片后，`selectedModelId` 标记当前选中项，卡片背景变蓝（`var(--accent)` #6366f1）、边框同色、文字反白，便于辨识当前正在编辑的模型；未选中项保持默认卡片色（`var(--card-bg)`）。
 
@@ -557,7 +557,7 @@ MOE/
 │   ├── hooks/              # useResizablePanel（三处面板拖拽去重）+ useChatStream（流式收发/权限/恢复）
 │   ├── pages/              # ChatPage：模式切换 + 对话编排（流式逻辑在 useChatStream）；WorkModePage：工作模式（资源管理器拖拽引用 + 输入文档自动保存/点击立即运行 + 截图粘贴/拖拽/插入 + 多标签编辑页 + 排队运行 + 全量/增量提示）
 │   └── components/
-│       ├── setup/          # SetupWizard（4 步首向导，从 App 抽出）
+│       ├── setup/          # SetupWizard（4 步设置向导组件，保留但启动不再自动弹出）
 │       ├── chat/           # InputArea / MessageBubble / MemoryRing / WebPreview / PermissionDialog / SessionRestore
 │       ├── work/           # 工作模式：FilePickerModal（工作区文件选择弹窗）+ HistoryDrawer（历史版本预览/恢复侧栏）
 │       ├── workspace/      # EnvironmentPanel（文件树 + 网页工作区，左栏）+ BrowserPanel（内置 WebContentsView，iframe + 文本兜底 + web_fetch 联动）
