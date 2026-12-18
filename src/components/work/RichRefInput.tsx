@@ -228,9 +228,20 @@ export const RichRefInput = forwardRef<RichRefInputHandle, Props>(function RichR
         const caret = focused && el ? (getCaretOffset(el) ?? content.length) : content.length
         const before = content.slice(0, caret)
         const after = content.slice(caret)
-        const lead = before && !before.endsWith('\n') ? '\n' : ''
-        const block = snippets.join('\n')
-        const trail = after && !after.startsWith('\n') ? '\n' : ''
+        const allRefs = snippets.every((s) => /^@file:[^\s]+$/.test(s))
+        let lead = ''
+        let block = ''
+        let trail = ''
+        if (allRefs) {
+          // 文件/图片引用保持与前后文本同一行，仅在需要时自动补一个空格
+          block = snippets.join(' ')
+          lead = before && !/\s$/.test(before) ? ' ' : ''
+          trail = after && !/^\s/.test(after) ? ' ' : ''
+        } else {
+          lead = before && !before.endsWith('\n') ? '\n' : ''
+          block = snippets.join('\n')
+          trail = after && !after.startsWith('\n') ? '\n' : ''
+        }
         const next = `${before}${lead}${block}${trail}${after}`
         pendingCaretRef.current = (before + lead + block).length
         onChangeRef.current(next)
