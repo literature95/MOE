@@ -37,6 +37,7 @@ export interface InputAreaProps {
   inputRef: RefObject<RichRefInputHandle>
   onInsertImages: (files: File[]) => void
   onInsertRef: (path: string) => void
+  onInsertRefs?: (paths: string[]) => void
   imagePreviews?: Record<string, string>
   config: AppConfig
   setConfig: (c: Partial<AppConfig>) => void
@@ -55,6 +56,7 @@ export function InputArea({
   inputRef,
   onInsertImages,
   onInsertRef,
+  onInsertRefs,
   imagePreviews,
   config,
   setConfig,
@@ -242,6 +244,7 @@ export function InputArea({
               onChange={(v) => setInputText(v)}
               onInsertImages={onInsertImages}
               onInsertRef={onInsertRef}
+              onInsertRefs={onInsertRefs}
               onEnter={handleSend}
               placeholder="输入消息，Enter 发送，Shift+Enter 换行"
               wsPath={config.workspace || ''}

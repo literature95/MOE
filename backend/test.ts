@@ -70,7 +70,7 @@ import {
   runNotaEmit,
 } from './hooks/nota'
 import type { PostSamplingHookContext } from './types'
-import { extractChoices, streamChat } from './chat'
+import { extractChoices, streamChat, resolveContextRefs } from './chat'
 import { buildChatConfig } from './chat-config'
 import { truncateHead, truncateTail } from './truncate'
 import {
@@ -149,6 +149,8 @@ import {
   buildWorkspaceListing,
   extractInputImageRefs,
   loadInputImages,
+  describeWorkspaceDirRef,
+  buildDirRefsBlock,
 } from './work'
 import {
   setWorkStateDir,
@@ -3370,6 +3372,38 @@ async function main(): Promise<void> {
   assert(
     wsListing.includes('output/（目录）') && wsListing.includes('input/（目录）'),
     '工作区文件清单展示 input/ 与 output/ 文件夹'
+  )
+  // 文件夹引用：@file: 指向目录时注入目录内文件清单（对话与工作模式通用）
+  fs.mkdirSync(path.join(workWs, 'refdir/sub'), { recursive: true })
+  fs.writeFileSync(path.join(workWs, 'refdir/a.md'), '# A', 'utf-8')
+  fs.writeFileSync(path.join(workWs, 'refdir/sub/b.txt'), 'B', 'utf-8')
+  fs.writeFileSync(path.join(workWs, 'refdir/.hidden.txt'), 'HIDDEN', 'utf-8')
+  const dirDesc = describeWorkspaceDirRef(workWs, 'refdir')
+  assert(
+    !!dirDesc &&
+      dirDesc.includes('文件夹') &&
+      dirDesc.includes('refdir/a.md') &&
+      dirDesc.includes('refdir/sub/b.txt'),
+    'describeWorkspaceDirRef 递归列出文件夹内文件'
+  )
+  assert(!!dirDesc && !dirDesc.includes('.hidden.txt'), 'describeWorkspaceDirRef 跳过隐藏文件')
+  assert(
+    describeWorkspaceDirRef(workWs, 'refdir/a.md') === null,
+    'describeWorkspaceDirRef 对普通文件返回 null'
+  )
+  assert(
+    describeWorkspaceDirRef(workWs, '../outside-dir') === null,
+    'describeWorkspaceDirRef 拒绝工作区外路径'
+  )
+  const resolvedDir = await resolveContextRefs('请看 @file:refdir', workWs)
+  assert(
+    resolvedDir.includes('refdir/a.md') && resolvedDir.includes('refdir/sub/b.txt'),
+    'resolveContextRefs 对文件夹引用注入文件清单'
+  )
+  const dirBlock = buildDirRefsBlock(workWs, '要求见 @file:refdir 和 @file:refdir')
+  assert(
+    dirBlock.includes('【引用文件夹清单】') && dirBlock.split('refdir/a.md').length === 2,
+    'buildDirRefsBlock 汇总文件夹清单并去重'
   )
   const diff1 = computeLineDiff('a\nb\nc', 'a\nB\nc\nd')
   assert(

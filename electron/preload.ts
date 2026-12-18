@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, webUtils } from 'electron'
 
 // mirror electron/main.ts —— Electron 进程隔离，preload 与主进程各持一份同源常量
 const ZOOM_MIN = 0.25
@@ -40,6 +40,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
   constants: { ZOOM_MIN, ZOOM_MAX, ZOOM_STEP, DEFAULT_ZOOM },
   openDir: () => ipcRenderer.invoke('dialog:openDir'),
   openFile: () => ipcRenderer.invoke('dialog:openFile'),
+  // 取系统拖入 File 的本地绝对路径（Electron 32+ 移除了 File.path，需经 webUtils 获取）
+  getPathForFile: (file: Parameters<typeof webUtils.getPathForFile>[0]) => {
+    try {
+      return webUtils.getPathForFile(file)
+    } catch (_e) {
+      return ''
+    }
+  },
   openExternal: (url: string) => ipcRenderer.invoke('shell:openExternal', url),
   revealInFolder: (wsPath: string, relPath: string) =>
     ipcRenderer.invoke('shell:revealInFolder', wsPath, relPath),

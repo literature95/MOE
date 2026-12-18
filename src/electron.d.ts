@@ -105,6 +105,7 @@ interface ElectronConstants {
 interface ElectronAPI {
   openDir(): Promise<string>
   openFile(): Promise<string | null>
+  getPathForFile?(file: File): string
   openExternal(url: string): void
   revealInFolder?(wsPath: string, relPath: string): Promise<boolean>
   openPath?(wsPath: string, relPath: string): Promise<{ ok: boolean; error: string }>

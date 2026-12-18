@@ -309,6 +309,15 @@ export default function ChatPage() {
     [appendSnippets]
   )
 
+  /** 批量插入文件/文件夹引用（拖入多个文件或文件夹时一次插入，避免逐条覆盖） */
+  const handleInsertRefs = useCallback(
+    (paths: string[]) => {
+      if (!paths.length) return
+      appendSnippets(paths.map((p) => `@file:${p}`))
+    },
+    [appendSnippets]
+  )
+
   const handleFileRenamed = useCallback((oldRel: string, newRel: string) => {
     if (!newRel || newRel === oldRel) return
     const rewrite = (p: string) => {
@@ -535,6 +544,7 @@ export default function ChatPage() {
                   inputRef={inputRef}
                   onInsertImages={(files) => void insertImages(files)}
                   onInsertRef={handleInsertRef}
+                  onInsertRefs={handleInsertRefs}
                   imagePreviews={imageThumbs}
                   config={config}
                   setConfig={setConfig}
@@ -597,6 +607,7 @@ export default function ChatPage() {
                       inputRef={inputRef}
                       onInsertImages={(files) => void insertImages(files)}
                       onInsertRef={handleInsertRef}
+                      onInsertRefs={handleInsertRefs}
                       imagePreviews={imageThumbs}
                       config={config}
                       setConfig={setConfig}

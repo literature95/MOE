@@ -653,7 +653,13 @@ function TreeNodeRow({
             e.stopPropagation()
             onContextMenu(path, 'dir', e.clientX, e.clientY)
           }}
-          title={path}
+          title={`${path}（可拖拽到输入文档引用）`}
+          draggable
+          onDragStart={(e) => {
+            e.dataTransfer.setData('application/x-moe-work-file', path)
+            e.dataTransfer.setData('text/plain', path)
+            e.dataTransfer.effectAllowed = 'copy'
+          }}
         >
           <span className="w-5 h-full flex items-center justify-center shrink-0">
             {loading ? (

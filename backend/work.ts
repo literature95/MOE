@@ -83,7 +83,7 @@ function buildSystemPrompt(mode: WorkAnalysisMode): string {
 工作区结构：input/ 目录存放输入文档（只读）与输入资料/截图（只读）；output/ 目录是输出文件夹，你新建或修改的所有文档都必须写入 output/ 目录内（write_file / edit_file 仅允许操作 output/ 下的文件，写入其他位置会被拒绝）；读取资料时可用 read_file / grep 读取工作区内的输入资料与其他已有文件。
 请按以下规则工作：
 1. 全量模式下用户消息会给出【输入文档内容】；增量模式下给出【本次输入改动】、【上次运行摘要】与输入文档只读路径（必要时可用 read_file 查看全文）。请按其中的要求完成编辑。
-2. 用户消息末尾会给出【工作区文件清单】：动手前先查看清单。若工作区存在与任务相关的原始资料（HTML 快照、文本、Markdown、图片等），必须先使用 read_file / grep 读取并以其为事实依据，不得凭常识编造规则或数据；已有原始资料时不要用"待核实/示意"代替实际内容，并在文档中注明依据来源文件。输入文档中形如 @file:路径 的内容是对工作区已有文件的明确引用，必须用 read_file 读取后再处理；@file: 引用的图片文件与旧版 Markdown 图片引用会作为截图随消息附带，需结合图片内容分析。
+2. 用户消息末尾会给出【工作区文件清单】：动手前先查看清单。若工作区存在与任务相关的原始资料（HTML 快照、文本、Markdown、图片等），必须先使用 read_file / grep 读取并以其为事实依据，不得凭常识编造规则或数据；已有原始资料时不要用"待核实/示意"代替实际内容，并在文档中注明依据来源文件。输入文档中形如 @file:路径 的内容是对工作区已有文件的明确引用，必须用 read_file 读取后再处理；@file: 引用的图片文件与旧版 Markdown 图片引用会作为截图随消息附带，需结合图片内容分析；若 @file: 指向文件夹，消息末尾会附带该文件夹内的文件清单，请用 read_file / grep 读取其中需要的文件。
 3. 同一主题优先用 edit_file 更新 output/ 中已有相关文档，不要反复新建近义名称的重复文档（例如 xxx-分析.md / xxx-分析与选题方案.md / xxx-选题推荐.md）；只有确实需要新主题或输入明确要求新建时才用 write_file 在 output/ 内新建（例如 output/报告.md）。
 4. 如果输入要求删除、改名或替换某个结论/名称，必须找到并修改 output/ 中所有相关现有文档，而不是只写一份新文档。
 5. 先用 read_file 读取相关现有文档，再用 write_file 或 edit_file 写入或修改 output/ 内的目标文档；多份文档之间的结论、名称与数字必须保持一致。
@@ -146,6 +146,84 @@ export function buildWorkspaceListing(ws: string, inputRel: string): string {
   walk(ws, '', 0)
   if (lines.length === 0) return '(工作区暂无文件)'
   return lines.join('\n')
+}
+
+const DIR_REF_MAX_FILES = 100
+const DIR_REF_MAX_DEPTH = 4
+
+/**
+ * 若 @file: 引用指向工作区内的文件夹，返回注入给模型的文件夹内文件清单；否则（文件/不存在/越界）返回 null。
+ */
+export function describeWorkspaceDirRef(ws: string, relPath: string): string | null {
+  if (!ws) return null
+  const root = path.resolve(ws)
+  const full = path.resolve(root, relPath)
+  // 越界保护：只接受工作区内的目录
+  if (full !== root && !full.startsWith(root + path.sep)) return null
+  let stat: fs.Stats
+  try {
+    stat = fs.statSync(full)
+  } catch (_e) {
+    return null
+  }
+  if (!stat.isDirectory()) return null
+  const relNorm = path.relative(root, full).replace(/\\/g, '/') || '.'
+  const files: string[] = []
+  let truncated = false
+  const walk = (dir: string, relPrefix: string, depth: number): void => {
+    if (truncated) return
+    let entries: fs.Dirent[]
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true })
+    } catch (_e) {
+      return
+    }
+    entries = entries
+      .filter((e) => !IGNORE_WORKSPACE_ENTRIES.has(e.name) && !e.name.startsWith('.'))
+      .sort((a, b) => {
+        const ad = a.isDirectory() ? 0 : 1
+        const bd = b.isDirectory() ? 0 : 1
+        if (ad !== bd) return ad - bd
+        return a.name.toLowerCase().localeCompare(b.name.toLowerCase())
+      })
+    for (const e of entries) {
+      if (files.length >= DIR_REF_MAX_FILES) {
+        truncated = true
+        return
+      }
+      const rel = relPrefix ? `${relPrefix}/${e.name}` : e.name
+      if (e.isDirectory()) {
+        if (depth < DIR_REF_MAX_DEPTH) walk(path.join(dir, e.name), rel, depth + 1)
+      } else if (e.isFile()) {
+        files.push(rel)
+      }
+    }
+  }
+  walk(full, relNorm, 0)
+  if (files.length === 0) return `[${relNorm}]（空文件夹，没有可读取的文件）`
+  const lines = [
+    `[${relNorm}]（文件夹${truncated ? `，文件较多，仅列出前 ${files.length} 个` : `，共 ${files.length} 个文件`}）`,
+    ...files.map((f) => `- ${f}`),
+    '以上为文件夹内文件清单，请用 read_file / grep 读取其中需要的文件。',
+  ]
+  return lines.join('\n')
+}
+
+/** 扫描文本中的 @file: 引用，汇总其中指向文件夹的清单块（无目录引用返回空串） */
+export function buildDirRefsBlock(ws: string, text: string): string {
+  if (!ws || !text) return ''
+  const blocks: string[] = []
+  const seen = new Set<string>()
+  const re = /@file:([^\s]+)/g
+  let m: RegExpExecArray | null
+  while ((m = re.exec(text)) !== null) {
+    const ref = m[1]
+    if (seen.has(ref)) continue
+    seen.add(ref)
+    const desc = describeWorkspaceDirRef(ws, ref)
+    if (desc) blocks.push(desc)
+  }
+  return blocks.length ? `【引用文件夹清单】\n${blocks.join('\n\n')}` : ''
 }
 
 /** 从输入文档中提取本地图片引用路径（@file:图片路径 与旧版 Markdown 图片引用 ![alt](path)） */
@@ -358,20 +436,25 @@ async function executeWork(
   const listing = buildWorkspaceListing(ws, inputRel)
   let userContent: string
   if (prev && decision.mode === 'incremental' && decision.diff) {
+    const diffText = formatLineDiff(decision.diff)
+    const dirRefsBlock = buildDirRefsBlock(ws, diffText)
     userContent =
       `请按输入文档的最新改动，对受影响的工作区文档做最小修改；未列出的要求与文档保持不变。\n` +
       `输入文档路径（只读）：${inputRel}\n\n` +
-      `【本次输入改动】（输入文档相对上次运行只改了以下内容）\n${formatLineDiff(decision.diff)}\n\n` +
+      `【本次输入改动】（输入文档相对上次运行只改了以下内容）\n${diffText}\n\n` +
       `【上次运行摘要】\n${prev.summary || '(无)'}\n` +
       `【上次修改的文件】\n${prev.changed.length ? prev.changed.map((p) => `- ${p}`).join('\n') : '(无)'}\n\n` +
       `【工作区文件清单】\n${listing}\n\n` +
-      `如需查看输入文档全文，可用 read_file 读取上述只读路径。`
+      `如需查看输入文档全文，可用 read_file 读取上述只读路径。` +
+      (dirRefsBlock ? `\n\n${dirRefsBlock}` : '')
   } else {
+    const dirRefsBlock = buildDirRefsBlock(ws, inputContent)
     userContent =
       `请阅读下面的输入文档，并按其内容/要求完成对工作区文档的编辑。\n` +
       `输入文档路径（只读）：${inputRel}\n\n` +
       `【工作区文件清单】\n${listing}\n\n` +
-      `【输入文档内容开始】\n${inputContent}\n【输入文档内容结束】`
+      `【输入文档内容开始】\n${inputContent}\n【输入文档内容结束】` +
+      (dirRefsBlock ? `\n\n${dirRefsBlock}` : '')
   }
 
   emit({ type: 'status', message: 'AI 正在分析输入文档…' })

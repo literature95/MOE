@@ -1064,9 +1064,10 @@ export default function WorkModePage({ config, setConfig, visible }: Props) {
                   onChange={handleInputChange}
                   onInsertImages={(files) => void insertImages(files)}
                   onInsertRef={(path) => insertFileRefs([path])}
+                  onInsertRefs={(paths) => insertFileRefs(paths)}
                   imagePreviews={imageThumbs}
                   wsPath={ws}
-                  placeholder="在这里输入编辑要求；点击「立即运行」启动 AI；可从左侧资源管理器拖拽文件/图片到此处插入 @file: 引用（图片会作为截图附带，悬停引用胶囊可预览小图），截图可直接粘贴（Ctrl+V）或拖入图片"
+                  placeholder="在这里输入编辑要求；点击「立即运行」启动 AI；可从左侧资源管理器拖拽文件/文件夹/图片到此处插入 @file: 引用（文件夹会附带文件清单，图片会作为截图附带，悬停引用胶囊可预览小图），截图可直接粘贴（Ctrl+V）或拖入图片"
                 />
               </>
             )}

@@ -15,6 +15,7 @@ import { loadMessages, toUsageInfo } from './store/memory'
 import type { ChatMessage } from './store/memory'
 import { saveActiveTurn, saveTurn, saveSummary, saveSessionUsage, savePermissionMode, getResumeStatus, readSessionFile } from './store/session'
 import { setWorkspace, getAllTools, getToolDescriptions } from './tools/registry'
+import { describeWorkspaceDirRef } from './work'
 import { getCurrentBrowserUrl } from './tools/web-fetch'
 import { prepareToolBatch, executePreparedToolBatch } from './tools/pipeline'
 import { createPlanModeTools, defaultPlanAdapter, getSessionPlanState, EXIT_PLAN_MODE_TOOL_NAME } from './tools/plan-mode'
@@ -121,9 +122,18 @@ async function resolveContextRefs(text: string, workspace: string): Promise<stri
       continue
     }
     try {
-      if (fs.existsSync(fullPath) && fs.statSync(fullPath).isFile()) {
-        const content = fs.readFileSync(fullPath, 'utf-8')
-        result = result.replace(`@file:${relPath}`, `[${relPath}]\n${content}`)
+      if (fs.existsSync(fullPath)) {
+        const st = fs.statSync(fullPath)
+        if (st.isDirectory()) {
+          // 文件夹引用：注入文件夹内文件清单，模型再用 read_file / grep 读取需要的文件
+          const desc = describeWorkspaceDirRef(root, relPath)
+          result = result.replace(`@file:${relPath}`, desc ?? `[${relPath}] (无法读取)`)
+        } else if (st.isFile()) {
+          const content = fs.readFileSync(fullPath, 'utf-8')
+          result = result.replace(`@file:${relPath}`, `[${relPath}]\n${content}`)
+        } else {
+          result = result.replace(`@file:${relPath}`, `[${relPath}] (文件不存在)`)
+        }
       } else {
         result = result.replace(`@file:${relPath}`, `[${relPath}] (文件不存在)`)
       }

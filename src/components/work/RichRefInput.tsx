@@ -30,6 +30,8 @@ interface Props {
   onChange: (value: string) => void
   onInsertImages: (files: File[]) => void
   onInsertRef: (path: string) => void
+  /** 批量插入引用（拖入多个文件/文件夹时一次传入，避免连续插入互相覆盖） */
+  onInsertRefs?: (paths: string[]) => void
   placeholder?: string
   wsPath?: string
   /** 图片引用 path → data URL，用于悬停预览小图 */
@@ -55,8 +57,36 @@ function fileUrlOf(wsPath: string, rel: string): string {
   if (!wsPath) return rel
   const base = wsPath.replace(/[\\/]+$/, '')
   const isWin = /^[A-Za-z]:[\\/]/.test(wsPath) || wsPath.includes('\\')
-  if (isWin) return `file:///${base}\\${rel.replace(/[\\/]+/g, '\\')}`
-  return `file://${base}/${rel.replace(/^[\\/]+/, '')}`
+  const cleanRel = rel.replace(/[\\/]+$/, '')
+  if (isWin) return `file:///${base}\\${cleanRel.replace(/[\\/]+/g, '\\')}`
+  return `file://${base}/${cleanRel.replace(/^[\\/]+/, '')}`
+}
+
+/** 取系统拖入 File 的本地绝对路径（Electron preload IPC 优先，兜底旧版 File.path） */
+function getLocalFilePath(file: File): string {
+  const ea = window.electronAPI
+  try {
+    if (ea?.getPathForFile) {
+      const p = ea.getPathForFile(file)
+      if (p) return p
+    }
+  } catch (_e) {
+    /* 忽略，继续兜底 */
+  }
+  return (file as File & { path?: string }).path || ''
+}
+
+/** 本地绝对路径 → 工作区相对路径（posix 分隔符）；不在工作区内返回 null */
+function toWorkspaceRel(wsPath: string, absPath: string): string | null {
+  if (!wsPath || !absPath) return null
+  const ws = wsPath.replace(/\\/g, '/').replace(/\/+$/, '')
+  const abs = absPath.replace(/\\/g, '/').replace(/\/+$/, '')
+  if (!ws || !abs) return null
+  const isWin = /^[A-Za-z]:/.test(ws)
+  const cmpWs = isWin ? ws.toLowerCase() : ws
+  const cmpAbs = isWin ? abs.toLowerCase() : abs
+  if (cmpAbs === cmpWs || !cmpAbs.startsWith(cmpWs + '/')) return null
+  return abs.slice(ws.length + 1).replace(/^\/+/, '')
 }
 
 function createChip(path: string, wsPath: string): HTMLElement {
@@ -238,6 +268,7 @@ export const RichRefInput = forwardRef<RichRefInputHandle, Props>(function RichR
     onChange,
     onInsertImages,
     onInsertRef,
+    onInsertRefs,
     placeholder,
     wsPath = '',
     imagePreviews,
@@ -421,19 +452,47 @@ export const RichRefInput = forwardRef<RichRefInputHandle, Props>(function RichR
     e.clipboardData?.setData('text/plain', serializeRangeContents(range.cloneContents()))
   }
 
+  const insertRefs = (paths: string[]) => {
+    const uniq = Array.from(new Set(paths.filter(Boolean)))
+    if (!uniq.length) return
+    if (onInsertRefs) {
+      onInsertRefs(uniq)
+      return
+    }
+    for (const p of uniq) onInsertRef(p)
+  }
+
   const handleDrop = (e: DragEvent<HTMLDivElement>) => {
-    const files = Array.from(e.dataTransfer?.files || []).filter((f) =>
-      f.type.startsWith('image/')
-    )
-    if (files.length) {
+    const allFiles = Array.from(e.dataTransfer?.files || [])
+    const images = allFiles.filter((f) => f.type.startsWith('image/'))
+    if (images.length) {
       e.preventDefault()
-      onInsertImages(files)
+      onInsertImages(images)
+      return
+    }
+    if (allFiles.length) {
+      e.preventDefault()
+      if (!wsPath) {
+        alert('请先选择工作区后再拖入文件或文件夹')
+        return
+      }
+      const refs: string[] = []
+      let outside = 0
+      for (const f of allFiles) {
+        const rel = toWorkspaceRel(wsPath, getLocalFilePath(f))
+        if (rel) refs.push(rel)
+        else outside++
+      }
+      if (refs.length) insertRefs(refs)
+      if (refs.length === 0 && outside > 0) {
+        alert('只能拖入当前工作区内的文件或文件夹')
+      }
       return
     }
     const refPath = e.dataTransfer?.getData(DRAG_FILE_MIME) || ''
     if (refPath) {
       e.preventDefault()
-      onInsertRef(refPath)
+      insertRefs([refPath])
       return
     }
     const plain = e.dataTransfer?.getData('text/plain') || ''
