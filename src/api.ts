@@ -483,6 +483,31 @@ export async function saveFileContent(
   if (!data.ok) throw new Error(data.error || '写入失败')
 }
 
+/** 重命名工作区内的文件/目录（同目录改名），成功返回新的工作区相对路径 */
+export async function renameWorkspaceEntry(
+  wsPath: string,
+  filePath: string,
+  newName: string
+): Promise<{ ok: boolean; path: string; error: string }> {
+  const data = await request<{ ok?: boolean; path?: string; error?: string }>(
+    'POST',
+    '/api/workspace/rename',
+    { body: { ws_path: wsPath, file_path: filePath, new_name: newName } }
+  )
+  return { ok: data.ok === true, path: data.path || '', error: data.error || '' }
+}
+
+/** 删除工作区内的文件/目录（目录递归删除） */
+export async function deleteWorkspaceEntry(
+  wsPath: string,
+  filePath: string
+): Promise<{ ok: boolean; error: string }> {
+  const data = await request<{ ok?: boolean; error?: string }>('POST', '/api/workspace/delete', {
+    body: { ws_path: wsPath, file_path: filePath },
+  })
+  return { ok: data.ok === true, error: data.error || '' }
+}
+
 // ============ 工作模式输入文档 ============
 
 export const WORK_INPUT_FILE = 'input.md'

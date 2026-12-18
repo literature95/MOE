@@ -653,6 +653,70 @@ async function dispatch(req: DispatchRequest): Promise<DispatchResult> {
     }
   }
 
+  // 工作区重命名：仅允许同目录下改名，拒绝路径分隔符/重名
+  if (p === '/api/workspace/rename' && method === 'POST') {
+    const b = body as { ws_path?: string; file_path?: string; new_name?: string }
+    const wsPath = b.ws_path || ''
+    const filePath = b.file_path || ''
+    const newName = (b.new_name || '').trim()
+    if (!wsPath || !filePath || !newName) {
+      return { status: 200, data: { ok: false, path: '', error: 'missing params' } }
+    }
+    if (/[\\/]/.test(newName) || newName === '.' || newName === '..' || newName.includes('\0')) {
+      return { status: 200, data: { ok: false, path: '', error: '名称不能包含路径分隔符' } }
+    }
+    const base = path.resolve(wsPath)
+    if (!fs.existsSync(base) || !fs.statSync(base).isDirectory()) {
+      return { status: 200, data: { ok: false, path: '', error: '工作区目录不存在' } }
+    }
+    const src = resolveWorkspaceFile(wsPath, filePath)
+    if (!src) return { status: 200, data: { ok: false, path: '', error: 'access denied' } }
+    if (!fs.existsSync(src)) {
+      return { status: 200, data: { ok: false, path: '', error: '文件不存在' } }
+    }
+    if (src === base) {
+      return { status: 200, data: { ok: false, path: '', error: '不能重命名工作区根目录' } }
+    }
+    const relDir = path.relative(base, path.dirname(src))
+    const newRel = relDir ? `${relDir.replace(/\\/g, '/')}/${newName}` : newName
+    const dest = resolveWorkspaceFile(wsPath, newRel)
+    if (!dest) return { status: 200, data: { ok: false, path: '', error: 'access denied' } }
+    if (dest === src) {
+      return { status: 200, data: { ok: true, path: newRel, error: '' } }
+    }
+    if (fs.existsSync(dest)) {
+      return { status: 200, data: { ok: false, path: '', error: '目标名称已存在' } }
+    }
+    try {
+      fs.renameSync(src, dest)
+      return { status: 200, data: { ok: true, path: newRel, error: '' } }
+    } catch (e) {
+      return { status: 200, data: { ok: false, path: '', error: String((e as Error).message || e) } }
+    }
+  }
+
+  // 工作区删除：删除文件或目录（目录递归删除），拒绝工作区根目录与越界路径
+  if (p === '/api/workspace/delete' && method === 'POST') {
+    const b = body as { ws_path?: string; file_path?: string }
+    const wsPath = b.ws_path || ''
+    const filePath = b.file_path || ''
+    const base = path.resolve(wsPath || '.')
+    if (!wsPath || !filePath) return { status: 200, data: { ok: false, error: 'missing params' } }
+    if (!fs.existsSync(base) || !fs.statSync(base).isDirectory()) {
+      return { status: 200, data: { ok: false, error: '工作区目录不存在' } }
+    }
+    const src = resolveWorkspaceFile(wsPath, filePath)
+    if (!src) return { status: 200, data: { ok: false, error: 'access denied' } }
+    if (src === base) return { status: 200, data: { ok: false, error: '不能删除工作区根目录' } }
+    if (!fs.existsSync(src)) return { status: 200, data: { ok: false, error: '文件不存在' } }
+    try {
+      fs.rmSync(src, { recursive: true, force: false })
+      return { status: 200, data: { ok: true, error: '' } }
+    } catch (e) {
+      return { status: 200, data: { ok: false, error: String((e as Error).message || e) } }
+    }
+  }
+
   // 系统文件选择器选中的绝对路径 → 校验是否在工作区内并转相对路径
   if (p === '/api/workspace/rel' && method === 'GET') {
     const wsPath = q.ws_path || ''

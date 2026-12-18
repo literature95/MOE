@@ -74,6 +74,18 @@ export interface EnvironmentPanelProps {
   refreshKey?: number
   /** 底部已选文件动作按钮文案（默认「加入上下文」） */
   selectedActionLabel?: string
+  /** 文件右键菜单：插入引用 */
+  onInsertRef?: (path: string) => void
+  /** 文件右键菜单：插入引用菜单项文案 */
+  insertRefLabel?: string
+  /** 文件右键菜单：查看历史版本 */
+  onOpenHistory?: (path: string) => void
+  /** 文件右键菜单：重命名成功回调 */
+  onFileRenamed?: (oldRel: string, newRel: string) => void
+  /** 文件右键菜单：删除成功回调 */
+  onFileDeleted?: (rel: string) => void
+  /** 文件树变更（重命名/删除成功）回调 */
+  onTreeChanged?: () => void
 }
 
 export function EnvironmentPanel({
@@ -89,6 +101,12 @@ export function EnvironmentPanel({
   appendToInput,
   refreshKey = 0,
   selectedActionLabel = '加入上下文',
+  onInsertRef,
+  insertRefLabel,
+  onOpenHistory,
+  onFileRenamed,
+  onFileDeleted,
+  onTreeChanged,
 }: EnvironmentPanelProps) {
   const [tree, setTree] = useState<TreeNode[]>([])
   const [treeLoading, setTreeLoading] = useState(false)
@@ -532,6 +550,15 @@ export function EnvironmentPanel({
                     wsPath={config.folderWorkspace}
                     loading={treeLoading}
                     collapseKey={collapseKey}
+                    onInsertRef={onInsertRef}
+                    insertRefLabel={insertRefLabel}
+                    onOpenHistory={onOpenHistory}
+                    onFileRenamed={onFileRenamed}
+                    onFileDeleted={onFileDeleted}
+                    onTreeChanged={() => {
+                      void loadTree()
+                      onTreeChanged?.()
+                    }}
                   />
                 )}
               </div>

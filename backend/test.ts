@@ -3139,6 +3139,127 @@ async function main(): Promise<void> {
     'workspace/rel 拒绝工作区外路径'
   )
 
+  // 文件树右键操作：工作区重命名 / 删除
+  fs.writeFileSync(path.join(workWs, 'docs/rename-me.md'), 'rename test', 'utf-8')
+  const renOk = await dispatch({
+    method: 'POST',
+    path: '/api/workspace/rename',
+    query: {},
+    body: { ws_path: workWs, file_path: 'docs/rename-me.md', new_name: 'renamed.md' },
+  })
+  assert(
+    (renOk.data as { ok: boolean; path: string }).ok === true &&
+      (renOk.data as { path: string }).path === 'docs/renamed.md',
+    'workspace/rename 同目录重命名成功并返回新相对路径'
+  )
+  assert(
+    fs.existsSync(path.join(workWs, 'docs/renamed.md')) &&
+      !fs.existsSync(path.join(workWs, 'docs/rename-me.md')),
+    'workspace/rename 后新文件存在且旧文件消失'
+  )
+  const renSep = await dispatch({
+    method: 'POST',
+    path: '/api/workspace/rename',
+    query: {},
+    body: { ws_path: workWs, file_path: 'docs/renamed.md', new_name: 'a/b.md' },
+  })
+  assert(
+    (renSep.data as { ok: boolean; error: string }).ok === false &&
+      (renSep.data as { error: string }).error === '名称不能包含路径分隔符',
+    'workspace/rename 拒绝含路径分隔符的新名称'
+  )
+  const renRoot = await dispatch({
+    method: 'POST',
+    path: '/api/workspace/rename',
+    query: {},
+    body: { ws_path: workWs, file_path: '.', new_name: 'other' },
+  })
+  assert(
+    (renRoot.data as { ok: boolean; error: string }).ok === false &&
+      (renRoot.data as { error: string }).error === '不能重命名工作区根目录',
+    'workspace/rename 拒绝重命名工作区根目录'
+  )
+  const renExists = await dispatch({
+    method: 'POST',
+    path: '/api/workspace/rename',
+    query: {},
+    body: { ws_path: workWs, file_path: 'docs/renamed.md', new_name: 'out.md' },
+  })
+  assert(
+    (renExists.data as { ok: boolean; error: string }).ok === false &&
+      (renExists.data as { error: string }).error === '目标名称已存在',
+    'workspace/rename 拒绝覆盖已存在的文件'
+  )
+  const renOut = await dispatch({
+    method: 'POST',
+    path: '/api/workspace/rename',
+    query: {},
+    body: { ws_path: workWs, file_path: '../outside.md', new_name: 'x.md' },
+  })
+  assert(
+    (renOut.data as { ok: boolean; error: string }).ok === false &&
+      (renOut.data as { error: string }).error === 'access denied',
+    'workspace/rename 拒绝工作区外的路径'
+  )
+  fs.writeFileSync(path.join(workWs, 'docs/delete-me.md'), 'bye', 'utf-8')
+  const delFile = await dispatch({
+    method: 'POST',
+    path: '/api/workspace/delete',
+    query: {},
+    body: { ws_path: workWs, file_path: 'docs/delete-me.md' },
+  })
+  assert(
+    (delFile.data as { ok: boolean }).ok === true &&
+      !fs.existsSync(path.join(workWs, 'docs/delete-me.md')),
+    'workspace/delete 删除文件成功'
+  )
+  fs.mkdirSync(path.join(workWs, 'docs/deldir'), { recursive: true })
+  fs.writeFileSync(path.join(workWs, 'docs/deldir/a.txt'), 'a', 'utf-8')
+  const delDir = await dispatch({
+    method: 'POST',
+    path: '/api/workspace/delete',
+    query: {},
+    body: { ws_path: workWs, file_path: 'docs/deldir' },
+  })
+  assert(
+    (delDir.data as { ok: boolean }).ok === true &&
+      !fs.existsSync(path.join(workWs, 'docs/deldir')),
+    'workspace/delete 递归删除目录成功'
+  )
+  const delOut = await dispatch({
+    method: 'POST',
+    path: '/api/workspace/delete',
+    query: {},
+    body: { ws_path: workWs, file_path: '../outside.md' },
+  })
+  assert(
+    (delOut.data as { ok: boolean; error: string }).ok === false &&
+      (delOut.data as { error: string }).error === 'access denied',
+    'workspace/delete 拒绝工作区外的路径'
+  )
+  const delRoot = await dispatch({
+    method: 'POST',
+    path: '/api/workspace/delete',
+    query: {},
+    body: { ws_path: workWs, file_path: '.' },
+  })
+  assert(
+    (delRoot.data as { ok: boolean; error: string }).ok === false &&
+      (delRoot.data as { error: string }).error === '不能删除工作区根目录',
+    'workspace/delete 拒绝删除工作区根目录'
+  )
+  const delMissing = await dispatch({
+    method: 'POST',
+    path: '/api/workspace/delete',
+    query: {},
+    body: { ws_path: workWs, file_path: 'docs/not-exist.md' },
+  })
+  assert(
+    (delMissing.data as { ok: boolean; error: string }).ok === false &&
+      (delMissing.data as { error: string }).error === '文件不存在',
+    'workspace/delete 删除不存在的文件返回错误'
+  )
+
   // 工作区目录不存在时明确返回 error（前端据此提示并允许重选）
   const treeMissing = await dispatch({
     method: 'GET',

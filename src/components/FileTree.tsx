@@ -14,7 +14,7 @@ import {
   RotateCw,
   type LucideIcon,
 } from 'lucide-react'
-import { fetchSubTree } from '../api'
+import { fetchSubTree, renameWorkspaceEntry, deleteWorkspaceEntry } from '../api'
 
 interface IconSpec {
   Icon: LucideIcon
@@ -114,6 +114,58 @@ function rootNameOf(wsPath: string): string {
   return cleaned.split(/[\\/]/).pop() || cleaned
 }
 
+/** 拼接工作区相对路径对应的绝对路径（保持工作区原本的分隔符风格） */
+function absPathOf(wsPath: string, rel: string): string {
+  const isWin = /^[A-Za-z]:[\\/]/.test(wsPath) || wsPath.includes('\\')
+  const sep = isWin ? '\\' : '/'
+  const base = wsPath.replace(/[\\/]+$/, '')
+  return `${base}${sep}${rel.replace(/[\\/]+/g, sep)}`
+}
+
+function fallbackCopyText(text: string): void {
+  const tmp = document.createElement('textarea')
+  tmp.value = text
+  tmp.style.position = 'fixed'
+  tmp.style.opacity = '0'
+  document.body.appendChild(tmp)
+  tmp.select()
+  document.execCommand('copy')
+  document.body.removeChild(tmp)
+}
+
+function copyText(text: string): void {
+  if (navigator.clipboard?.writeText) {
+    void navigator.clipboard.writeText(text).catch(() => fallbackCopyText(text))
+  } else {
+    fallbackCopyText(text)
+  }
+}
+
+function MenuSep() {
+  return <div className="my-1" style={{ borderTop: '1px solid var(--border)' }} />
+}
+
+function MenuItem({
+  label,
+  onClick,
+  danger = false,
+}: {
+  label: string
+  onClick: () => void
+  danger?: boolean
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="w-full px-3 py-1.5 text-left hover:bg-[var(--card-bg)] flex items-center justify-between gap-4"
+      style={{ color: danger ? 'var(--danger)' : 'var(--text)' }}
+    >
+      <span>{label}</span>
+    </button>
+  )
+}
+
 export default function FileTree({
   tree,
   selected,
@@ -122,6 +174,12 @@ export default function FileTree({
   wsPath = '',
   loading = false,
   collapseKey = 0,
+  onInsertRef,
+  insertRefLabel,
+  onOpenHistory,
+  onFileRenamed,
+  onFileDeleted,
+  onTreeChanged,
 }: {
   tree: TreeNode[]
   selected: Set<string>
@@ -130,9 +188,31 @@ export default function FileTree({
   wsPath?: string
   loading?: boolean
   collapseKey?: number
+  onInsertRef?: (path: string) => void
+  insertRefLabel?: string
+  onOpenHistory?: (path: string) => void
+  onFileRenamed?: (oldRel: string, newRel: string) => void
+  onFileDeleted?: (rel: string) => void
+  onTreeChanged?: () => void
 }) {
   const [rootOpen, setRootOpen] = useState(true)
   const lastCollapseKey = useRef(collapseKey)
+  const [menu, setMenu] = useState<{
+    path: string
+    kind: 'file' | 'dir'
+    x: number
+    y: number
+  } | null>(null)
+  const [dialog, setDialog] = useState<{
+    kind: 'rename' | 'delete'
+    path: string
+    name: string
+    isDir: boolean
+  } | null>(null)
+  const [renameValue, setRenameValue] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [notice, setNotice] = useState('')
+  const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   useEffect(() => {
     setRootOpen(true)
@@ -145,8 +225,120 @@ export default function FileTree({
     }
   }, [collapseKey])
 
+  useEffect(() => {
+    if (!menu) return
+    const close = () => setMenu(null)
+    document.addEventListener('mousedown', close)
+    return () => document.removeEventListener('mousedown', close)
+  }, [menu])
+
+  useEffect(() => {
+    if (!menu && !dialog) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setMenu(null)
+        setDialog(null)
+      }
+    }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [menu, dialog])
+
+  useEffect(() => {
+    return () => {
+      if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current)
+    }
+  }, [])
+
+  const showNotice = (msg: string) => {
+    setNotice(msg)
+    if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current)
+    noticeTimerRef.current = setTimeout(() => {
+      noticeTimerRef.current = null
+      setNotice('')
+    }, 2600)
+  }
+
+  const openContext = (path: string, kind: 'file' | 'dir', x: number, y: number) => {
+    setMenu({ path, kind, x, y })
+  }
+
+  const startRename = () => {
+    if (!menu) return
+    const name = menu.path.split('/').pop() || menu.path
+    setRenameValue(name)
+    setDialog({ kind: 'rename', path: menu.path, name, isDir: menu.kind === 'dir' })
+    setMenu(null)
+  }
+
+  const startDelete = () => {
+    if (!menu) return
+    const name = menu.path.split('/').pop() || menu.path
+    setDialog({ kind: 'delete', path: menu.path, name, isDir: menu.kind === 'dir' })
+    setMenu(null)
+  }
+
+  const submitRename = async () => {
+    if (!dialog || dialog.kind !== 'rename' || busy || !wsPath) return
+    const newName = renameValue.trim()
+    if (!newName) {
+      showNotice('名称不能为空')
+      return
+    }
+    if (/[\\/]/.test(newName) || newName === '.' || newName === '..') {
+      showNotice('名称不能包含路径分隔符')
+      return
+    }
+    if (newName === dialog.name) {
+      setDialog(null)
+      return
+    }
+    setBusy(true)
+    try {
+      const r = await renameWorkspaceEntry(wsPath, dialog.path, newName)
+      if (!r.ok) {
+        showNotice(r.error || '重命名失败')
+        return
+      }
+      const oldRel = dialog.path
+      setDialog(null)
+      onFileRenamed?.(oldRel, r.path)
+      onTreeChanged?.()
+      showNotice('已重命名')
+    } catch (e) {
+      showNotice(e instanceof Error ? e.message : String(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const submitDelete = async () => {
+    if (!dialog || dialog.kind !== 'delete' || busy || !wsPath) return
+    setBusy(true)
+    try {
+      const r = await deleteWorkspaceEntry(wsPath, dialog.path)
+      if (!r.ok) {
+        showNotice(r.error || '删除失败')
+        return
+      }
+      const rel = dialog.path
+      setDialog(null)
+      onFileDeleted?.(rel)
+      onTreeChanged?.()
+      showNotice('已删除')
+    } catch (e) {
+      showNotice(e instanceof Error ? e.message : String(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const rootName = rootNameOf(wsPath)
   const rootHasSelected = selected.size > 0
+  const shellApi = typeof window !== 'undefined' ? window.electronAPI : undefined
+  const menuPath = menu?.path || ''
+  const menuLeft = menu ? Math.max(8, Math.min(menu.x, window.innerWidth - 220)) : 0
+  const menuTop = menu ? Math.max(8, Math.min(menu.y, window.innerHeight - 380)) : 0
 
   return (
     <div className="text-[13px] select-none">
@@ -197,10 +389,206 @@ export default function FileTree({
                 selected={selected}
                 onSelect={onSelect}
                 onToggleSelect={onToggleSelect}
+                onContextMenu={openContext}
                 wsPath={wsPath}
               />
             ))
           )}
+        </div>
+      )}
+
+      {menu && (
+        <div
+          className="fixed z-[110] min-w-[200px] py-1 rounded-lg border shadow-xl text-xs"
+          style={{
+            left: menuLeft,
+            top: menuTop,
+            background: 'var(--bg)',
+            borderColor: 'var(--border)',
+            color: 'var(--text)',
+            maxHeight: 'calc(100vh - 16px)',
+            overflowY: 'auto',
+          }}
+          onMouseDown={(e) => e.stopPropagation()}
+          onContextMenu={(e) => e.preventDefault()}
+        >
+          {menu.kind === 'file' && (
+            <MenuItem
+              label="在右侧打开"
+              onClick={() => {
+                setMenu(null)
+                onSelect(menuPath)
+              }}
+            />
+          )}
+          {menu.kind === 'file' && onInsertRef && (
+            <MenuItem
+              label={insertRefLabel || '插入到输入文档'}
+              onClick={() => {
+                setMenu(null)
+                onInsertRef(menuPath)
+              }}
+            />
+          )}
+          {menu.kind === 'file' && onOpenHistory && (
+            <MenuItem
+              label="查看历史版本"
+              onClick={() => {
+                setMenu(null)
+                onOpenHistory(menuPath)
+              }}
+            />
+          )}
+          {menu.kind === 'file' && (onInsertRef || onOpenHistory) && <MenuSep />}
+          {shellApi?.revealInFolder && (
+            <MenuItem
+              label="在文件资源管理器中显示"
+              onClick={() => {
+                setMenu(null)
+                void shellApi.revealInFolder?.(wsPath, menuPath)
+              }}
+            />
+          )}
+          {shellApi?.openPath && (
+            <MenuItem
+              label="用默认程序打开"
+              onClick={() => {
+                setMenu(null)
+                void shellApi.openPath?.(wsPath, menuPath).then((r) => {
+                  if (r && !r.ok && r.error) showNotice(r.error)
+                })
+              }}
+            />
+          )}
+          {shellApi?.openTerminal && (
+            <MenuItem
+              label="在终端中打开"
+              onClick={() => {
+                setMenu(null)
+                void shellApi.openTerminal?.(wsPath, menuPath).then((r) => {
+                  if (r && !r.ok && r.error) showNotice(r.error)
+                })
+              }}
+            />
+          )}
+          {(shellApi?.revealInFolder || shellApi?.openPath || shellApi?.openTerminal) && (
+            <MenuSep />
+          )}
+          {wsPath && (
+            <MenuItem
+              label="复制路径"
+              onClick={() => {
+                setMenu(null)
+                copyText(absPathOf(wsPath, menuPath))
+                showNotice('已复制路径')
+              }}
+            />
+          )}
+          <MenuItem
+            label="复制相对路径"
+            onClick={() => {
+              setMenu(null)
+              copyText(menuPath)
+              showNotice('已复制相对路径')
+            }}
+          />
+          <MenuSep />
+          <MenuItem label="重命名…" onClick={startRename} />
+          <MenuItem label="删除" danger onClick={startDelete} />
+        </div>
+      )}
+
+      {dialog && (
+        <div
+          className="fixed inset-0 z-[120] flex items-center justify-center"
+          style={{ background: 'rgba(0,0,0,0.35)' }}
+          onMouseDown={() => {
+            if (!busy) setDialog(null)
+          }}
+        >
+          <div
+            className="w-[320px] max-w-[92vw] rounded-xl border p-4 flex flex-col gap-3 shadow-2xl"
+            style={{ background: 'var(--bg)', borderColor: 'var(--border)' }}
+            onMouseDown={(e) => e.stopPropagation()}
+          >
+            {dialog.kind === 'rename' ? (
+              <>
+                <div className="text-sm font-medium" style={{ color: 'var(--text)' }}>
+                  重命名{dialog.isDir ? '文件夹' : '文件'}
+                </div>
+                <input
+                  autoFocus
+                  value={renameValue}
+                  onChange={(e) => setRenameValue(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') void submitRename()
+                  }}
+                  className="w-full px-2.5 py-1.5 rounded-lg border text-xs outline-none select-text"
+                  style={{
+                    background: 'var(--bg-secondary)',
+                    borderColor: 'var(--border)',
+                    color: 'var(--text)',
+                  }}
+                />
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setDialog(null)}
+                    className="px-3 py-1.5 rounded-lg text-xs"
+                    style={{ background: 'var(--card-bg)', color: 'var(--text-secondary)' }}
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void submitRename()}
+                    className="px-3 py-1.5 rounded-lg text-xs text-white"
+                    style={{ background: 'var(--accent)', opacity: busy ? 0.6 : 1 }}
+                  >
+                    {busy ? '处理中…' : '确定'}
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="text-sm font-medium" style={{ color: 'var(--text)' }}>
+                  删除{dialog.isDir ? '文件夹' : '文件'}
+                </div>
+                <div className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                  确定删除「{dialog.name}」{dialog.isDir ? '及其中的所有内容' : ''}吗？此操作不可撤销。
+                </div>
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setDialog(null)}
+                    className="px-3 py-1.5 rounded-lg text-xs"
+                    style={{ background: 'var(--card-bg)', color: 'var(--text-secondary)' }}
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void submitDelete()}
+                    className="px-3 py-1.5 rounded-lg text-xs text-white"
+                    style={{ background: 'var(--danger)', opacity: busy ? 0.6 : 1 }}
+                  >
+                    {busy ? '删除中…' : '删除'}
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
+      {notice && (
+        <div
+          className="fixed bottom-4 left-4 z-[130] px-3 py-1.5 rounded-lg text-xs text-white shadow-lg pointer-events-none"
+          style={{ background: 'var(--text-secondary)' }}
+        >
+          {notice}
         </div>
       )}
     </div>
@@ -214,6 +602,7 @@ function TreeNodeRow({
   selected,
   onSelect,
   onToggleSelect,
+  onContextMenu,
   wsPath,
 }: {
   node: TreeNode
@@ -222,6 +611,7 @@ function TreeNodeRow({
   selected: Set<string>
   onSelect: (path: string) => void
   onToggleSelect: (path: string) => void
+  onContextMenu: (path: string, kind: 'file' | 'dir', x: number, y: number) => void
   wsPath: string
 }) {
   const [open, setOpen] = useState(false)
@@ -258,6 +648,11 @@ function TreeNodeRow({
           className="flex items-center h-7 rounded cursor-pointer pr-1 hover:bg-[var(--card-bg)]"
           style={{ paddingLeft: indent, color: dirHasSelected ? 'var(--accent)' : 'var(--text-secondary)' }}
           onClick={handleToggle}
+          onContextMenu={(e) => {
+            e.preventDefault()
+            e.stopPropagation()
+            onContextMenu(path, 'dir', e.clientX, e.clientY)
+          }}
           title={path}
         >
           <span className="w-5 h-full flex items-center justify-center shrink-0">
@@ -288,6 +683,7 @@ function TreeNodeRow({
                 selected={selected}
                 onSelect={onSelect}
                 onToggleSelect={onToggleSelect}
+                onContextMenu={onContextMenu}
                 wsPath={wsPath}
               />
             ))}
@@ -316,6 +712,11 @@ function TreeNodeRow({
         e.dataTransfer.setData('application/x-moe-work-file', path)
         e.dataTransfer.setData('text/plain', path)
         e.dataTransfer.effectAllowed = 'copy'
+      }}
+      onContextMenu={(e) => {
+        e.preventDefault()
+        e.stopPropagation()
+        onContextMenu(path, 'file', e.clientX, e.clientY)
       }}
       onClick={() => onSelect(path)}
     >

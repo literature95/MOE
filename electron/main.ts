@@ -589,3 +589,59 @@ ipcMain.handle('shell:openExternal', (_event, url: string) => {
     return shell.openExternal(url)
   }
 })
+
+// 工作区文件系统操作：只允许解析工作区范围内的绝对路径，避免任意路径访问
+function resolveWorkspaceTarget(wsPath: unknown, relPath: unknown): string | null {
+  if (typeof wsPath !== 'string' || typeof relPath !== 'string' || !wsPath || !relPath) {
+    return null
+  }
+  const base = path.resolve(wsPath)
+  const full = path.resolve(base, relPath)
+  if (full !== base && !full.startsWith(base + path.sep)) return null
+  return full
+}
+
+// 在系统文件资源管理器中显示（选中）工作区内的文件/文件夹
+ipcMain.handle('shell:revealInFolder', (_event, wsPath: string, relPath: string) => {
+  const full = resolveWorkspaceTarget(wsPath, relPath)
+  if (!full || !fs.existsSync(full)) return false
+  shell.showItemInFolder(full)
+  return true
+})
+
+// 用系统默认程序打开工作区内的文件/文件夹
+ipcMain.handle('shell:openPath', async (_event, wsPath: string, relPath: string) => {
+  const full = resolveWorkspaceTarget(wsPath, relPath)
+  if (!full || !fs.existsSync(full)) return { ok: false, error: '文件不存在' }
+  const err = await shell.openPath(full)
+  return { ok: !err, error: err || '' }
+})
+
+// 在系统终端中打开文件所在目录
+ipcMain.handle('shell:openTerminal', (_event, wsPath: string, relPath: string) => {
+  const full = resolveWorkspaceTarget(wsPath, relPath)
+  if (!full || !fs.existsSync(full)) return { ok: false, error: '路径不存在' }
+  let dir = full
+  try {
+    if (!fs.statSync(full).isDirectory()) dir = path.dirname(full)
+  } catch (_e) {
+    return { ok: false, error: '路径不存在' }
+  }
+  try {
+    if (process.platform === 'win32') {
+      const psDir = dir.replace(/'/g, "''")
+      spawn(
+        'powershell.exe',
+        ['-NoExit', '-NoLogo', '-Command', `Set-Location -LiteralPath '${psDir}'`],
+        { cwd: dir, detached: true, stdio: 'ignore', windowsHide: false }
+      ).unref()
+    } else if (process.platform === 'darwin') {
+      spawn('open', ['-a', 'Terminal', dir], { detached: true, stdio: 'ignore' }).unref()
+    } else {
+      spawn('x-terminal-emulator', [], { cwd: dir, detached: true, stdio: 'ignore' }).unref()
+    }
+    return { ok: true, error: '' }
+  } catch (e) {
+    return { ok: false, error: String((e as Error).message || e) }
+  }
+})

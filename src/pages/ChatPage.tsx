@@ -188,6 +188,57 @@ export default function ChatPage() {
     [appendToInput]
   )
 
+  const handleInsertRef = useCallback(
+    (path: string) => {
+      appendToInput(`@file:${path}`)
+    },
+    [appendToInput]
+  )
+
+  const handleFileRenamed = useCallback((oldRel: string, newRel: string) => {
+    if (!newRel || newRel === oldRel) return
+    const rewrite = (p: string) => {
+      if (p === oldRel) return newRel
+      if (p.startsWith(`${oldRel}/`)) return `${newRel}${p.slice(oldRel.length)}`
+      return p
+    }
+    setOpenFiles((prev) => prev.map((f) => ({ ...f, path: rewrite(f.path) })))
+    setSelectedFiles((prev) => {
+      let changed = false
+      const next = new Set<string>()
+      for (const p of prev) {
+        const np = rewrite(p)
+        if (np !== p) changed = true
+        next.add(np)
+      }
+      return changed ? next : prev
+    })
+  }, [])
+
+  const handleFileDeleted = useCallback(
+    (rel: string) => {
+      const affected = (p: string) => p === rel || p.startsWith(`${rel}/`)
+      const activePath = openFiles[activeFileIndex]?.path
+      const removedActive = activePath ? affected(activePath) : false
+      const next = openFiles.filter((f) => !affected(f.path))
+      if (next.length === openFiles.length) return
+      setOpenFiles(next)
+      if (!next.length) {
+        setActiveFileIndex(-1)
+      } else if (removedActive) {
+        setActiveFileIndex(Math.min(activeFileIndex, next.length - 1))
+      } else if (activePath) {
+        const idx = next.findIndex((f) => f.path === activePath)
+        if (idx >= 0) setActiveFileIndex(idx)
+      }
+      setSelectedFiles((prev) => {
+        const nextSel = new Set(Array.from(prev).filter((p) => !affected(p)))
+        return nextSel.size === prev.size ? prev : nextSel
+      })
+    },
+    [openFiles, activeFileIndex]
+  )
+
   const closeLeftPanel = useCallback(() => setLeftOpen(false), [])
   const closeRightPanel = useCallback(() => setRightOpen(false), [])
   const closeBrowserPanel = useCallback(() => setWorkOpen(false), [])
@@ -248,6 +299,10 @@ export default function ChatPage() {
             setWebviewActive={setWebviewActive}
             onClose={closeLeftPanel}
             appendToInput={appendToInput}
+            onInsertRef={handleInsertRef}
+            insertRefLabel="加入上下文"
+            onFileRenamed={handleFileRenamed}
+            onFileDeleted={handleFileDeleted}
           />
         )}
         {mode === 'chat' && openFiles.length > 0 && (

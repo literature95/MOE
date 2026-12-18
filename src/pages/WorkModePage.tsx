@@ -487,6 +487,74 @@ export default function WorkModePage({ config, setConfig, visible }: Props) {
     void loadTab(path, true)
   }
 
+  /** 文件树右键重命名后：同步标签页、勾选集合、输入文档路径与历史抽屉 */
+  const handleTreeFileRenamed = (oldRel: string, newRel: string) => {
+    if (!newRel || newRel === oldRel) return
+    const affected = (p: string) => p === oldRel || p.startsWith(`${oldRel}/`)
+    const rewrite = (p: string) => {
+      if (p === oldRel) return newRel
+      if (p.startsWith(`${oldRel}/`)) return `${newRel}${p.slice(oldRel.length)}`
+      return p
+    }
+    const timers = tabTimersRef.current
+    const pendingSaves: Array<{ path: string; content: string }> = []
+    for (const t of tabsRef.current) {
+      if (!affected(t.path)) continue
+      const timer = timers.get(t.path)
+      if (timer) clearTimeout(timer)
+      timers.delete(t.path)
+      if (t.dirty && t.kind !== 'image') {
+        pendingSaves.push({ path: rewrite(t.path), content: t.content })
+      }
+    }
+    setTabs((prev) => prev.map((t) => (affected(t.path) ? { ...t, path: rewrite(t.path) } : t)))
+    setActivePath((prev) => rewrite(prev))
+    setSelectedFiles((prev) => {
+      let changed = false
+      const next = new Set<string>()
+      for (const p of prev) {
+        const np = rewrite(p)
+        if (np !== p) changed = true
+        next.add(np)
+      }
+      return changed ? next : prev
+    })
+    if (historyPath && affected(historyPath)) setHistoryPath(rewrite(historyPath))
+    if (inputPathRef.current && affected(inputPathRef.current)) {
+      const nextInput = rewrite(inputPathRef.current)
+      inputPathRef.current = nextInput
+      setConfig({ workInputPath: nextInput })
+    }
+    for (const s of pendingSaves) void doSaveTab(s.path, s.content)
+  }
+
+  /** 文件树右键删除后：关闭对应标签页、清理勾选并处理输入文档 */
+  const handleTreeFileDeleted = (rel: string) => {
+    const affected = (p: string) => p === rel || p.startsWith(`${rel}/`)
+    const timers = tabTimersRef.current
+    for (const p of Array.from(timers.keys())) {
+      if (!affected(p)) continue
+      const timer = timers.get(p)
+      if (timer) clearTimeout(timer)
+      timers.delete(p)
+    }
+    const remaining = tabsRef.current.filter((t) => !affected(t.path))
+    setTabs(remaining)
+    if (affected(activePath)) {
+      setActivePath(remaining.length ? remaining[remaining.length - 1].path : '')
+    }
+    setSelectedFiles((prev) => {
+      const next = new Set(Array.from(prev).filter((p) => !affected(p)))
+      return next.size === prev.size ? prev : next
+    })
+    if (historyPath && affected(historyPath)) setHistoryPath('')
+    if (inputPathRef.current && affected(inputPathRef.current)) {
+      inputPathRef.current = ''
+      setConfig({ workInputPath: '' })
+      setRunError(`输入文档 ${rel} 已删除，请重新选择输入文档`)
+    }
+  }
+
   /** 把图片文件保存到工作区 input-assets/ 并在输入框光标处插入 Markdown 引用 */
   const insertImages = async (files: File[]) => {
     const w = wsRef.current
@@ -808,6 +876,11 @@ export default function WorkModePage({ config, setConfig, visible }: Props) {
               appendToInput={(text) => insertSnippets([text])}
               refreshKey={explorerRefreshKey}
               selectedActionLabel="插入引用"
+              onInsertRef={(p) => insertFileRefs([p])}
+              insertRefLabel="插入引用"
+              onOpenHistory={(p) => setHistoryPath(p)}
+              onFileRenamed={handleTreeFileRenamed}
+              onFileDeleted={handleTreeFileDeleted}
             />
           ) : (
             <button

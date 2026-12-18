@@ -41,6 +41,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
   openDir: () => ipcRenderer.invoke('dialog:openDir'),
   openFile: () => ipcRenderer.invoke('dialog:openFile'),
   openExternal: (url: string) => ipcRenderer.invoke('shell:openExternal', url),
+  revealInFolder: (wsPath: string, relPath: string) =>
+    ipcRenderer.invoke('shell:revealInFolder', wsPath, relPath),
+  openPath: (wsPath: string, relPath: string) =>
+    ipcRenderer.invoke('shell:openPath', wsPath, relPath),
+  openTerminal: (wsPath: string, relPath: string) =>
+    ipcRenderer.invoke('shell:openTerminal', wsPath, relPath),
   // ===== 窗口控制（frameless 顶栏自定义按钮）=====
   window: {
     minimize: () => ipcRenderer.send('win:minimize'),

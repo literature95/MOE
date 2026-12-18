@@ -106,6 +106,9 @@ interface ElectronAPI {
   openDir(): Promise<string>
   openFile(): Promise<string | null>
   openExternal(url: string): void
+  revealInFolder?(wsPath: string, relPath: string): Promise<boolean>
+  openPath?(wsPath: string, relPath: string): Promise<{ ok: boolean; error: string }>
+  openTerminal?(wsPath: string, relPath: string): Promise<{ ok: boolean; error: string }>
   window?: ElectronWindowControls
   menu?: ElectronMenu
   api?: ElectronApi

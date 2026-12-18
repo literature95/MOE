@@ -202,6 +202,7 @@ npm run dev:electron        # 自动 build:backend + build:electron → spawn da
 - 每个文件的每次 AI 覆盖、手动保存与恢复前都会先快照旧内容，历史存于 `~/.moe-agent/work-history/`，最多保留最近 20 版；页面右上角「历史版本」可预览并一键恢复。
 - 若配置的工作区目录已被删除/改名/无法访问，文件树与工作模式页面会明确提示「工作区目录不存在或无法访问」并显示原路径，同时提供「重新选择文件夹 / 重新选择工作区文件夹」与「从系统选择输入文档」入口（`/api/workspace/tree` 返回 `{ tree: [], error }`，`fetchFileTree` 抛出错误由界面捕获）。
 - 左侧「资源管理器」文件树按编辑器资源管理器样式展示：工作区根目录（工作区文件夹名）为根节点并默认展开，目录带折叠/展开箭头且按需懒加载子目录，文件按扩展名显示彩色类型图标（md/js/ts/json/图片/压缩包等）且不显示文件大小；选中加入上下文的文件在右侧显示圆点（悬停出现空心圆可点击切换），目录含已选文件时名称高亮并显示圆点；顶部「…」菜单提供刷新文件树、全部折叠、更换文件夹、关闭工作区、关闭资源管理器。
+- **文件树右键菜单**：在资源管理器文件或目录上右键弹出 VS Code 风格菜单——文件项支持「在右侧打开」「插入到输入文档 / 加入上下文」「查看历史版本（工作模式）」「在文件资源管理器中显示」「用默认程序打开」「在终端中打开」（后三项经桌面端 IPC 执行，浏览器模式自动隐藏）、「复制路径」「复制相对路径」「重命名…」「删除」；重命名/删除为自绘确认弹窗（Esc/点击遮罩取消），重命名/删除成功后自动刷新文件树，并同步更新已打开的标签页、勾选集合、输入文档路径与历史抽屉；后端 `/api/workspace/rename`、`/api/workspace/delete` 拒绝路径越界、名称含分隔符、目标已存在及操作工作区根目录。
 
 ---
 
@@ -286,6 +287,8 @@ daemon 在两种传输层下暴露**同一套路由**（[backend/router.ts](back
 | GET   | `/api/workspace/search-content` | query: `ws_path, q, limit?, show_all?`                         | `{ results: FileSearchResult[] }`                      |
 | GET   | `/api/workspace/read`           | query: `ws_path, file_path`                                    | `{ content, error }`                                   |
 | POST  | `/api/workspace/write`          | body: `{ ws_path, file_path, content }`                        | `{ ok, error }`                                        |
+| POST  | `/api/workspace/rename`         | body: `{ ws_path, file_path, new_name }`                       | `{ ok, path, error }`（仅同目录改名，拒分隔符/重名/根目录） |
+| POST  | `/api/workspace/delete`         | body: `{ ws_path, file_path }`                                 | `{ ok, error }`（文件或目录递归删除，拒根目录/越界）    |
 | POST  | `/api/work/run`                 | body: `{ ws_path, input_path, config }`（`config.vision?` 标记模型视觉能力） | SSE 流（工作模式事件，见 5.3）                         |
 | POST  | `/api/work/asset`               | body: `{ ws_path, data_url }`                                  | 保存输入文档图片到 `input-assets/`，返回 `{ ok, path, error }` |
 | GET   | `/api/work/asset`               | query: `ws_path, file_path`                                    | 读取工作区图片资产（png/jpg/gif/webp/bmp/svg/ico，≤5MB），返回 `{ ok, data_url, error }` |
@@ -397,9 +400,10 @@ function configureDispatcher(config?: { proxy?; connectTimeout?; headersTimeout?
 
 ### 6.3 安全与隐私
 
-- **路径越界保护**：`workspace/read`、`workspace/write`、`workspace/subtree` 一律校验 `path.resolve` 结果必须以 `base + path.sep` 开头，防 `../` 逃逸
+- **路径越界保护**：`workspace/read`、`workspace/write`、`workspace/subtree`、`workspace/rename`、`workspace/delete` 一律校验 `path.resolve` 结果必须以 `base + path.sep` 开头，防 `../` 逃逸；重命名/删除拒绝工作区根目录
 - **文件读取限制**：单文件 1MB（`MAX_READ_BYTES`），前 8KB 含 `\0` 判定为二进制拒绝文本展示
 - **`shell:openExternal`**：仅允许 `http(s)://`，阻止 `file://` 等协议
+- **桌面端文件操作 IPC**：`shell:revealInFolder`、`shell:openPath`、`shell:openTerminal` 均先经 `resolveWorkspaceTarget` 校验目标位于当前工作区内，越界直接拒绝
 - **数据流**：所有数据本地存储；API key 明文存于 `~/.moe-agent/config.json`；**仅与用户配置的 LLM 提供商通信**，无任何遥测/上报
 - **CORS**：HTTP 传输层对 loopback 开放必要头，仅本机访问
 
@@ -422,7 +426,7 @@ function configureDispatcher(config?: { proxy?; connectTimeout?; headersTimeout?
 - **供应链硬化**（对齐 Pi 工程纪律）：直接依赖全部精确锁定（`.npmrc` `save-exact=true`，无 `^`/`~`）；`package-lock.json` 是依赖事实基准；`.npmrc` 另设 `min-release-age=2` 拒绝解析"同日发布"的依赖（npm 11 会提示 Unknown config 属正常，行为仍生效）
 - **lockfile 闸门**：暂存 `package-lock.json` 提交时若无 `MOE_ALLOW_LOCKFILE_CHANGE=1` 环境变量则直接拒绝，依赖变更必须有意识提交
 - **hooks 换行**：`.gitattributes` 强制钩子脚本 LF（`eol=lf`），防止 Windows 检出 CRLF 破坏 `/bin/sh`
-- 仓库已配置版本化 pre-commit 钩子（`scripts/hooks/pre-commit`），提交前自动执行 `check:lockfile` + `check:providers`（seed 与生成产物一致性）+ `build:backend` + 全量测试套件（`test.js` 630 断言 + `verify-tools.js` 286 断言，共 916）+ `check-readme-numbers`（文档断言数门禁，P1-5）
+- 仓库已配置版本化 pre-commit 钩子（`scripts/hooks/pre-commit`），提交前自动执行 `check:lockfile` + `check:providers`（seed 与生成产物一致性）+ `build:backend` + 全量测试套件（`test.js` 641 断言 + `verify-tools.js` 286 断言，共 927）+ `check-readme-numbers`（文档断言数门禁，P1-5）
 - 启用方式（克隆后执行一次）：`git config core.hooksPath scripts/hooks`
 - 目的：杜绝修订记录"全绿"声明与实际测试结果脱节（历史教训见 TURN-BASED-LOOP.md §20 "修复"行）
 
@@ -540,7 +544,7 @@ MOE/
 │       ├── work/           # 工作模式：FilePickerModal（工作区文件选择弹窗）+ HistoryDrawer（历史版本预览/恢复侧栏）
 │       ├── workspace/      # EnvironmentPanel（文件树 + 网页工作区，左栏）+ BrowserPanel（内置 WebContentsView，iframe + 文本兜底 + web_fetch 联动）
 │       ├── settings/       # SettingsPanel（Model/Role/Memory/Skill Tab，停靠式右栏 w-[300px]）
-│       ├── FileTree.tsx    # 资源管理器风格文件树（根节点/箭头懒加载/彩色类型图标/右侧选中圆点/文件行可拖拽引用）
+│       ├── FileTree.tsx    # 资源管理器风格文件树（根节点/箭头懒加载/彩色类型图标/右侧选中圆点/文件行可拖拽引用/右键菜单重命名、删除、复制路径等）
 │       └── FileEditor.tsx
 ├── backend/                # Node.js 后端（全部 TypeScript，tsc in-place 编译）
 │   ├── tsconfig.json       # 后端 TS 编译配置（include backend/**/*.ts，含 vendor/cbor/）
@@ -595,7 +599,7 @@ MOE/
 │   ├── hooks/
 │   │   ├── postSamplingHooks.ts  # T1.3 采样后副动作注册表（记忆提取/摘要/审计，失败隔离）
 │   │   └── nota.ts         # Nota 生命周期钩子：三语义执行器（emit 通知 / serial 决策链 / waterfall 值链）
-│   ├── test.ts             # 后端冒烟测试脚本（630 断言，含工作模式与专家评测测试）
+│   ├── test.ts             # 后端冒烟测试脚本（641 断言，含工作模式、文件树重命名/删除与专家评测测试）
 │   ├── verify-tools.ts     # 工具适配验证脚本（286 断言：元数据一致性 + 动态注册 + 落盘 + MCP 端到端）
 │   └── vendor/cbor/        # CBOR 编解码（pi 项目严格 RFC 8949 子集，MIT，零依赖）
 │       ├── encoder.ts
