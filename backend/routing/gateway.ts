@@ -1,7 +1,11 @@
-// 鏈湴妯″瀷璺敱 / 鏁呴殰杞Щ / 妯″瀷鑱氬悎锛堝弬鑰?CC Switch锛?// 鏆撮湶 OpenAI Chat Completions 鍏煎鐨勬湰鍦扮鐐癸紙浠呯洃鍚?127.0.0.1锛夛細
+// 本地模型路由 / 故障转移 / 模型聚合（参考 CC Switch）
+// 暴露 OpenAI Chat Completions 兼容的本地端点（仅监听 127.0.0.1）：
 //   GET  /v1/models
 //   POST /v1/chat/completions
-// 閰嶇疆瀛?~/.moe-agent/routing.json锛圡OE_ROUTING_PATH 鍙鐩栵紝娴嬭瘯鐢級銆?// 涓婃父鐪熷疄鐨?provider/base_url/api_key 鏉ヨ嚜 ~/.moe-agent/config.json 鐨?models 鏉＄洰銆?import crypto from 'crypto'
+// 配置存 ~/.moe-agent/routing.json（MOE_ROUTING_PATH 可覆盖，测试用）。
+// 上游真实的 provider/base_url/api_key 来自 ~/.moe-agent/config.json 的 models 条目。
+import crypto from 'crypto'
+import fs from 'fs'
 import http from 'http'
 import os from 'os'
 import path from 'path'
@@ -21,12 +25,12 @@ export interface RouteTarget {
 }
 
 export interface RouteRule {
-  /** 瀵瑰鏆撮湶鐨勬ā鍨嬪悕 / 璺敱鍒悕 */
+  /** 对外暴露的模型名 / 路由别名 */
   id: string
   failover: boolean
-  /** 鍏ㄩ槦鍒楅兘澶辫触鍚庨澶栭噸璺戦槦鍒楃殑杞暟锛?-5锛?*/
+  /** 全队列都失败后额外重跑队列的轮数（0-5） */
   retries: number
-  /** 鍗曟涓婃父灏濊瘯鐨勯涓簨浠惰秴鏃讹紙姣锛?*/
+  /** 单次上游尝试的首个事件超时（毫秒） */
   timeoutMs: number
   targets: RouteTarget[]
 }
@@ -37,13 +41,18 @@ export interface CircuitConfig {
   successThreshold: number
 }
 
+export interface ClientTakeoverConfig {
+  claudeCode: boolean
+}
+
 export interface RoutingConfig {
   enabled: boolean
   port: number
-  /** 鎶婃墍鏈夊凡閰嶇疆妯″瀷锛坈onfig.models锛夎仛鍚堣繘 /v1/models */
+  /** 把所有已配置模型（config.models）聚合进 /v1/models */
   aggregate: boolean
   routes: RouteRule[]
   circuit: CircuitConfig
+  clients: ClientTakeoverConfig
 }
 
 export const DEFAULT_ROUTING_CONFIG: RoutingConfig = {
@@ -52,6 +61,7 @@ export const DEFAULT_ROUTING_CONFIG: RoutingConfig = {
   aggregate: true,
   routes: [],
   circuit: { failureThreshold: 3, resetTimeoutMs: 60000, successThreshold: 2 },
+  clients: { claudeCode: false },
 }
 
 export interface CatalogModel {
@@ -81,12 +91,40 @@ export interface RoutingEvent {
   error?: string
 }
 
+export interface RoutingRequestLog {
+  at: string
+  model: string
+  protocol: GatewayProtocol
+  stream: boolean
+  status: 'ok' | 'error'
+  target?: string
+  attempts: number
+  latencyMs: number
+  promptTokens?: number
+  completionTokens?: number
+  error?: string
+}
+
+export interface RoutingStats {
+  startedAt: string
+  totalRequests: number
+  succeeded: number
+  failed: number
+  promptTokens: number
+  completionTokens: number
+  totalTokens: number
+  byModel: Record<string, { requests: number; tokens: number }>
+}
+
 export interface RoutingSnapshot {
   config: RoutingConfig
   status: { running: boolean; port: number; baseUrl: string; error?: string }
   models: CatalogModel[]
   health: TargetHealth[]
   events: RoutingEvent[]
+  stats: RoutingStats
+  requests: RoutingRequestLog[]
+  takeover: { claudeCode: { active: boolean; settingsPath: string } }
 }
 
 interface ConfiguredEntry {
@@ -190,6 +228,13 @@ export function normalizeRoutingConfig(raw: unknown): RoutingConfig {
         DEFAULT_ROUTING_CONFIG.circuit.successThreshold
       ),
     },
+    clients: (() => {
+      const c =
+        rec.clients && typeof rec.clients === 'object' && !Array.isArray(rec.clients)
+          ? (rec.clients as Record<string, unknown>)
+          : {}
+      return { claudeCode: c.claudeCode === true }
+    })(),
   }
 }
 
@@ -212,7 +257,149 @@ export async function updateRoutingConfig(raw: unknown): Promise<RoutingConfig> 
   return cfg
 }
 
-// ===== 宸查厤缃ā鍨嬶紙鏉ヨ嚜 config.models锛?====
+// ===== Claude Code 配置接管（参考 CC Switch 的应用路由）=====
+// 只改 ~/.claude/settings.json 的 env.ANTHROPIC_BASE_URL / ANTHROPIC_AUTH_TOKEN，
+// 首次接管前把这两个键的原始值存入 routing-takeover.json，关闭路由或退出时恢复。
+
+interface SavedEnvValue {
+  present: boolean
+  value?: unknown
+}
+
+interface ClaudeTakeoverRecord {
+  settingsPath: string
+  settingsExisted: boolean
+  envExisted: boolean
+  saved: Record<string, SavedEnvValue>
+  appliedAt: string
+}
+
+interface TakeoverStore {
+  claudeCode?: ClaudeTakeoverRecord
+}
+
+const TAKEOVER_ENV_KEYS = ['ANTHROPIC_BASE_URL', 'ANTHROPIC_AUTH_TOKEN'] as const
+
+export function claudeSettingsPath(): string {
+  return process.env.MOE_CLAUDE_SETTINGS_PATH || path.join(os.homedir(), '.claude', 'settings.json')
+}
+
+function takeoverStorePath(): string {
+  return process.env.MOE_TAKEOVER_PATH || path.join(os.homedir(), '.moe-agent', 'routing-takeover.json')
+}
+
+function loadTakeoverStore(): TakeoverStore {
+  const p = takeoverStorePath()
+  if (!fs.existsSync(p)) return {}
+  try {
+    const parsed = JSON.parse(fs.readFileSync(p, 'utf-8')) as TakeoverStore
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {}
+  } catch {
+    return {}
+  }
+}
+
+function saveTakeoverStore(store: TakeoverStore): void {
+  const p = takeoverStorePath()
+  if (store.claudeCode) writeJson(p, store)
+  else if (fs.existsSync(p)) fs.unlinkSync(p)
+}
+
+export function applyClaudeCodeTakeover(baseUrl: string): void {
+  const settingsPath = claudeSettingsPath()
+  const store = loadTakeoverStore()
+  const existed = fs.existsSync(settingsPath)
+  let settings: Record<string, unknown> = {}
+  if (existed) {
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(fs.readFileSync(settingsPath, 'utf-8'))
+    } catch (e) {
+      throw new Error(`无法解析 Claude Code 配置（${settingsPath}）：${(e as Error).message}`)
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error(`Claude Code 配置格式无效（${settingsPath}）`)
+    }
+    settings = parsed as Record<string, unknown>
+  }
+  let env: Record<string, unknown> = {}
+  let envExisted = false
+  if (settings.env !== undefined) {
+    if (!settings.env || typeof settings.env !== 'object' || Array.isArray(settings.env)) {
+      throw new Error(`Claude Code 配置的 env 字段不是对象（${settingsPath}）`)
+    }
+    env = { ...(settings.env as Record<string, unknown>) }
+    envExisted = true
+  }
+  if (!store.claudeCode) {
+    const saved: Record<string, SavedEnvValue> = {}
+    for (const key of TAKEOVER_ENV_KEYS) {
+      const present = Object.prototype.hasOwnProperty.call(env, key)
+      saved[key] = present ? { present: true, value: env[key] } : { present: false }
+    }
+    store.claudeCode = {
+      settingsPath,
+      settingsExisted: existed,
+      envExisted,
+      saved,
+      appliedAt: new Date().toISOString(),
+    }
+  }
+  env.ANTHROPIC_BASE_URL = baseUrl.replace(/\/+$/, '')
+  env.ANTHROPIC_AUTH_TOKEN = 'PROXY_MANAGED'
+  settings.env = env
+  writeJson(settingsPath, settings)
+  writeJson(takeoverStorePath(), store)
+}
+
+export function restoreClaudeCodeTakeover(): boolean {
+  const store = loadTakeoverStore()
+  const rec = store.claudeCode
+  if (!rec) return false
+  const settingsPath = rec.settingsPath || claudeSettingsPath()
+  if (fs.existsSync(settingsPath)) {
+    let settings: Record<string, unknown>
+    try {
+      const parsed: unknown = JSON.parse(fs.readFileSync(settingsPath, 'utf-8'))
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('配置格式无效')
+      settings = parsed as Record<string, unknown>
+    } catch (e) {
+      throw new Error(`无法恢复 Claude Code 配置（${settingsPath}）：${(e as Error).message}`)
+    }
+    if (settings.env && typeof settings.env === 'object' && !Array.isArray(settings.env)) {
+      const env = { ...(settings.env as Record<string, unknown>) }
+      for (const key of TAKEOVER_ENV_KEYS) {
+        const saved = rec.saved?.[key]
+        if (!saved) continue
+        if (saved.present) env[key] = saved.value
+        else delete env[key]
+      }
+      if (!rec.envExisted && Object.keys(env).length === 0) delete settings.env
+      else settings.env = env
+      writeJson(settingsPath, settings)
+    }
+  }
+  delete store.claudeCode
+  saveTakeoverStore(store)
+  return true
+}
+
+export function getClaudeCodeTakeoverState(): { active: boolean; settingsPath: string } {
+  const rec = loadTakeoverStore().claudeCode
+  return { active: !!rec, settingsPath: rec?.settingsPath || claudeSettingsPath() }
+}
+
+export function registerTakeoverExitHandler(): void {
+  process.once('exit', () => {
+    try {
+      restoreClaudeCodeTakeover()
+    } catch (e) {
+      console.warn('[routing] restore takeover on exit failed:', (e as Error).message)
+    }
+  })
+}
+
+// ===== 已配置模型（来自 config.models）=====
 
 function configuredEntries(): ConfiguredEntry[] {
   const cfg = loadConfig() as { models?: unknown }
@@ -238,7 +425,7 @@ function entryModels(entry: ConfiguredEntry): string[] {
   return [...new Set(out)]
 }
 
-/** 鑱氬悎鍚屼竴妯″瀷鐩綍锛氭樉寮忚矾鐢变紭鍏堬紝鍏跺悗鏄潵鑷?config.models 鐨?provider/model銆?*/
+/** 聚合同一模型目录：显式路由优先，其后是来自 config.models 的 provider/model。 */
 export function buildCatalog(): CatalogModel[] {
   const cfg = loadRoutingConfig()
   const used = new Set<string>()
@@ -315,10 +502,38 @@ function resolveTarget(target: RouteTarget): ResolvedTarget | null {
   }
 }
 
-// ===== 鐔旀柇鍣ㄤ笌浜嬩欢 =====
+// ===== 熔断器与事件 =====
 
 const healthMap = new Map<string, TargetHealth>()
 const events: RoutingEvent[] = []
+const requestLogs: RoutingRequestLog[] = []
+const routingStats: RoutingStats = {
+  startedAt: new Date().toISOString(),
+  totalRequests: 0,
+  succeeded: 0,
+  failed: 0,
+  promptTokens: 0,
+  completionTokens: 0,
+  totalTokens: 0,
+  byModel: {},
+}
+
+function recordRequest(log: Omit<RoutingRequestLog, 'at'>): void {
+  requestLogs.push({ at: new Date().toISOString(), ...log })
+  if (requestLogs.length > 100) requestLogs.splice(0, requestLogs.length - 100)
+  routingStats.totalRequests += 1
+  if (log.status === 'ok') routingStats.succeeded += 1
+  else routingStats.failed += 1
+  const prompt = log.promptTokens || 0
+  const completion = log.completionTokens || 0
+  routingStats.promptTokens += prompt
+  routingStats.completionTokens += completion
+  routingStats.totalTokens += prompt + completion
+  const byModel = routingStats.byModel[log.model] || { requests: 0, tokens: 0 }
+  byModel.requests += 1
+  byModel.tokens += prompt + completion
+  routingStats.byModel[log.model] = byModel
+}
 
 function nowIso(): string {
   return new Date().toISOString()
@@ -391,12 +606,12 @@ export function resetRoutingHealth(): void {
 }
 
 export function isRetryableError(status?: number): boolean {
-  // 缃戠粶閿欒锛堟棤 status锛変笌甯歌涓婃父/闄愭祦/閴存潈/绔偣閿欒鍙晠闅滆浆绉伙紱400/422 澶氫负璇锋眰鏈韩闂
+  // 网络错误（无 status）与常见上游/限流/鉴权/端点错误可故障转移；400/422 多为请求本身问题
   if (status === undefined) return true
   return status === 401 || status === 403 || status === 404 || status === 408 || status === 409 || status === 425 || status === 429 || status >= 500
 }
 
-// ===== 璇锋眰鏍煎紡杞崲 =====
+// ===== 请求格式转换 =====
 
 function toLLMMessages(rawMessages: unknown[]): LLMMessage[] {
   const out: LLMMessage[] = []
@@ -507,7 +722,7 @@ function readBody(req: IncomingMessage): Promise<string> {
   })
 }
 
-// ===== 缃戝叧 HTTP 鏈嶅姟 =====
+// ===== 网关 HTTP 服务 =====
 
 let server: http.Server | null = null
 let boundPort = 0
@@ -533,6 +748,27 @@ export function getRoutingSnapshot(): RoutingSnapshot {
     models: buildCatalog(),
     health: [...healthMap.values()].map((h) => ({ ...h })),
     events: events.slice(-30),
+    stats: {
+      ...routingStats,
+      byModel: Object.fromEntries(
+        Object.entries(routingStats.byModel).map(([k, v]) => [k, { ...v }])
+      ),
+    },
+    requests: requestLogs.slice(-30).map((r) => ({ ...r })),
+    takeover: { claudeCode: getClaudeCodeTakeoverState() },
+  }
+}
+
+function syncClientTakeover(cfg: RoutingConfig): void {
+  try {
+    if (cfg.enabled && cfg.clients?.claudeCode) {
+      applyClaudeCodeTakeover(`http://127.0.0.1:${boundPort}`)
+    } else {
+      restoreClaudeCodeTakeover()
+    }
+  } catch (e) {
+    gatewayError = `Claude Code 配置接管/恢复失败：${(e as Error).message}`
+    console.warn('[routing] client takeover:', (e as Error).message)
   }
 }
 
@@ -550,7 +786,10 @@ async function applyNow(cfg: RoutingConfig): Promise<void> {
     boundPort = 0
   }
   gatewayError = ''
-  if (!cfg.enabled) return
+  if (!cfg.enabled) {
+    syncClientTakeover(cfg)
+    return
+  }
   const srv = http.createServer((req, res) => {
     handleGatewayRequest(req, res).catch((e) => {
       console.warn('[routing] request error:', (e as Error).message)
@@ -562,6 +801,11 @@ async function applyNow(cfg: RoutingConfig): Promise<void> {
     const onError = (err: Error): void => {
       gatewayError = err.message
       console.warn('[routing] gateway listen error:', err.message)
+      try {
+        restoreClaudeCodeTakeover()
+      } catch (e) {
+        console.warn('[routing] restore takeover after listen error failed:', (e as Error).message)
+      }
       try {
         srv.close()
       } catch {
@@ -580,6 +824,7 @@ async function applyNow(cfg: RoutingConfig): Promise<void> {
       const address = srv.address()
       boundPort = typeof address === 'object' && address ? address.port : cfg.port
       console.log(`[routing] gateway listening on http://127.0.0.1:${boundPort}/v1`)
+      syncClientTakeover(cfg)
       resolve()
     })
   })
@@ -717,7 +962,14 @@ async function attemptStream(
   clientSignal: AbortSignal,
   circuit: CircuitConfig,
   protocol: GatewayProtocol
-): Promise<{ ok: boolean; committed: boolean; error?: string; status?: number; aborted?: boolean }> {
+): Promise<{
+  ok: boolean
+  committed: boolean
+  error?: string
+  status?: number
+  aborted?: boolean
+  usage?: LLMUsage
+}> {
   const controller = new AbortController()
   const onAbort = (): void => controller.abort()
   if (clientSignal.aborted) controller.abort()
@@ -886,7 +1138,7 @@ async function attemptStream(
           ev.usage?.completionTokens || 0
         )
         recordSuccess(resolved.key, circuit)
-        return { ok: true, committed }
+        return { ok: true, committed, usage: ev.usage }
       }
     }
     if (!completeSeen) throw new Error('upstream ended without completion')
@@ -963,7 +1215,7 @@ function toAnthropicLLMMessages(body: Record<string, unknown>): LLMMessage[] {
       out.push(msg)
       continue
     }
-    // user blocks: tool_result 鈫?鍚勮嚜涓€鏉?tool 娑堟伅锛泃ext/image 鈫?user 娑堟伅
+    // user blocks: tool_result → separate tool messages; text/image → user message
     const texts: string[] = []
     const images: string[] = []
     const toolMessages: LLMMessage[] = []
@@ -1064,6 +1316,8 @@ interface CompletionArgs {
 
 async function runCompletion(res: ServerResponse, args: CompletionArgs): Promise<void> {
   const { modelId, spec, protocol, stream, messages, tools, temperature, maxTokens } = args
+  const startedAt = Date.now()
+  let attempts = 0
   const cfg = loadRoutingConfig()
   const circuit = cfg.circuit
   const targets = spec.failover ? spec.targets : spec.targets.slice(0, 1)
@@ -1081,6 +1335,15 @@ async function runCompletion(res: ServerResponse, args: CompletionArgs): Promise
     maxTokens,
   }
   if (targets.length === 0) {
+    recordRequest({
+      model: modelId,
+      protocol,
+      stream,
+      status: 'error',
+      attempts: 0,
+      latencyMs: Date.now() - startedAt,
+      error: `Route ${modelId} has no targets`,
+    })
     sendProtocolError(res, 502, `Route ${modelId} has no targets`, protocol, 'moe_router_error')
     return
   }
@@ -1105,6 +1368,7 @@ async function runCompletion(res: ServerResponse, args: CompletionArgs): Promise
         pushEvent({ model: modelId, action: 'skip', target: resolved.key, error: lastError })
         continue
       }
+      attempts += 1
       if (stream) {
         const result = await attemptStream(
           res,
@@ -1115,7 +1379,20 @@ async function runCompletion(res: ServerResponse, args: CompletionArgs): Promise
           circuit,
           protocol
         )
-        if (result.ok) return
+        if (result.ok) {
+          recordRequest({
+            model: modelId,
+            protocol,
+            stream: true,
+            status: 'ok',
+            target: resolved.key,
+            attempts,
+            latencyMs: Date.now() - startedAt,
+            promptTokens: result.usage?.promptTokens,
+            completionTokens: result.usage?.completionTokens,
+          })
+          return
+        }
         if (result.aborted) return
         lastError = result.error || 'upstream error'
         pushEvent({
@@ -1124,8 +1401,30 @@ async function runCompletion(res: ServerResponse, args: CompletionArgs): Promise
           target: resolved.key,
           error: lastError,
         })
-        if (result.committed) return
+        if (result.committed) {
+          recordRequest({
+            model: modelId,
+            protocol,
+            stream: true,
+            status: 'error',
+            target: resolved.key,
+            attempts,
+            latencyMs: Date.now() - startedAt,
+            error: lastError,
+          })
+          return
+        }
         if (!isRetryableError(result.status)) {
+          recordRequest({
+            model: modelId,
+            protocol,
+            stream: true,
+            status: 'error',
+            target: resolved.key,
+            attempts,
+            latencyMs: Date.now() - startedAt,
+            error: lastError,
+          })
           sendProtocolError(res, 502, lastError, protocol, 'upstream_error')
           return
         }
@@ -1183,6 +1482,17 @@ async function runCompletion(res: ServerResponse, args: CompletionArgs): Promise
             ...(result.usage ? { usage: openAIUsage(result.usage) } : {}),
           })
         }
+        recordRequest({
+          model: modelId,
+          protocol,
+          stream: false,
+          status: 'ok',
+          target: resolved.key,
+          attempts,
+          latencyMs: Date.now() - startedAt,
+          promptTokens: result.usage?.promptTokens,
+          completionTokens: result.usage?.completionTokens,
+        })
         return
       }
       if (result.aborted) return
@@ -1194,12 +1504,31 @@ async function runCompletion(res: ServerResponse, args: CompletionArgs): Promise
         error: lastError,
       })
       if (!isRetryableError(result.status)) {
+        recordRequest({
+          model: modelId,
+          protocol,
+          stream: false,
+          status: 'error',
+          target: resolved.key,
+          attempts,
+          latencyMs: Date.now() - startedAt,
+          error: lastError,
+        })
         sendProtocolError(res, 502, lastError, protocol, 'upstream_error')
         return
       }
     }
   }
   if (!res.headersSent) {
+    recordRequest({
+      model: modelId,
+      protocol,
+      stream,
+      status: 'error',
+      attempts,
+      latencyMs: Date.now() - startedAt,
+      error: lastError,
+    })
     sendProtocolError(res, 502, lastError, protocol, 'moe_router_error')
   } else if (!res.writableEnded) {
     res.end()
@@ -1338,7 +1667,7 @@ export async function handleGatewayRequest(req: IncomingMessage, res: ServerResp
   sendJson(res, 404, { error: { message: `Not found: ${method} ${url.pathname}` } })
 }
 
-// 娴嬭瘯杈呭姪锛氶噸缃綉鍏崇姸鎬侊紙涓嶅叧闂湇鍔★級
+// 测试辅助：重置网关状态（不关闭服务）
 export function _resetRoutingStateForTest(): void {
   resetRoutingHealth()
   gatewayError = ''

@@ -13,6 +13,7 @@ import ipcBridge from './ipc-bridge'
 let webView: WebContentsView | null = null
 let win: BrowserWindow | null = null
 let daemon: ChildProcess | null = null
+let quitRestoreStarted = false
 
 // WebContents 的 destroy() 运行时存在但 @types/electron 未声明，用断言补全
 type DestroyableWebContents = Electron.WebContents & { destroy(): void }
@@ -660,6 +661,23 @@ app.on('will-quit', () => {
     }
     daemon = null
   }
+})
+
+// CC Switch 式客户端接管：退出前通过 daemon 恢复 Claude Code 配置的原值；
+// 配置中的接管开关保持开启，下次启动时 startRoutingGateway 会重新应用。
+app.on('before-quit', (event) => {
+  if (quitRestoreStarted) return
+  if (!ipcBridge.isReady()) return
+  quitRestoreStarted = true
+  event.preventDefault()
+  const restore = ipcBridge
+    .call('POST', '/api/routing/takeover/restore', {}, { disable: false })
+    .then(
+      () => undefined,
+      () => undefined
+    )
+  const timeout = new Promise<void>((resolve) => setTimeout(resolve, 1500))
+  void Promise.race([restore, timeout]).then(() => app.quit())
 })
 
 // IPC handlers

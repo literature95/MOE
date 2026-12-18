@@ -4181,8 +4181,29 @@ async function main(): Promise<void> {
   console.log('\n[53] 本地模型路由 / 故障转移 / 聚合')
   const prevConfigPath = process.env.MOE_CONFIG_PATH
   const prevRoutingPath = process.env.MOE_ROUTING_PATH
+  const prevClaudeSettingsPath = process.env.MOE_CLAUDE_SETTINGS_PATH
+  const prevTakeoverPath = process.env.MOE_TAKEOVER_PATH
   process.env.MOE_CONFIG_PATH = path.join(tmpDir, 'routing-config.json')
   process.env.MOE_ROUTING_PATH = path.join(tmpDir, 'routing.json')
+  const testClaudeSettingsPath = path.join(tmpDir, 'claude-settings.json')
+  process.env.MOE_CLAUDE_SETTINGS_PATH = testClaudeSettingsPath
+  process.env.MOE_TAKEOVER_PATH = path.join(tmpDir, 'routing-takeover.json')
+  fs.writeFileSync(
+    testClaudeSettingsPath,
+    JSON.stringify(
+      {
+        theme: 'dark',
+        env: {
+          ANTHROPIC_BASE_URL: 'https://original.example',
+          ANTHROPIC_AUTH_TOKEN: 'sk-original',
+          KEEP_ME: '1',
+        },
+      },
+      null,
+      2
+    ),
+    'utf-8'
+  )
 
   let primaryCalls = 0
   let backupCalls = 0
@@ -4393,6 +4414,42 @@ async function main(): Promise<void> {
     routingApiData.status?.running === true && (routingApiData.models?.length || 0) >= 3,
     '/api/routing 返回网关状态与模型目录'
   )
+  const beforeTakeover = getRoutingSnapshot()
+  assert(
+    (beforeTakeover.stats?.totalRequests || 0) >= 7 &&
+      (beforeTakeover.requests?.length || 0) >= 5 &&
+      beforeTakeover.requests?.some((r) => r.protocol === 'anthropic' && r.status === 'ok'),
+    '网关记录请求统计与最近请求日志（含协议/状态）'
+  )
+  await updateRoutingConfig({ ...routingCfg, clients: { claudeCode: true } })
+  const claudeAfterTakeover = JSON.parse(
+    fs.readFileSync(testClaudeSettingsPath, 'utf-8')
+  ) as {
+    theme?: string
+    env?: Record<string, unknown>
+  }
+  const takeoverSnap = getRoutingSnapshot()
+  assert(
+    claudeAfterTakeover.env?.ANTHROPIC_BASE_URL === `http://127.0.0.1:${gatewayPort}` &&
+      claudeAfterTakeover.env?.ANTHROPIC_AUTH_TOKEN === 'PROXY_MANAGED' &&
+      claudeAfterTakeover.env?.KEEP_ME === '1' &&
+      claudeAfterTakeover.theme === 'dark' &&
+      takeoverSnap.takeover.claudeCode.active === true,
+    '接管 Claude Code：写入本地 ANTHROPIC_BASE_URL / PROXY_MANAGED 并保留其他配置'
+  )
+  await updateRoutingConfig({ ...routingCfg, clients: { claudeCode: false } })
+  const claudeAfterRestore = JSON.parse(
+    fs.readFileSync(testClaudeSettingsPath, 'utf-8')
+  ) as {
+    env?: Record<string, unknown>
+  }
+  assert(
+    claudeAfterRestore.env?.ANTHROPIC_BASE_URL === 'https://original.example' &&
+      claudeAfterRestore.env?.ANTHROPIC_AUTH_TOKEN === 'sk-original' &&
+      claudeAfterRestore.env?.KEEP_ME === '1' &&
+      getRoutingSnapshot().takeover.claudeCode.active === false,
+    '关闭接管：恢复 Claude Code 原始 ANTHROPIC_BASE_URL / AUTH_TOKEN'
+  )
 
   await updateRoutingConfig({ ...routingCfg, enabled: false })
   const stoppedSnap = getRoutingSnapshot()
@@ -4403,6 +4460,10 @@ async function main(): Promise<void> {
   else process.env.MOE_CONFIG_PATH = prevConfigPath
   if (prevRoutingPath === undefined) delete process.env.MOE_ROUTING_PATH
   else process.env.MOE_ROUTING_PATH = prevRoutingPath
+  if (prevClaudeSettingsPath === undefined) delete process.env.MOE_CLAUDE_SETTINGS_PATH
+  else process.env.MOE_CLAUDE_SETTINGS_PATH = prevClaudeSettingsPath
+  if (prevTakeoverPath === undefined) delete process.env.MOE_TAKEOVER_PATH
+  else process.env.MOE_TAKEOVER_PATH = prevTakeoverPath
 
   // 清理
   try {

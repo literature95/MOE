@@ -3,6 +3,7 @@ import {
   fetchRouting,
   saveRouting,
   resetRoutingHealth,
+  restoreClientTakeover,
   type RoutingConfig,
   type RoutingSnapshot,
   type RoutingTarget,
@@ -186,6 +187,27 @@ export function RoutingTab({ config }: RoutingTabProps) {
     }
   }
 
+  const restoreTakeover = async () => {
+    try {
+      const s = await restoreClientTakeover(true)
+      setSnapshot(s)
+      setDraft(cloneConfig(s.config))
+      setMessage('已恢复 Claude Code 原始配置并关闭接管')
+    } catch (e) {
+      setMessage('恢复失败：' + (e instanceof Error ? e.message : String(e)))
+    }
+  }
+
+  const copyText = async (text: string, label: string) => {
+    try {
+      if (!navigator.clipboard) throw new Error('clipboard unavailable')
+      await navigator.clipboard.writeText(text)
+      setMessage(`已复制 ${label}`)
+    } catch {
+      setMessage(`复制失败，请手动选择「${label}」文本`)
+    }
+  }
+
   if (!draft) {
     return (
       <div className="text-xs" style={{ color: 'var(--text-tertiary)' }}>
@@ -199,6 +221,8 @@ export function RoutingTab({ config }: RoutingTabProps) {
   const origin = status?.baseUrl
     ? status.baseUrl.replace(/\/v1$/, '')
     : `http://127.0.0.1:${draft.port}`
+  const stats = snapshot?.stats
+  const takeoverState = snapshot?.takeover?.claudeCode
 
   return (
     <div className="space-y-3 text-xs">
@@ -343,6 +367,26 @@ export function RoutingTab({ config }: RoutingTabProps) {
             次
           </label>
         </div>
+        <label className="flex items-center gap-2 cursor-pointer pt-1">
+          <input
+            type="checkbox"
+            checked={draft.clients?.claudeCode === true}
+            onChange={(e) =>
+              updateDraft({
+                clients: {
+                  ...(draft.clients || { claudeCode: false }),
+                  claudeCode: e.target.checked,
+                },
+              })
+            }
+          />
+          <span>接管 Claude Code 配置（~/.claude/settings.json）</span>
+        </label>
+        <div className="text-[10px] leading-relaxed" style={{ color: 'var(--text-tertiary)' }}>
+          开启后写入 ANTHROPIC_BASE_URL 与
+          ANTHROPIC_AUTH_TOKEN=PROXY_MANAGED；关闭网关、关闭接管或退出 MOE 时恢复原始配置。
+          {takeoverState?.active ? ` 当前接管中：${takeoverState.settingsPath}` : ''}
+        </div>
       </div>
 
       {message && (
@@ -353,6 +397,33 @@ export function RoutingTab({ config }: RoutingTabProps) {
           {message}
         </div>
       )}
+
+      <div className="flex flex-wrap gap-1.5">
+        <button
+          onClick={() =>
+            void copyText(
+              `ANTHROPIC_BASE_URL=${origin}\nANTHROPIC_AUTH_TOKEN=PROXY_MANAGED`,
+              'Claude Code 环境变量'
+            )
+          }
+          className="px-2 py-1 rounded-lg text-[10px]"
+          style={{ background: 'var(--bg-secondary)', color: 'var(--text-secondary)' }}
+        >
+          复制 Claude Code 环境变量
+        </button>
+        <button
+          onClick={() =>
+            void copyText(
+              `OPENAI_BASE_URL=${origin}/v1\nOPENAI_API_KEY=PROXY_MANAGED`,
+              'OpenAI 环境变量'
+            )
+          }
+          className="px-2 py-1 rounded-lg text-[10px]"
+          style={{ background: 'var(--bg-secondary)', color: 'var(--text-secondary)' }}
+        >
+          复制 OpenAI 环境变量
+        </button>
+      </div>
 
       <div className="flex items-center justify-between">
         <span className="font-medium" style={{ color: 'var(--text)' }}>
@@ -550,7 +621,29 @@ export function RoutingTab({ config }: RoutingTabProps) {
         >
           重置熔断状态
         </button>
+        <button
+          onClick={() => void restoreTakeover()}
+          className="px-3 py-1.5 rounded-lg"
+          style={{ background: 'var(--bg-secondary)', color: 'var(--text-secondary)' }}
+        >
+          恢复 Claude Code 配置
+        </button>
       </div>
+
+      {stats && (
+        <div
+          className="p-2 rounded-lg text-[10px] space-y-0.5"
+          style={{ background: 'var(--bg-secondary)', color: 'var(--text-tertiary)' }}
+        >
+          <div className="font-medium" style={{ color: 'var(--text)' }}>
+            网关请求统计（本次运行）
+          </div>
+          <div>
+            请求 {stats.totalRequests} · 成功 {stats.succeeded} · 失败 {stats.failed} · Token{' '}
+            {stats.totalTokens.toLocaleString()}
+          </div>
+        </div>
+      )}
 
       <div>
         <div className="mb-1 font-medium" style={{ color: 'var(--text)' }}>
@@ -578,6 +671,39 @@ export function RoutingTab({ config }: RoutingTabProps) {
           ))}
         </div>
       </div>
+
+      {(snapshot?.requests?.length || 0) > 0 && (
+        <div>
+          <div className="mb-1 font-medium" style={{ color: 'var(--text)' }}>
+            最近请求日志
+          </div>
+          <div className="space-y-1 max-h-48 overflow-y-auto">
+            {[...(snapshot?.requests || [])]
+              .slice(-10)
+              .reverse()
+              .map((req, i) => (
+                <div
+                  key={i}
+                  className="px-2 py-1 rounded-lg text-[10px] break-words"
+                  style={{ background: 'var(--bg-secondary)', color: 'var(--text-secondary)' }}
+                >
+                  <span style={{ color: req.status === 'ok' ? '#16a34a' : '#dc2626' }}>
+                    {new Date(req.at).toLocaleTimeString()} {req.status === 'ok' ? 'OK' : 'ERR'}{' '}
+                    {req.protocol}
+                    {req.stream ? '/stream' : ''}
+                  </span>{' '}
+                  {req.model}
+                  {req.target ? ` → ${req.target}` : ''} · {req.latencyMs}ms
+                  {req.attempts > 1 ? ` · ${req.attempts} 次尝试` : ''}
+                  {typeof req.promptTokens === 'number' || typeof req.completionTokens === 'number'
+                    ? ` · ${(req.promptTokens || 0) + (req.completionTokens || 0)} tokens`
+                    : ''}
+                  {req.error ? ` · ${req.error}` : ''}
+                </div>
+              ))}
+          </div>
+        </div>
+      )}
 
       {(snapshot?.events?.length || 0) > 0 && (
         <div>

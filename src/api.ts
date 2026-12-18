@@ -642,6 +642,7 @@ export interface RoutingConfig {
   aggregate: boolean
   routes: RoutingRule[]
   circuit: RoutingCircuitConfig
+  clients: { claudeCode: boolean }
 }
 
 export interface RoutingCatalogModel {
@@ -671,12 +672,40 @@ export interface RoutingEventItem {
   error?: string
 }
 
+export interface RoutingRequestLog {
+  at: string
+  model: string
+  protocol: 'openai' | 'anthropic'
+  stream: boolean
+  status: 'ok' | 'error'
+  target?: string
+  attempts: number
+  latencyMs: number
+  promptTokens?: number
+  completionTokens?: number
+  error?: string
+}
+
+export interface RoutingStats {
+  startedAt: string
+  totalRequests: number
+  succeeded: number
+  failed: number
+  promptTokens: number
+  completionTokens: number
+  totalTokens: number
+  byModel: Record<string, { requests: number; tokens: number }>
+}
+
 export interface RoutingSnapshot {
   config: RoutingConfig
   status: { running: boolean; port: number; baseUrl: string; error?: string }
   models: RoutingCatalogModel[]
   health: RoutingHealthItem[]
   events: RoutingEventItem[]
+  stats: RoutingStats
+  requests: RoutingRequestLog[]
+  takeover: { claudeCode: { active: boolean; settingsPath: string } }
 }
 
 export async function fetchRouting(): Promise<RoutingSnapshot> {
@@ -695,6 +724,16 @@ export async function saveRouting(config: RoutingConfig): Promise<RoutingSnapsho
 
 export async function resetRoutingHealth(): Promise<RoutingSnapshot> {
   return request<RoutingSnapshot>('POST', '/api/routing/reset', { body: {} })
+}
+
+export async function restoreClientTakeover(disable = true): Promise<RoutingSnapshot> {
+  const data = await request<RoutingSnapshot & { ok?: boolean; error?: string }>(
+    'POST',
+    '/api/routing/takeover/restore',
+    { body: { disable } }
+  )
+  if (data.ok === false) throw new Error(data.error || '恢复 Claude Code 配置失败')
+  return data
 }
 
 // ============ MCP（阶段 4）============

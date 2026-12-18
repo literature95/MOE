@@ -191,8 +191,10 @@ npm run dist:win        # = npm run build && build-launcher.mjs && scripts/dist-
 - **本地路由（Routing）**：显式路由 `{ id, failover, retries, timeoutMs, targets[] }` 对外暴露为模型名 `id`；每个 target 为 `{ entryId, model }`，指向 `config.models` 中某个已配置模型条目。请求按 targets 顺序发出。`failover=false` 只用第一个 target；`failover=true` 失败时按队列切换，`retries` 为全队列失败后的额外重跑轮数，`timeoutMs` 为单次上游「首个事件」超时（流式在首 token 前也可切换）。
 - **熔断器（Circuit Breaker）**：每个 target（`entryId::model`）独立计数：连续失败达到 `failureThreshold` → `open`（跳过该 target），等待 `resetTimeoutMs` 后进入 `half_open` 试探，连续成功达到 `successThreshold` → `closed`。失败/跳过/切换事件写入最近 100 条内存事件日志。
 - **协议兼容**：网关内部复用 `getLLM`，targets 可以是任意已配置提供商（OpenAI Chat 或 Anthropic Messages 格式），由 MOE 做双向格式转换。对外同时提供 OpenAI `/v1/chat/completions` 与 Anthropic `/v1/messages`（流式与非流式；Anthropic 文本、图片、tool_use/tool_result、工具 schema 会转换到内部消息格式；Gemini 等其它协议暂不支持）。
-- **管理 API**：`GET /api/routing`（配置 + 网关状态 + 聚合模型目录 + 健康状态 + 事件）、`PUT /api/routing`（保存并热应用：启动/重启/停止监听）、`POST /api/routing/reset`（清空熔断状态与事件）。配置持久化 `~/.moe-agent/routing.json`（测试可用 `MOE_ROUTING_PATH` 覆盖；模型目标读取 `config.json`，测试可用 `MOE_CONFIG_PATH` 覆盖）。
-- **限制**：回环地址无鉴权；流式响应一旦已向客户端发送内容就无法再换 target（只在首字节前故障转移）；**不负责改写其他工具的配置文件**；`stop`/`n` 等 OpenAI 参数与 Anthropic `thinking`/`top_k`/`stop_sequences` 未全部透传；Anthropic `count_tokens` 端点暂未实现。
+- **Claude Code 配置接管（参考 CC Switch 应用路由）**：设置「路由」页可勾选「接管 Claude Code 配置（~/.claude/settings.json）」。启用后仅写 `env.ANTHROPIC_BASE_URL=http://127.0.0.1:<port>` 与 `env.ANTHROPIC_AUTH_TOKEN=PROXY_MANAGED`，其余配置原样保留；首次接管前的原始值存入 `~/.moe-agent/routing-takeover.json`。关闭接管、停用网关或退出 MOE（`before-quit` 通过 daemon 恢复 + daemon `exit` 兜底）都会恢复原值；进程崩溃残留时可用「恢复 Claude Code 配置」按钮手动恢复。测试可用 `MOE_CLAUDE_SETTINGS_PATH` / `MOE_TAKEOVER_PATH` 覆盖路径。设置页也提供 Claude Code / OpenAI 环境变量复制按钮。
+- **请求统计与日志（本次运行内存态）**：网关记录 `stats`（总请求/成功/失败/Token 总量/byModel）与最近 100 条请求（时间、协议、流式、状态、实际 target、尝试次数、延迟、token、错误），`GET /api/routing` 返回 `stats` + `requests`；设置「路由」页显示统计与最近请求日志。重启 daemon 后清零。
+- **管理 API**：`GET /api/routing`（配置 + 网关状态 + 聚合模型目录 + 健康状态 + 事件 + stats/requests/takeover）、`PUT /api/routing`（保存并热应用：启动/重启/停止监听）、`POST /api/routing/reset`（清空熔断状态与事件）、`POST /api/routing/takeover/restore`（body `{ disable: true }` 恢复并关闭接管；`{}` 仅临时恢复配置，下次启动再接管）。配置持久化 `~/.moe-agent/routing.json`（测试可用 `MOE_ROUTING_PATH` 覆盖；模型目标读取 `config.json`，测试可用 `MOE_CONFIG_PATH` 覆盖）。
+- **限制**：回环地址无鉴权；流式响应一旦已向客户端发送内容就无法再换 target（只在首字节前故障转移）；目前只接管 Claude Code 配置，不自动改写 Codex 等其它工具；`stop`/`n` 等 OpenAI 参数与 Anthropic `thinking`/`top_k`/`stop_sequences` 未全部透传；Anthropic `count_tokens` 端点暂未实现。
 
 打包布局：`electron-builder.yml` 为唯一配置源；`dist/backend/**` 与其唯一外部依赖 `undici` 解包到 `resources/app.asar.unpacked/`，`skills/` 与 `icon.png` 外置到 `resources/`；主进程以 `app.isPackaged` 区分路径，daemon 经 `MOE_RESOURCES_PATH` 环境变量获知资源根。`scripts/dist-win.mjs` 设置 `ELECTRON_BUILDER_BINARIES_MIRROR` 走 npmmirror，避免 NSIS 工具链直连 GitHub 失败。打包版 DevTools Network 同样不应出现 `127.0.0.1:8720`。
 
@@ -289,7 +291,7 @@ npm run dev:electron        # 自动 build:backend + build:electron → spawn da
 
 ### 5.1 HTTP 端点（standalone 模式）
 
-daemon 在两种传输层下暴露**同一套路由**（[backend/router.ts](backend/router.ts) 单一数据源，31 个非流式 + 1 个流式）：
+daemon 在两种传输层下暴露**同一套路由**（[backend/router.ts](backend/router.ts) 单一数据源，32 个非流式 + 1 个流式）：
 
 | 方法  | 路径                            | 入参                                                           | 出参                                                   |
 | ----- | ------------------------------- | -------------------------------------------------------------- | ------------------------------------------------------ |
@@ -308,6 +310,7 @@ daemon 在两种传输层下暴露**同一套路由**（[backend/router.ts](back
 | GET   | `/api/routing`                  | —                                                              | `{ config, status, models, health, events }`（本地路由状态，见 §3.4.1） |
 | PUT   | `/api/routing`                  | body: `RoutingConfig`                                          | `{ ok, config, status, models, health, events }`（保存并热应用） |
 | POST  | `/api/routing/reset`            | —                                                              | 清空熔断状态与事件后返回同上快照                       |
+| POST  | `/api/routing/takeover/restore` | body: `{ disable?: boolean }`                                  | `{ ok, ...RoutingSnapshot }`（恢复 Claude Code 配置；disable=true 同时关闭接管） |
 | GET   | `/api/mcp/status`               | —                                                              | MCP 服务器连接状态 + 动态工具快照（见 §11.3）          |
 | GET   | `/api/config`                   | —                                                              | `ConfigData`                                           |
 | PUT   | `/api/config`                   | body: `ConfigData`                                             | `{ ok: true }`                                         |
@@ -469,7 +472,7 @@ function configureDispatcher(config?: { proxy?; connectTimeout?; headersTimeout?
 - **供应链硬化**（对齐 Pi 工程纪律）：直接依赖全部精确锁定（`.npmrc` `save-exact=true`，无 `^`/`~`）；`package-lock.json` 是依赖事实基准；`.npmrc` 另设 `min-release-age=2` 拒绝解析"同日发布"的依赖（npm 11 会提示 Unknown config 属正常，行为仍生效）
 - **lockfile 闸门**：暂存 `package-lock.json` 提交时若无 `MOE_ALLOW_LOCKFILE_CHANGE=1` 环境变量则直接拒绝，依赖变更必须有意识提交
 - **hooks 换行**：`.gitattributes` 强制钩子脚本 LF（`eol=lf`），防止 Windows 检出 CRLF 破坏 `/bin/sh`
-- 仓库已配置版本化 pre-commit 钩子（`scripts/hooks/pre-commit`），提交前自动执行 `check:lockfile` + `check:providers`（seed 与生成产物一致性）+ `build:backend` + 全量测试套件（`test.js` 678 断言 + `verify-tools.js` 286 断言，共 964）+ `check-readme-numbers`（文档断言数门禁，P1-5）
+- 仓库已配置版本化 pre-commit 钩子（`scripts/hooks/pre-commit`），提交前自动执行 `check:lockfile` + `check:providers`（seed 与生成产物一致性）+ `build:backend` + 全量测试套件（`test.js` 681 断言 + `verify-tools.js` 286 断言，共 967）+ `check-readme-numbers`（文档断言数门禁，P1-5）
 - 启用方式（克隆后执行一次）：`git config core.hooksPath scripts/hooks`
 - 目的：杜绝修订记录"全绿"声明与实际测试结果脱节（历史教训见 TURN-BASED-LOOP.md §20 "修复"行）
 
@@ -643,7 +646,7 @@ MOE/
 │   ├── hooks/
 │   │   ├── postSamplingHooks.ts  # T1.3 采样后副动作注册表（记忆提取/摘要/审计，失败隔离）
 │   │   └── nota.ts         # Nota 生命周期钩子：三语义执行器（emit 通知 / serial 决策链 / waterfall 值链）
-│   ├── test.ts             # 后端冒烟测试脚本（678 断言，含工作模式、文件夹引用、文件树重命名/删除、专家评测与本地路由测试）
+│   ├── test.ts             # 后端冒烟测试脚本（681 断言，含工作模式、文件夹引用、文件树重命名/删除、专家评测与本地路由测试）
 │   ├── verify-tools.ts     # 工具适配验证脚本（286 断言：元数据一致性 + 动态注册 + 落盘 + MCP 端到端）
 │   └── vendor/cbor/        # CBOR 编解码（pi 项目严格 RFC 8949 子集，MIT，零依赖）
 │       ├── encoder.ts

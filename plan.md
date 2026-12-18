@@ -349,3 +349,9 @@
 - `GET /v1/models` 按请求头（`anthropic-version` / `x-api-key`）返回 Anthropic 风格模型列表（type/display_name/created_at）或 OpenAI 风格列表；错误响应也按协议返回对应格式。
 - RoutingTab 端点说明改为同时展示 OpenAI Base URL（`http://127.0.0.1:<port>/v1`）与 Anthropic Base URL（`http://127.0.0.1:<port>`）。
 - 验证：`test.ts [53]` 新增 3 断言（Anthropic 非流式响应、Anthropic 流式 SSE、Anthropic 风格 /v1/models），`test.js` 678 通过 0 失败、`verify-tools.js` 286 通过 0 失败（共 964）；三处 tsc 0 错、lint 0 error。
+
+### 客户端接管 / 请求统计（参考 CC Switch 应用路由，2026-12-18）
+
+- **Claude Code 配置接管**：RoutingConfig 新增 `clients.claudeCode`（默认 false）。`applyClaudeCodeTakeover(baseUrl)` 只改 `~/.claude/settings.json` 的 `env.ANTHROPIC_BASE_URL=http://127.0.0.1:<port>` 与 `env.ANTHROPIC_AUTH_TOKEN=PROXY_MANAGED`，首次接管前的原始值（含缺省状态）存入 `~/.moe-agent/routing-takeover.json`；`restoreClaudeCodeTakeover()` 按备份恢复。网关启用且接管开启时 applyNow 自动接管；关闭接管/停用路由时恢复；Electron `before-quit` 调 `POST /api/routing/takeover/restore {disable:false}` 临时恢复（下次启动重接管），daemon `exit` 钩子兜底；`MOE_CLAUDE_SETTINGS_PATH`/`MOE_TAKEOVER_PATH` 可覆盖路径。新增端点 `POST /api/routing/takeover/restore`（`disable:true` 还会写回 `clients.claudeCode=false`）。RoutingTab 增加接管开关、恢复按钮、Claude Code/OpenAI 环境变量复制按钮。
+- **请求统计与日志**：`RoutingSnapshot` 新增 `stats`（totalRequests/succeeded/failed/prompt/completion/totalTokens/byModel）、`requests`（最近 30 条返回；内存保留 100 条：模型、协议、stream、状态、target、attempts、latencyMs、tokens、error）与 `takeover`（claudeCode.active/settingsPath）。`runCompletion` 在成功/失败/无 target/不可重试/流式已提交失败等路径记录；attemptStream 返回值补 usage。RoutingTab 展示本次运行统计与最近请求日志。
+- **验证**：`test.ts [53]` 新增 3 断言（stats/requests 记录、接管写入并保留其他配置、关闭接管恢复原始值），`test.js` 681 通过 0 失败、`verify-tools.js` 286 通过 0 失败（共 967）；三处 tsc 0 错、lint 0 error；重新打包签名 Valid。

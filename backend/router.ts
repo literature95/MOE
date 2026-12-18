@@ -42,6 +42,8 @@ import {
   getRoutingSnapshot,
   updateRoutingConfig,
   resetRoutingHealth,
+  loadRoutingConfig,
+  restoreClaudeCodeTakeover,
 } from './routing/gateway'
 import {
   resolveWorkspaceFile,
@@ -384,6 +386,23 @@ async function dispatch(req: DispatchRequest): Promise<DispatchResult> {
   if (p === '/api/routing/reset' && method === 'POST') {
     resetRoutingHealth()
     return { status: 200, data: { ok: true, ...getRoutingSnapshot() } }
+  }
+  if (p === '/api/routing/takeover/restore' && method === 'POST') {
+    try {
+      const disable = !!(body && typeof body === 'object' && (body as { disable?: boolean }).disable === true)
+      if (disable) {
+        const cfg = loadRoutingConfig()
+        await updateRoutingConfig({ ...cfg, clients: { ...cfg.clients, claudeCode: false } })
+      } else {
+        restoreClaudeCodeTakeover()
+      }
+      return { status: 200, data: { ok: true, ...getRoutingSnapshot() } }
+    } catch (e) {
+      return {
+        status: 200,
+        data: { ok: false, error: String((e as Error).message || e), ...getRoutingSnapshot() },
+      }
+    }
   }
 
   // ===== MCP 状态（阶段 4）=====
