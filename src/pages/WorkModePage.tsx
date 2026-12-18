@@ -58,7 +58,6 @@ function basenameOf(p: string): string {
 
 const LOCAL_IMAGE_RE = /!\[[^\]]*\]\(\s*<?([^)\s>]+)>?(?:\s+["'][^"']*["'])?\s*\)/g
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024
-const IMAGE_ACCEPT = 'image/png,image/jpeg,image/gif,image/webp,image/bmp'
 const IMAGE_FILE_EXT_RE = /\.(png|jpe?g|gif|webp|bmp)$/i
 const PREVIEW_IMAGE_RE = /\.(png|jpe?g|gif|webp|bmp|svg|ico)$/i
 const DRAG_FILE_MIME = 'application/x-moe-work-file'
@@ -135,7 +134,6 @@ export default function WorkModePage({ config, setConfig, visible }: Props) {
   const pendingRerunRef = useRef(false)
   const abortRef = useRef<AbortController | null>(null)
   const inputAreaRef = useRef<HTMLTextAreaElement | null>(null)
-  const imageFileInputRef = useRef<HTMLInputElement | null>(null)
   const imageThumbsRef = useRef<Record<string, string>>({})
   const pendingThumbsRef = useRef<Set<string>>(new Set())
 
@@ -1010,45 +1008,18 @@ export default function WorkModePage({ config, setConfig, visible }: Props) {
                 style={{ borderColor: 'var(--border)' }}
               >
                 <span className="text-[10px] truncate" style={{ color: 'var(--text-tertiary)' }}>
-                  {!inputPath
-                    ? '未选择输入文档'
-                    : inputStatus === 'saving'
-                      ? '保存中…'
-                      : inputStatus === 'saved'
-                        ? '已保存'
-                        : inputStatus === 'error'
-                          ? '保存失败'
-                          : '自动保存，点击「立即运行」启动 AI'}
+                  {assetUploading
+                    ? '图片上传中…'
+                    : !inputPath
+                      ? '未选择输入文档'
+                      : inputStatus === 'saving'
+                        ? '保存中…'
+                        : inputStatus === 'saved'
+                          ? '已保存'
+                          : inputStatus === 'error'
+                            ? '保存失败'
+                            : '自动保存，点击「立即运行」启动 AI'}
                 </span>
-                <div className="flex items-center gap-1 shrink-0">
-                  <input
-                    ref={imageFileInputRef}
-                    type="file"
-                    accept={IMAGE_ACCEPT}
-                    multiple
-                    className="hidden"
-                    onChange={(e) => {
-                      const files = Array.from(e.target.files || []).filter((f) =>
-                        f.type.startsWith('image/')
-                      )
-                      e.target.value = ''
-                      if (files.length) void insertImages(files)
-                    }}
-                  />
-                  <button
-                    onClick={() => imageFileInputRef.current?.click()}
-                    disabled={!inputPath || assetUploading}
-                    className="px-2 py-1 rounded text-xs transition-opacity hover:opacity-70"
-                    style={{
-                      background: 'var(--card-bg)',
-                      color: 'var(--text-secondary)',
-                      opacity: !inputPath || assetUploading ? 0.5 : 1,
-                    }}
-                    title="插入图片（也可直接粘贴或拖拽图片到输入框）"
-                  >
-                    {assetUploading ? '上传中…' : '插入图片'}
-                  </button>
-                </div>
               </div>
             </header>
             {!inputPath ? (
@@ -1123,7 +1094,7 @@ export default function WorkModePage({ config, setConfig, visible }: Props) {
                   onPaste={handleInputPaste}
                   onDrop={handleInputDrop}
                   onDragOver={handleInputDragOver}
-                  placeholder="在这里输入编辑要求；点击「立即运行」启动 AI；可从左侧资源管理器拖拽文件到此处插入引用（图片会作为截图附带）"
+                  placeholder="在这里输入编辑要求；点击「立即运行」启动 AI；可从左侧资源管理器拖拽文件到此处插入引用，截图可直接粘贴（Ctrl+V）或拖入图片（会作为截图附带）"
                   spellCheck={false}
                   className="flex-1 w-full min-h-0 p-3 text-sm font-mono resize-none outline-none select-text"
                   style={{ background: 'var(--bg)', color: 'var(--text)' }}
