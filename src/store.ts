@@ -38,6 +38,8 @@ export interface ModelEntry {
   baseUrl: string
   apiKey: string
   model: string
+  /** 该提供商+密钥下获取到的全部模型 id（同一配置内可切换模型名） */
+  models?: string[]
   capabilities?: string[]
   category?: string
 }

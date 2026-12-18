@@ -5,6 +5,7 @@ import {
   fetchSessions,
   fetchExperts,
   compileExpert,
+  fetchModelList,
   type Skill,
   type ProviderInfo,
   type SessionInfo,
@@ -12,7 +13,7 @@ import {
 } from '../../api'
 import { loadRoles, type Role } from '../../roles'
 import type { AppConfig, ModelEntry } from '../../store'
-import { ModelListSelect } from '../ModelListSelect'
+import { upsertModelGroup } from '../../utils/modelConfig'
 
 interface SetupWizardProps {
   config: AppConfig
@@ -29,6 +30,8 @@ export default function SetupWizard({ config, setConfig, onDone }: SetupWizardPr
   const [newBaseUrl, setNewBaseUrl] = useState('https://api.openai.com/v1')
   const [newApiKey, setNewApiKey] = useState('')
   const [newModel, setNewModel] = useState('gpt-4o')
+  const [addBusy, setAddBusy] = useState(false)
+  const [addError, setAddError] = useState('')
   const [sessions, setSessions] = useState<SessionInfo[]>([])
   const [experts, setExperts] = useState<ExpertInfo[]>([])
   const [expertBusy, setExpertBusy] = useState<string | null>(null)
@@ -63,38 +66,53 @@ export default function SetupWizard({ config, setConfig, onDone }: SetupWizardPr
     setNewApiKey(m.apiKey)
   }
 
-  const addModel = () => {
-    if (!newModel || !newApiKey) return
-    const sameKey = (m: ModelEntry) =>
-      m.provider === newProvider && m.baseUrl === newBaseUrl && m.apiKey === newApiKey
-    const existing = config.models.find(sameKey)
-    const entry = {
-      id: existing ? existing.id : `setup-${newProvider}-${newModel}`,
-      provider: newProvider,
-      label:
-        providers[newProvider]?.name ||
-        newBaseUrl.replace(/^https?:\/\//, '').split('/')[0] ||
-        '自定义',
-      baseUrl: newBaseUrl,
-      apiKey: newApiKey,
-      model: newModel,
+  const addModel = async () => {
+    if (!newApiKey || addBusy) return
+    setAddBusy(true)
+    setAddError('')
+    try {
+      const listRes = await fetchModelList({
+        provider: newProvider,
+        base_url: newBaseUrl,
+        api_key: newApiKey,
+      })
+      if (!listRes.ok || !listRes.models || listRes.models.length === 0) {
+        setAddError(listRes.error || '未获取到模型列表')
+        return
+      }
+      const modelIds = listRes.models.map((m) => m.id)
+      const defaultModel = providers[newProvider]?.default_model
+      const chosen =
+        newModel && modelIds.includes(newModel)
+          ? newModel
+          : defaultModel && modelIds.includes(defaultModel)
+            ? defaultModel
+            : modelIds[0]
+      const { models, id } = upsertModelGroup(config.models, {
+        tempId: `setup-${newProvider}-${chosen}`,
+        provider: newProvider,
+        label:
+          providers[newProvider]?.name ||
+          newBaseUrl.replace(/^https?:\/\//, '').split('/')[0] ||
+          '自定义',
+        baseUrl: newBaseUrl,
+        apiKey: newApiKey,
+        model: chosen,
+        models: modelIds,
+      })
+      setConfig({
+        activeModelId: id,
+        models,
+      })
+      setStep(1)
+      setNewModel('')
+      setNewBaseUrl('')
+      setNewApiKey('')
+    } catch (e: unknown) {
+      setAddError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setAddBusy(false)
     }
-    // 同一提供商/密钥只保留一条配置，切换模型名仅更新 model
-    const updated = existing
-      ? config.models.flatMap((m) => {
-          if (m.id === existing.id) return [entry]
-          if (sameKey(m)) return []
-          return [m]
-        })
-      : [...config.models, entry]
-    setConfig({
-      activeModelId: entry.id,
-      models: updated,
-    })
-    setStep(1)
-    setNewModel('')
-    setNewBaseUrl('')
-    setNewApiKey('')
   }
 
   // 首启向导第 4 步：单一专家选择。点击技能即（确定性、瞬时）内化并设为当前专家。
@@ -308,21 +326,21 @@ export default function SetupWizard({ config, setConfig, onDone }: SetupWizardPr
                     borderColor: 'var(--border)',
                   }}
                 />
-                <ModelListSelect
-                  provider={newProvider}
-                  providerLabel={providers[newProvider]?.name || newProvider}
-                  baseUrl={newBaseUrl}
-                  apiKey={newApiKey}
-                  value={newModel}
-                  onChange={setNewModel}
-                />
+                <div className="text-[11px] leading-relaxed" style={{ color: 'var(--text-tertiary)' }}>
+                  点击「添加并继续」会自动获取该提供商的全部模型并一次性加入（同一密钥共用一条配置）
+                </div>
+                {addError && (
+                  <div className="text-[11px] break-all" style={{ color: 'var(--danger)' }}>
+                    {addError}
+                  </div>
+                )}
                 <button
-                  onClick={addModel}
-                  disabled={!newModel || !newApiKey}
+                  onClick={() => void addModel()}
+                  disabled={!newApiKey || addBusy}
                   className="w-full py-1.5 rounded-lg text-xs text-white disabled:opacity-40"
                   style={{ background: 'var(--accent)' }}
                 >
-                  添加并继续
+                  {addBusy ? '获取模型中...' : '添加并继续'}
                 </button>
               </div>
             </div>

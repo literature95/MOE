@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import {
+  fetchModelList,
   fetchProviders,
   fetchUsage,
   testConnection,
@@ -7,7 +8,7 @@ import {
   type UsageInfo,
 } from '../../api'
 import { type AppConfig, getActiveModel } from '../../store'
-import { ModelListSelect } from '../ModelListSelect'
+import { upsertModelGroup } from '../../utils/modelConfig'
 
 export interface ModelTabProps {
   config: AppConfig
@@ -54,47 +55,54 @@ export function ModelTab({ config, setConfig }: ModelTabProps) {
   }
 
   const testAndAddModel = async () => {
-    if (!editModel || !editApiKey || !selectedProvider) return
+    if (!editApiKey || !selectedProvider) return
     setFormTesting(true)
     setFormTestResult('')
     try {
+      // 先获取提供商全部模型，再选一个模型做连通性测试
+      const listRes = await fetchModelList({
+        provider: selectedProvider,
+        base_url: editBaseUrl,
+        api_key: editApiKey,
+      })
+      if (!listRes.ok || !listRes.models || listRes.models.length === 0) {
+        setFormTestResult(`❌ ${listRes.error || '未获取到模型列表'}`)
+        setFormTesting(false)
+        return
+      }
+      const modelIds = listRes.models.map((m) => m.id)
+      const defaultModel = providers[selectedProvider]?.default_model
+      const preferred =
+        editModel && modelIds.includes(editModel)
+          ? editModel
+          : defaultModel && modelIds.includes(defaultModel)
+            ? defaultModel
+            : modelIds[0]
       const res = await testConnection({
         provider: selectedProvider,
         base_url: editBaseUrl,
         api_key: editApiKey,
-        model: editModel,
+        model: preferred,
       })
       if (res.error) {
         setFormTestResult(`❌ ${res.error}`)
         setFormTesting(false)
         return
       }
-      setFormTestResult(`✅ ok (${res.latency_ms}ms)`)
-      const sameKey = (m: AppConfig['models'][number]) =>
-        m.provider === selectedProvider && m.baseUrl === editBaseUrl && m.apiKey === editApiKey
-      const existing = config.models.find(sameKey)
-      const id = existing?.id || `model-${selectedProvider}-${editModel}`
-      const entry = {
-        id,
+      const { models, id } = upsertModelGroup(config.models, {
+        tempId: `model-${selectedProvider}-${preferred}`,
         provider: selectedProvider,
         label: providers[selectedProvider]?.name || selectedProvider,
         baseUrl: editBaseUrl,
         apiKey: editApiKey,
-        model: editModel,
+        model: preferred,
+        models: modelIds,
         capabilities: providers[selectedProvider]?.capabilities || [],
         category: providers[selectedProvider]?.category || '',
-      }
-      // 同一提供商/密钥只保留一条配置，切换模型名不会重复添加
-      const updated = existing
-        ? config.models.flatMap((m) => {
-            if (m.id === existing.id) return [entry]
-            if (sameKey(m)) return []
-            return [m]
-          })
-        : [...config.models, entry]
+      })
       setConfig({
         activeModelId: id,
-        models: updated,
+        models,
       })
       setFormTesting(false)
       setSelectedProvider('')
@@ -223,22 +231,17 @@ export function ModelTab({ config, setConfig }: ModelTabProps) {
             className="w-full px-2.5 py-1.5 rounded-lg border text-xs"
             style={{ background: 'var(--bg)', color: 'var(--text)', borderColor: 'var(--border)' }}
           />
-          <ModelListSelect
-            provider={selectedProvider}
-            providerLabel={providers[selectedProvider]?.name || selectedProvider}
-            baseUrl={editBaseUrl}
-            apiKey={editApiKey}
-            value={editModel}
-            onChange={setEditModel}
-          />
+          <div className="text-[11px] leading-relaxed" style={{ color: 'var(--text-tertiary)' }}>
+            点击「测试并添加」会自动获取该提供商的全部模型并一次性加入（同一密钥共用一条配置，之后可直接切换模型名）
+          </div>
           <div className="flex gap-2">
             <button
               onClick={testAndAddModel}
-              disabled={formTesting || !editApiKey || !editModel}
+              disabled={formTesting || !editApiKey}
               className="flex-1 py-1.5 rounded-lg text-xs text-white disabled:opacity-40"
               style={{ background: 'var(--accent)' }}
             >
-              {formTesting ? '测试中...' : '测试并添加'}
+              {formTesting ? '获取并测试中...' : '测试并添加'}
             </button>
             <button
               onClick={() => {
@@ -295,7 +298,10 @@ export function ModelTab({ config, setConfig }: ModelTabProps) {
                   }}
                 >
                   <div className="text-xs font-medium truncate">{m.model}</div>
-                  <div className="text-[10px] opacity-70">{m.label}</div>
+                  <div className="text-[10px] opacity-70">
+                    {m.label}
+                    {m.models && m.models.length > 0 ? ` · ${m.models.length} 个模型` : ''}
+                  </div>
                   {!hasKey && (
                     <span
                       className="text-[10px] mt-0.5 inline-block px-1 rounded"

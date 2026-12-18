@@ -108,7 +108,7 @@ Layer 9  store/session.ts    JSONL append-only 会话存储 + turn 级 save poin
 
 **能力标记** `capabilities`：`vision`（图像输入）、`tool_calling`（函数调用）、`streaming`。Anthropic 格式由 [backend/models/llm.ts](backend/models/llm.ts) 的 `_streamAnthropic` 自动完成 OpenAI ↔ Anthropic 消息/tool 结果格式互转。
 
-**模型列表获取与选择**：`POST /api/models/list { provider, base_url, api_key }` 会按协议请求提供商的 `GET /models`（OpenAI 兼容 `/models`，404/405 时回退 `/v1/models`；Anthropic 为 `/v1/models`，带 `x-api-key`/`anthropic-version`），统一返回 `{ ok, models: [{ id, name }], error }`；`name` 优先取接口 `display_name/displayName/name`，否则由 id 美化（如 `deepseek-v4.1-flash` → `DeepSeek V4.1 Flash`）。设置面板与首启向导的模型字段改为下拉选择器 `ModelListSelect`：点击后拉取列表并按提供商分组展示显示名与当前项 ✓，可刷新列表或切换「手动输入」模型 ID；聊天输入栏的模型选择器打开时同样按已配置提供商的 Base URL / API Key 实时拉取模型列表（失败时回退已保存模型），按提供商分组（左对齐小写组名）展示美化后的模型名，当前模型右侧显示 ✓。同一提供商 + Base URL + API Key 只保留一条模型配置，添加一次即可在该密钥下切换模型；在下拉中切换模型名只更新该条配置的 `model` 字段并设为当前模型（设置面板与首启向导的「测试并添加/添加并继续」也按同一密钥合并更新，不重复添加）。
+**模型列表获取与选择**：`POST /api/models/list { provider, base_url, api_key }` 会按协议请求提供商的 `GET /models`（OpenAI 兼容 `/models`，404/405 时回退 `/v1/models`；Anthropic 为 `/v1/models`，带 `x-api-key`/`anthropic-version`），统一返回 `{ ok, models: [{ id, name }], error }`；`name` 优先取接口 `display_name/displayName/name`，否则由 id 美化（如 `deepseek-v4.1-flash` → `DeepSeek V4.1 Flash`）。设置面板「测试并添加」与首启向导「添加并继续」不再要求手动选模型：点击后自动拉取该提供商全部模型，选一个默认模型做连通性测试后把**全部模型**一次性写入同一配置（`ModelEntry.models` 保存完整模型 id 列表，`model` 为当前选中项），并在「已添加的模型」显示模型数量。同一提供商 + Base URL + API Key 只保留一条模型配置（`upsertModelGroup`）；聊天输入栏的模型选择器打开时按已配置提供商的 Base URL / API Key 实时拉取列表（失败时回退配置里的全部已保存模型），按提供商分组（左对齐小写组名）展示美化后的模型名，当前模型右侧显示 ✓，切换模型名只更新该条配置的 `model` 字段并设为当前模型。
 
 ### 2.4 专家内化（Expert cultivation）
 
@@ -413,7 +413,7 @@ function configureDispatcher(config?: { proxy?; connectTimeout?; headersTimeout?
 - **供应链硬化**（对齐 Pi 工程纪律）：直接依赖全部精确锁定（`.npmrc` `save-exact=true`，无 `^`/`~`）；`package-lock.json` 是依赖事实基准；`.npmrc` 另设 `min-release-age=2` 拒绝解析"同日发布"的依赖（npm 11 会提示 Unknown config 属正常，行为仍生效）
 - **lockfile 闸门**：暂存 `package-lock.json` 提交时若无 `MOE_ALLOW_LOCKFILE_CHANGE=1` 环境变量则直接拒绝，依赖变更必须有意识提交
 - **hooks 换行**：`.gitattributes` 强制钩子脚本 LF（`eol=lf`），防止 Windows 检出 CRLF 破坏 `/bin/sh`
-- 仓库已配置版本化 pre-commit 钩子（`scripts/hooks/pre-commit`），提交前自动执行 `check:lockfile` + `check:providers`（seed 与生成产物一致性）+ `build:backend` + 全量测试套件（`test.js` 598 断言 + `verify-tools.js` 286 断言，共 884）+ `check-readme-numbers`（文档断言数门禁，P1-5）
+- 仓库已配置版本化 pre-commit 钩子（`scripts/hooks/pre-commit`），提交前自动执行 `check:lockfile` + `check:providers`（seed 与生成产物一致性）+ `build:backend` + 全量测试套件（`test.js` 599 断言 + `verify-tools.js` 286 断言，共 885）+ `check-readme-numbers`（文档断言数门禁，P1-5）
 - 启用方式（克隆后执行一次）：`git config core.hooksPath scripts/hooks`
 - 目的：杜绝修订记录"全绿"声明与实际测试结果脱节（历史教训见 TURN-BASED-LOOP.md §20 "修复"行）
 
@@ -522,6 +522,7 @@ MOE/
 │   ├── electron.d.ts       # window.electronAPI 全局类型声明（含 window/menu/api/webview/constants）
 │   ├── store.ts            # Zustand 状态管理（AppState 已导出供 hook 复用）
 │   ├── roles.ts            # 内置角色定义
+│   ├── utils/              # contextAnalysis（上下文分析）+ modelConfig（同密钥模型组合并）+ modelName（模型显示名格式化）
 │   ├── hooks/              # useResizablePanel（三处面板拖拽去重）+ useChatStream（流式收发/权限/恢复）
 │   ├── pages/              # ChatPage：模式切换 + 对话编排（流式逻辑在 useChatStream）；WorkModePage：工作模式（输入文档防抖触发 + 多标签编辑页 + 排队运行）
 │   └── components/
@@ -531,7 +532,6 @@ MOE/
 │       ├── workspace/      # EnvironmentPanel（文件树 + 网页工作区，左栏）+ BrowserPanel（内置 WebContentsView，iframe + 文本兜底 + web_fetch 联动）
 │       ├── settings/       # SettingsPanel（Model/Role/Memory/Skill Tab，停靠式右栏 w-[300px]）
 │       ├── FileTree.tsx    # 资源管理器风格文件树（根节点/箭头懒加载/彩色类型图标/右侧选中圆点）
-│       ├── ModelListSelect.tsx # 模型下拉选择器（拉取提供商模型列表/分组显示名/✓/手动输入）
 │       └── FileEditor.tsx
 ├── backend/                # Node.js 后端（全部 TypeScript，tsc in-place 编译）
 │   ├── tsconfig.json       # 后端 TS 编译配置（include backend/**/*.ts，含 vendor/cbor/）
@@ -585,7 +585,7 @@ MOE/
 │   ├── hooks/
 │   │   ├── postSamplingHooks.ts  # T1.3 采样后副动作注册表（记忆提取/摘要/审计，失败隔离）
 │   │   └── nota.ts         # Nota 生命周期钩子：三语义执行器（emit 通知 / serial 决策链 / waterfall 值链）
-│   ├── test.ts             # 后端冒烟测试脚本（598 断言，含工作模式与专家评测测试）
+│   ├── test.ts             # 后端冒烟测试脚本（599 断言，含工作模式与专家评测测试）
 │   ├── verify-tools.ts     # 工具适配验证脚本（286 断言：元数据一致性 + 动态注册 + 落盘 + MCP 端到端）
 │   └── vendor/cbor/        # CBOR 编解码（pi 项目严格 RFC 8949 子集，MIT，零依赖）
 │       ├── encoder.ts

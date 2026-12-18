@@ -3,6 +3,7 @@ import { Check, Folder, RotateCw, Send, Globe, Square } from 'lucide-react'
 import { MemoryRing } from './MemoryRing'
 import { fetchModelList } from '../../api'
 import { type AppConfig, getActiveModel } from '../../store'
+import { upsertModelGroup } from '../../utils/modelConfig'
 import { formatModelName } from '../../utils/modelName'
 
 interface PickerModel {
@@ -115,6 +116,9 @@ export function InputArea({
         base.set(groupKey, g)
       }
       if (!g.configured.includes(m.model)) g.configured.push(m.model)
+      for (const id of m.models || []) {
+        if (!g.configured.includes(id)) g.configured.push(id)
+      }
     }
     if (base.size === 0) {
       setPickerGroups([])
@@ -165,38 +169,18 @@ export function InputArea({
   }, [showModelPicker, config.models])
 
   const selectPickerModel = (g: PickerGroup, modelId: string) => {
-    const sameGroup = (m: AppConfig['models'][number]) =>
-      m.provider === g.provider && m.baseUrl === g.baseUrl && m.apiKey === g.apiKey
-    const target = config.models.find((m) => sameGroup(m) && m.model === modelId) || config.models.find(sameGroup)
-    if (target) {
-      // 同一提供商/密钥只保留一条配置，切换模型仅更新 model 字段
-      const entry = {
-        ...target,
-        model: modelId,
-        label: g.label || target.label,
-        capabilities: target.capabilities || g.capabilities || [],
-        category: target.category || g.category || '',
-      }
-      const models = config.models.flatMap((m) => {
-        if (m.id === target.id) return [entry]
-        if (sameGroup(m)) return []
-        return [m]
-      })
-      setConfig({ activeModelId: target.id, models })
-    } else {
-      const id = `model-${g.provider}-${modelId}`
-      const entry = {
-        id,
-        provider: g.provider,
-        label: g.label,
-        baseUrl: g.baseUrl,
-        apiKey: g.apiKey,
-        model: modelId,
-        capabilities: g.capabilities || [],
-        category: g.category || '',
-      }
-      setConfig({ activeModelId: id, models: [...config.models, entry] })
-    }
+    const { models, id } = upsertModelGroup(config.models, {
+      tempId: `model-${g.provider}-${modelId}`,
+      provider: g.provider,
+      label: g.label,
+      baseUrl: g.baseUrl,
+      apiKey: g.apiKey,
+      model: modelId,
+      models: g.models.map((m) => m.id),
+      capabilities: g.capabilities,
+      category: g.category,
+    })
+    setConfig({ activeModelId: id, models })
     setShowModelPicker(false)
   }
 

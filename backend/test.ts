@@ -3170,6 +3170,19 @@ async function main(): Promise<void> {
   const mergedWorkCfg = mergeConfig({ workInputPath: '' }, { workInputPath: 'input.md' })
   assert(mergedWorkCfg.workInputPath === 'input.md', '配置支持 workInputPath 字段合并')
 
+  // 模型条目 models 数组字段可通过 mergeConfig 持久化（同一密钥保存全部模型）
+  const mergedModelsCfg = mergeConfig(
+    { models: [{ id: 'm1', model: 'a', models: ['a'] }] },
+    { models: [{ id: 'm1', model: 'b', models: ['a', 'b'] }] }
+  )
+  const mergedModelsEntry = (
+    mergedModelsCfg.models as Array<{ id: string; model?: string; models?: string[] }> | undefined
+  )?.find((m) => m.id === 'm1')
+  assert(
+    mergedModelsEntry?.model === 'b' && mergedModelsEntry?.models?.length === 2,
+    '配置合并保留模型条目的全部模型列表'
+  )
+
   // [29] 工作模式 AI 流：mock LLM 校验工具白名单/写前快照/禁改输入文档
   console.log('\n[29] 工作模式 AI 流（mock LLM）')
   const wmBodies: string[] = []
