@@ -215,6 +215,7 @@ npm run dev:electron        # 自动 build:backend + build:electron → spawn da
 ### 3.7 模型选择器显示名
 
 - 输入区模型按钮与下拉列表统一显示提供商 `/api/models/list` 返回的官方模型名（如 `deepseek-flash` 显示为 `DeepSeek-V4.1-Flash`），不再只对模型 id 做格式化；选中模型后会后台拉取其所属提供商模型列表解析显示名，拉取失败时退回 `formatModelName(id)` 兜底。
+- 输入区模型选择器采用无边框纯文本样式（无背景胶囊与下拉箭头），模型名前显示提供商品牌小图标（内置 DeepSeek/OpenAI/Anthropic/Gemini/Qwen/Kimi/百度等 SVG 图标，其他提供商回退为首字母色块），点击仍可打开模型选择列表。
 
 ---
 

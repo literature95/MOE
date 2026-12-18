@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type Dispatch, type SetStateAction, type RefObject } from 'react'
 import { Check, Folder, RotateCw, Send, Square } from 'lucide-react'
 import { MemoryRing } from './MemoryRing'
+import { ProviderLogo } from './ProviderLogo'
 import RichRefInput, { type RichRefInputHandle } from '../work/RichRefInput'
 import { fetchModelList } from '../../api'
 import { type AppConfig, getActiveModel } from '../../store'
@@ -323,15 +324,18 @@ export function InputArea({
           <div ref={modelPickerRef} className="relative shrink-0">
             <button
               onClick={() => setShowModelPicker(!showModelPicker)}
-              className="px-2.5 py-1.5 rounded-xl text-xs font-medium transition-all flex items-center gap-1"
-              style={{ background: 'var(--bg-secondary)', color: 'var(--text)' }}
+              className="px-1 py-1 rounded-lg text-xs transition-all flex items-center gap-1.5 hover:opacity-70"
+              style={{ background: 'transparent', color: 'var(--text)' }}
+              title="切换模型"
             >
-              <span className="max-w-[120px] truncate">
+              {activeModel && (
+                <ProviderLogo provider={activeModel.provider || activeModel.label || ''} />
+              )}
+              <span className="max-w-[160px] truncate">
                 {activeModel
                   ? modelNames[activeNameKey] || formatModelName(activeModel.model)
                   : '未选择'}
               </span>
-              <span style={{ color: 'var(--text-tertiary)', fontSize: '8px' }}>▼</span>
             </button>
           {showModelPicker && (
             <div
