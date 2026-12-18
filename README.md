@@ -170,6 +170,8 @@ npm run dist:win        # = npm run build && node scripts/dist-win.mjs
 - `MOE-Agent-Setup-0.1.0.exe` —— NSIS 安装包（可选安装目录、创建桌面/开始菜单快捷方式）
 - `win-unpacked/MOE Agent.exe` —— 免安装版，双击直接运行
 
+> **免安装版启动注意**：部分环境（例如从 Electron/DSH 等宿主进程启动、或本机 Chromium 沙箱初始化失败）直接双击 `MOE Agent.exe` 会以 `0xC0000005` 崩溃或静默退出。请使用同目录的 `Start-MOE-Agent.cmd` 启动：它会清空 `ELECTRON_RUN_AS_NODE`、把 `TEMP/TMP/APPDATA/LOCALAPPDATA/userData` 隔离到 `win-unpacked/data`，并附加 `--no-sandbox`。该启动器会随 `extraFiles` 一起打进免安装版。
+
 打包布局：`electron-builder.yml` 为唯一配置源；`dist/backend/**` 与其唯一外部依赖 `undici` 解包到 `resources/app.asar.unpacked/`，`skills/` 与 `icon.png` 外置到 `resources/`；主进程以 `app.isPackaged` 区分路径，daemon 经 `MOE_RESOURCES_PATH` 环境变量获知资源根。`scripts/dist-win.mjs` 设置 `ELECTRON_BUILDER_BINARIES_MIRROR` 走 npmmirror，避免 NSIS 工具链直连 GitHub 失败。打包版 DevTools Network 同样不应出现 `127.0.0.1:8720`。
 
 **最小化执行路径**（首次跑通）：

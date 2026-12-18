@@ -11,6 +11,10 @@ extraResources:
     to: skills
   - from: resources/icon.png
     to: icon.png
+extraFiles:
+  # 免安装版启动器：清空 ELECTRON_RUN_AS_NODE / 隔离 TEMP 与 userData / --no-sandbox
+  - from: resources/Start-MOE-Agent.cmd
+    to: Start-MOE-Agent.cmd
 asar: true
 asarUnpack:
   # daemon 必须以真实文件运行（ELECTRON_RUN_AS_NODE），且其唯一外部依赖 undici 需同处 unpacked 区
