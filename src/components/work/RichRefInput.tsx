@@ -126,30 +126,6 @@ function getCaretOffset(el: HTMLElement): number | null {
   return serializeRangeContents(pre.cloneContents()).length
 }
 
-/** 鼠标落点（拖拽）对应的文本光标偏移 */
-function caretOffsetFromPoint(el: HTMLElement, x: number, y: number): number | null {
-  const doc = document as Document & {
-    caretRangeFromPoint?: (px: number, py: number) => Range | null
-    caretPositionFromPoint?: (px: number, py: number) => { offsetNode: Node; offset: number } | null
-  }
-  let range: Range | null = null
-  if (typeof doc.caretRangeFromPoint === 'function') {
-    range = doc.caretRangeFromPoint(x, y)
-  } else if (typeof doc.caretPositionFromPoint === 'function') {
-    const pos = doc.caretPositionFromPoint(x, y)
-    if (pos) {
-      range = document.createRange()
-      range.setStart(pos.offsetNode, pos.offset)
-      range.collapse(true)
-    }
-  }
-  if (!range || !el.contains(range.startContainer)) return null
-  const pre = range.cloneRange()
-  pre.selectNodeContents(el)
-  pre.setEnd(range.startContainer, range.startOffset)
-  return serializeRangeContents(pre.cloneContents()).length
-}
-
 function placeCaret(el: HTMLElement, offset: number): void {
   const sel = window.getSelection()
   if (!sel) return
@@ -399,16 +375,6 @@ export const RichRefInput = forwardRef<RichRefInputHandle, Props>(function RichR
   }
 
   const handleDrop = (e: DragEvent<HTMLDivElement>) => {
-    // 拖拽落点即插入位置：优先按鼠标坐标定位光标
-    const el = editorRef.current
-    if (el) {
-      const off = caretOffsetFromPoint(el, e.clientX, e.clientY)
-      if (off != null) {
-        lastCaretRef.current = off
-        el.focus()
-        placeCaret(el, off)
-      }
-    }
     const files = Array.from(e.dataTransfer?.files || []).filter((f) =>
       f.type.startsWith('image/')
     )
