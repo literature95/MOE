@@ -65,7 +65,9 @@ export default function SetupWizard({ config, setConfig, onDone }: SetupWizardPr
 
   const addModel = () => {
     if (!newModel || !newApiKey) return
-    const existing = config.models.find((m) => m.id === `setup-${newProvider}-${newModel}`)
+    const sameKey = (m: ModelEntry) =>
+      m.provider === newProvider && m.baseUrl === newBaseUrl && m.apiKey === newApiKey
+    const existing = config.models.find(sameKey)
     const entry = {
       id: existing ? existing.id : `setup-${newProvider}-${newModel}`,
       provider: newProvider,
@@ -77,8 +79,13 @@ export default function SetupWizard({ config, setConfig, onDone }: SetupWizardPr
       apiKey: newApiKey,
       model: newModel,
     }
+    // 同一提供商/密钥只保留一条配置，切换模型名仅更新 model
     const updated = existing
-      ? config.models.map((m) => (m.id === entry.id ? entry : m))
+      ? config.models.flatMap((m) => {
+          if (m.id === existing.id) return [entry]
+          if (sameKey(m)) return []
+          return [m]
+        })
       : [...config.models, entry]
     setConfig({
       activeModelId: entry.id,

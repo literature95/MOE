@@ -70,7 +70,10 @@ export function ModelTab({ config, setConfig }: ModelTabProps) {
         return
       }
       setFormTestResult(`✅ ok (${res.latency_ms}ms)`)
-      const id = `model-${selectedProvider}-${editModel}`
+      const sameKey = (m: AppConfig['models'][number]) =>
+        m.provider === selectedProvider && m.baseUrl === editBaseUrl && m.apiKey === editApiKey
+      const existing = config.models.find(sameKey)
+      const id = existing?.id || `model-${selectedProvider}-${editModel}`
       const entry = {
         id,
         provider: selectedProvider,
@@ -81,9 +84,13 @@ export function ModelTab({ config, setConfig }: ModelTabProps) {
         capabilities: providers[selectedProvider]?.capabilities || [],
         category: providers[selectedProvider]?.category || '',
       }
-      const exists = config.models.find((m) => m.id === id)
-      const updated = exists
-        ? config.models.map((m) => (m.id === id ? entry : m))
+      // 同一提供商/密钥只保留一条配置，切换模型名不会重复添加
+      const updated = existing
+        ? config.models.flatMap((m) => {
+            if (m.id === existing.id) return [entry]
+            if (sameKey(m)) return []
+            return [m]
+          })
         : [...config.models, entry]
       setConfig({
         activeModelId: id,
