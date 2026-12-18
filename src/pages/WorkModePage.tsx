@@ -16,6 +16,7 @@ import {
 import { useResizablePanel } from '../hooks/useResizablePanel'
 import FilePickerModal from '../components/work/FilePickerModal'
 import HistoryDrawer from '../components/work/HistoryDrawer'
+import { EnvironmentPanel } from '../components/workspace/EnvironmentPanel'
 
 interface Props {
   config: AppConfig
@@ -55,6 +56,18 @@ function basenameOf(p: string): string {
 const LOCAL_IMAGE_RE = /!\[[^\]]*\]\(\s*<?([^)\s>]+)>?(?:\s+["'][^"']*["'])?\s*\)/g
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024
 const IMAGE_ACCEPT = 'image/png,image/jpeg,image/gif,image/webp,image/bmp'
+const IMAGE_FILE_EXT_RE = /\.(png|jpe?g|gif|webp|bmp)$/i
+const DRAG_FILE_MIME = 'application/x-moe-work-file'
+
+/** 文件引用文本：图片用 Markdown 图片（会作为截图附带），其他文件用 @file:路径 引用 */
+function fileRefMarkdown(path: string): string {
+  if (IMAGE_FILE_EXT_RE.test(path)) {
+    const name = basenameOf(path)
+    const target = /\s/.test(path) ? `<${path}>` : path
+    return `![${name}](${target})`
+  }
+  return `@file:${path}`
+}
 
 /** 与后端 extractInputImageRefs 一致：提取输入文档中的本地图片引用路径 */
 function extractLocalImageRefs(content: string): string[] {
@@ -100,10 +113,15 @@ export default function WorkModePage({ config, setConfig, visible }: Props) {
   const [runWarning, setRunWarning] = useState('')
   const [assetUploading, setAssetUploading] = useState(false)
   const [imageThumbs, setImageThumbs] = useState<Record<string, string>>({})
+  const [explorerOpen, setExplorerOpen] = useState(true)
+  const [selectedFiles, setSelectedFiles] = useState<Set<string>>(new Set())
+  const [webviewActive, setWebviewActive] = useState(false)
+  const [explorerRefreshKey, setExplorerRefreshKey] = useState(0)
 
   const inputContentRef = useRef('')
   const inputPathRef = useRef('')
   const wsRef = useRef('')
+  const lastWsRef = useRef(ws)
   const configRef = useRef(config)
   const tabsRef = useRef<Tab[]>([])
   const inputTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -168,6 +186,17 @@ export default function WorkModePage({ config, setConfig, visible }: Props) {
       cancelled = true
     }
   }, [ws, inputPath])
+
+  // 工作区变化（如在资源管理器中更换文件夹）时清空旧工作区的标签页与勾选
+  useEffect(() => {
+    if (lastWsRef.current === ws) return
+    lastWsRef.current = ws
+    for (const t of tabTimersRef.current.values()) clearTimeout(t)
+    tabTimersRef.current.clear()
+    setTabs([])
+    setActivePath('')
+    setSelectedFiles(new Set())
+  }, [ws])
 
   // 输入文档中的本地图片引用（用于缩略图预览）
   const inputImageRefs = extractLocalImageRefs(inputContent)
@@ -316,7 +345,9 @@ export default function WorkModePage({ config, setConfig, visible }: Props) {
           }
         } else if (evt.type === 'file_changed') {
           await loadTab(evt.path, true)
+          setExplorerRefreshKey((k) => k + 1)
         } else if (evt.type === 'done') {
+          setExplorerRefreshKey((k) => k + 1)
           setRunStatus('idle')
           setRunMessage(
             evt.changed.length
@@ -381,6 +412,57 @@ export default function WorkModePage({ config, setConfig, visible }: Props) {
     }, INPUT_DEBOUNCE_MS)
   }
 
+  /** 在输入框光标处插入若干行内容（自动补换行并恢复光标，触发 5 秒防抖保存与运行） */
+  const insertSnippets = (snippets: string[]) => {
+    if (!snippets.length) return
+    if (!inputPathRef.current) {
+      setRunError('请先选择输入文档')
+      return
+    }
+    const content = inputContentRef.current
+    const el = inputAreaRef.current
+    const start = el ? el.selectionStart : content.length
+    const end = el ? el.selectionEnd : content.length
+    const before = content.slice(0, start)
+    const after = content.slice(end)
+    const lead = before && !before.endsWith('\n') ? '\n' : ''
+    const block = snippets.join('\n')
+    const trail = after && !after.startsWith('\n') ? '\n' : ''
+    const next = `${before}${lead}${block}${trail}${after}`
+    const cursor = (before + lead + block).length
+    handleInputChange(next)
+    requestAnimationFrame(() => {
+      const ta = inputAreaRef.current
+      if (ta) {
+        ta.focus()
+        ta.setSelectionRange(cursor, cursor)
+      }
+    })
+  }
+
+  /** 把资源管理器拖拽/勾选的文件路径插入输入文档作为引用 */
+  const insertFileRefs = (paths: string[]) => {
+    if (!paths.length) return
+    insertSnippets(paths.map(fileRefMarkdown))
+  }
+
+  /** 资源管理器勾选文件后的「插入引用」动作 */
+  const handleSelectedToContext = () => {
+    const paths = Array.from(selectedFiles)
+    if (!paths.length) return
+    insertFileRefs(paths)
+    setSelectedFiles(new Set())
+  }
+
+  /** 资源管理器中点击文件：文本文件在右侧标签打开；图片提示拖拽引用 */
+  const handleExplorerFileSelect = (path: string) => {
+    if (/\.(png|jpe?g|gif|webp|bmp|svg|ico)$/i.test(path)) {
+      setRunMessage('图片文件：可直接拖拽到输入文档中作为截图引用')
+      return
+    }
+    void loadTab(path, true)
+  }
+
   /** 把图片文件保存到工作区 input-assets/ 并在输入框光标处插入 Markdown 引用 */
   const insertImages = async (files: File[]) => {
     const w = wsRef.current
@@ -412,26 +494,7 @@ export default function WorkModePage({ config, setConfig, visible }: Props) {
           setRunError(`插入图片失败：${errMsg(e)}`)
         }
       }
-      if (!snippets.length) return
-      const content = inputContentRef.current
-      const el = inputAreaRef.current
-      const start = el ? el.selectionStart : content.length
-      const end = el ? el.selectionEnd : content.length
-      const before = content.slice(0, start)
-      const after = content.slice(end)
-      const lead = before && !before.endsWith('\n') ? '\n' : ''
-      const block = snippets.join('\n')
-      const trail = after && !after.startsWith('\n') ? '\n' : ''
-      const next = `${before}${lead}${block}${trail}${after}`
-      const cursor = (before + lead + block).length
-      handleInputChange(next)
-      requestAnimationFrame(() => {
-        const ta = inputAreaRef.current
-        if (ta) {
-          ta.focus()
-          ta.setSelectionRange(cursor, cursor)
-        }
-      })
+      insertSnippets(snippets)
     } finally {
       setAssetUploading(false)
     }
@@ -450,13 +513,24 @@ export default function WorkModePage({ config, setConfig, visible }: Props) {
     const files = Array.from(e.dataTransfer?.files || []).filter((f) =>
       f.type.startsWith('image/')
     )
-    if (!files.length) return
-    e.preventDefault()
-    void insertImages(files)
+    if (files.length) {
+      e.preventDefault()
+      void insertImages(files)
+      return
+    }
+    const refPath = e.dataTransfer?.getData(DRAG_FILE_MIME) || ''
+    if (refPath) {
+      e.preventDefault()
+      insertFileRefs([refPath])
+    }
   }
 
   const handleInputDragOver = (e: DragEvent<HTMLTextAreaElement>) => {
-    if (Array.from(e.dataTransfer?.types || []).includes('Files')) e.preventDefault()
+    const types = Array.from(e.dataTransfer?.types || [])
+    if (types.includes('Files') || types.includes(DRAG_FILE_MIME)) {
+      e.preventDefault()
+      e.dataTransfer.dropEffect = 'copy'
+    }
   }
 
   const handleRunNow = () => {
@@ -634,6 +708,8 @@ export default function WorkModePage({ config, setConfig, visible }: Props) {
 
   const activeTab = tabs.find((t) => t.path === activePath)
   const inputFileName = inputPath.split('/').pop() || inputPath
+  const explorerConfig =
+    ws && !config.folderWorkspace ? { ...config, folderWorkspace: ws } : config
 
   return (
     <div className="flex-1 flex overflow-hidden" style={{ display: visible ? 'flex' : 'none' }}>
@@ -692,6 +768,39 @@ export default function WorkModePage({ config, setConfig, visible }: Props) {
         </div>
       ) : (
         <>
+          {/* 最左侧：资源管理器（支持拖拽文件到输入文档引用） */}
+          {explorerOpen ? (
+            <EnvironmentPanel
+              config={explorerConfig}
+              setConfig={setConfig}
+              selectedFiles={selectedFiles}
+              setSelectedFiles={setSelectedFiles}
+              onFileSelect={handleExplorerFileSelect}
+              onSelectedToContext={handleSelectedToContext}
+              webviewActive={webviewActive}
+              setWebviewActive={setWebviewActive}
+              onClose={() => setExplorerOpen(false)}
+              appendToInput={(text) => insertSnippets([text])}
+              refreshKey={explorerRefreshKey}
+              selectedActionLabel="插入引用"
+            />
+          ) : (
+            <button
+              onClick={() => setExplorerOpen(true)}
+              className="shrink-0 border-r flex items-center justify-center px-1 text-[11px] cursor-pointer hover:opacity-70"
+              style={{
+                writingMode: 'vertical-rl',
+                borderColor: 'var(--border)',
+                background: 'var(--bg)',
+                color: 'var(--text-tertiary)',
+                letterSpacing: '2px',
+              }}
+              title="打开资源管理器"
+            >
+              资源管理器
+            </button>
+          )}
+
           {/* 左侧：输入文档 */}
           <aside
             className="shrink-0 border-r relative flex flex-col overflow-hidden"
@@ -857,6 +966,7 @@ export default function WorkModePage({ config, setConfig, visible }: Props) {
                   onPaste={handleInputPaste}
                   onDrop={handleInputDrop}
                   onDragOver={handleInputDragOver}
+                  placeholder="在这里输入编辑要求；从左侧资源管理器拖拽文件到此处可插入引用（图片会作为截图附带）"
                   spellCheck={false}
                   className="flex-1 w-full min-h-0 p-3 text-sm font-mono resize-none outline-none select-text"
                   style={{ background: 'var(--bg)', color: 'var(--text)' }}

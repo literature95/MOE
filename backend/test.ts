@@ -3429,6 +3429,10 @@ async function main(): Promise<void> {
     wmBodies[0].includes('【工作区文件清单】') && wmBodies[0].includes('本次为全量分析'),
     '全量请求注入工作区文件清单并标明全量分析'
   )
+  assert(
+    wmBodies[0].includes('@file:路径') && wmBodies[0].includes('Markdown 图片引用'),
+    '系统提示说明 @file 文件引用与 Markdown 图片引用处理方式'
+  )
   const histAfterRun1 = listWorkHistory(path.join(workWs, 'docs/out.md'))
   assert(
     histAfterRun1.length >= 1 && histAfterRun1[0].reason === 'ai',

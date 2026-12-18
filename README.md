@@ -196,6 +196,7 @@ npm run dev:electron        # 自动 build:backend + build:electron → spawn da
 - 右侧为编辑文档页面：AI 按输入文档自行判断新建/修改工作区中的输出文档（可多个），改动/新建的文档自动出现在顶部标签页，运行结束停在最后一个改动的文档；用户也可手动编辑（约 800ms 自动保存）或点「打开文件」编辑工作区其他文档。
 - AI 只能使用工作区文件类工具（read_file/grep/glob/list_files/write_file/edit_file），**输入文档只读**；运行期间不锁编辑、无取消按钮，左侧再次改动会排队并在当前运行结束后用最新输入重跑一次。
 - **截图输入**：输入框支持粘贴（Ctrl+V）、拖拽图片或点「插入图片」按钮选择图片，图片保存到工作区 `input-assets/` 并在 `input.md` 光标处插入 `![名称](input-assets/xxx.png)`，输入区显示缩略图；运行时仅支持视觉的模型会把引用的本地图片（最多 6 张、单张 ≤5MB）作为多模态内容发给模型，非视觉模型会推送 warning 提示截图不会被识别。
+- **工作模式资源管理器与拖拽引用**：工作模式最左侧集成「资源管理器」面板（复用对话模式同一组件，可拖拽调宽、刷新/折叠/关闭，关闭后左侧竖条可重新打开）；文件树中的文件可直接拖拽到输入文档输入框的光标处插入引用：图片文件插入 `![文件名](路径)`（显示缩略图并作为截图附带），其他文件插入 `@file:路径`（系统提示要求先用 read_file 读取被引用文件）；也可在资源管理器中勾选文件后点「插入引用」批量插入，点击文本文件在右侧标签页打开；AI 改动/新建文件后文件树自动刷新。
 - **自动全量 / 增量分析**：每个输入文档上次成功运行的输入、摘要、修改文件与模式记录在 `~/.moe-agent/work-runs/<sha1>.json`。首次分析、输入未变化的手动重跑、输入改动较大（变化 >500 字符、或 ≤500 但比例较大且 >60 字符）或新增内容包含「重新分析 / 全部重写 / 从头 / 全量」等指令时走**全量**；同一文档只做少量修改时走**增量**，只把本次 diff、上次摘要与上次修改文件列表发给模型，要求只做最小修改；界面提示区显示本轮为「全量」或「增量（仅处理改动）」及原因。
 - **工作区上下文与文档一致性**：运行请求会附带工作区根目录文件清单（排除隐藏项与 `node_modules/.git/dist/build/.moe-agent` 等），系统提示要求先查看清单、优先读取工作区已有原始资料（HTML 快照/文本/Markdown/图片）并以事实为依据、注明来源文件，禁止编造或用「待核实/示意」替代；同一主题优先用 edit_file 更新已有相关文档、不反复新建近义重复文档；删除/改名/替换结论时必须同步修改所有相关现有文档。
 - 每个文件的每次 AI 覆盖、手动保存与恢复前都会先快照旧内容，历史存于 `~/.moe-agent/work-history/`，最多保留最近 20 版；页面右上角「历史版本」可预览并一键恢复。
@@ -421,7 +422,7 @@ function configureDispatcher(config?: { proxy?; connectTimeout?; headersTimeout?
 - **供应链硬化**（对齐 Pi 工程纪律）：直接依赖全部精确锁定（`.npmrc` `save-exact=true`，无 `^`/`~`）；`package-lock.json` 是依赖事实基准；`.npmrc` 另设 `min-release-age=2` 拒绝解析"同日发布"的依赖（npm 11 会提示 Unknown config 属正常，行为仍生效）
 - **lockfile 闸门**：暂存 `package-lock.json` 提交时若无 `MOE_ALLOW_LOCKFILE_CHANGE=1` 环境变量则直接拒绝，依赖变更必须有意识提交
 - **hooks 换行**：`.gitattributes` 强制钩子脚本 LF（`eol=lf`），防止 Windows 检出 CRLF 破坏 `/bin/sh`
-- 仓库已配置版本化 pre-commit 钩子（`scripts/hooks/pre-commit`），提交前自动执行 `check:lockfile` + `check:providers`（seed 与生成产物一致性）+ `build:backend` + 全量测试套件（`test.js` 628 断言 + `verify-tools.js` 286 断言，共 914）+ `check-readme-numbers`（文档断言数门禁，P1-5）
+- 仓库已配置版本化 pre-commit 钩子（`scripts/hooks/pre-commit`），提交前自动执行 `check:lockfile` + `check:providers`（seed 与生成产物一致性）+ `build:backend` + 全量测试套件（`test.js` 629 断言 + `verify-tools.js` 286 断言，共 915）+ `check-readme-numbers`（文档断言数门禁，P1-5）
 - 启用方式（克隆后执行一次）：`git config core.hooksPath scripts/hooks`
 - 目的：杜绝修订记录"全绿"声明与实际测试结果脱节（历史教训见 TURN-BASED-LOOP.md §20 "修复"行）
 
@@ -532,14 +533,14 @@ MOE/
 │   ├── roles.ts            # 内置角色定义
 │   ├── utils/              # contextAnalysis（上下文分析）+ modelConfig（同密钥模型组合并）+ modelName（模型显示名格式化）
 │   ├── hooks/              # useResizablePanel（三处面板拖拽去重）+ useChatStream（流式收发/权限/恢复）
-│   ├── pages/              # ChatPage：模式切换 + 对话编排（流式逻辑在 useChatStream）；WorkModePage：工作模式（输入文档防抖触发 + 截图粘贴/拖拽/插入 + 多标签编辑页 + 排队运行 + 全量/增量提示）
+│   ├── pages/              # ChatPage：模式切换 + 对话编排（流式逻辑在 useChatStream）；WorkModePage：工作模式（资源管理器拖拽引用 + 输入文档防抖触发 + 截图粘贴/拖拽/插入 + 多标签编辑页 + 排队运行 + 全量/增量提示）
 │   └── components/
 │       ├── setup/          # SetupWizard（4 步首向导，从 App 抽出）
 │       ├── chat/           # InputArea / MessageBubble / MemoryRing / WebPreview / PermissionDialog / SessionRestore
 │       ├── work/           # 工作模式：FilePickerModal（工作区文件选择弹窗）+ HistoryDrawer（历史版本预览/恢复侧栏）
 │       ├── workspace/      # EnvironmentPanel（文件树 + 网页工作区，左栏）+ BrowserPanel（内置 WebContentsView，iframe + 文本兜底 + web_fetch 联动）
 │       ├── settings/       # SettingsPanel（Model/Role/Memory/Skill Tab，停靠式右栏 w-[300px]）
-│       ├── FileTree.tsx    # 资源管理器风格文件树（根节点/箭头懒加载/彩色类型图标/右侧选中圆点）
+│       ├── FileTree.tsx    # 资源管理器风格文件树（根节点/箭头懒加载/彩色类型图标/右侧选中圆点/文件行可拖拽引用）
 │       └── FileEditor.tsx
 ├── backend/                # Node.js 后端（全部 TypeScript，tsc in-place 编译）
 │   ├── tsconfig.json       # 后端 TS 编译配置（include backend/**/*.ts，含 vendor/cbor/）
@@ -594,7 +595,7 @@ MOE/
 │   ├── hooks/
 │   │   ├── postSamplingHooks.ts  # T1.3 采样后副动作注册表（记忆提取/摘要/审计，失败隔离）
 │   │   └── nota.ts         # Nota 生命周期钩子：三语义执行器（emit 通知 / serial 决策链 / waterfall 值链）
-│   ├── test.ts             # 后端冒烟测试脚本（628 断言，含工作模式与专家评测测试）
+│   ├── test.ts             # 后端冒烟测试脚本（629 断言，含工作模式与专家评测测试）
 │   ├── verify-tools.ts     # 工具适配验证脚本（286 断言：元数据一致性 + 动态注册 + 落盘 + MCP 端到端）
 │   └── vendor/cbor/        # CBOR 编解码（pi 项目严格 RFC 8949 子集，MIT，零依赖）
 │       ├── encoder.ts

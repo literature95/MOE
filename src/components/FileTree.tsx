@@ -310,7 +310,13 @@ function TreeNodeRow({
     <div
       className="flex items-center h-7 rounded cursor-pointer pr-1 hover:bg-[var(--card-bg)]"
       style={{ paddingLeft: indent, color: 'var(--text)' }}
-      title={path}
+      title={`${path}（可拖拽到输入文档引用）`}
+      draggable
+      onDragStart={(e) => {
+        e.dataTransfer.setData('application/x-moe-work-file', path)
+        e.dataTransfer.setData('text/plain', path)
+        e.dataTransfer.effectAllowed = 'copy'
+      }}
       onClick={() => onSelect(path)}
     >
       <span className="w-5 h-full flex items-center justify-center shrink-0">

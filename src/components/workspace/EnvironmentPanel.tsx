@@ -70,6 +70,10 @@ export interface EnvironmentPanelProps {
   setWebviewActive: Dispatch<SetStateAction<boolean>>
   onClose: () => void
   appendToInput: (text: string) => void
+  /** 外部（如 AI 运行产出文件）触发刷新文件树的递增计数 */
+  refreshKey?: number
+  /** 底部已选文件动作按钮文案（默认「加入上下文」） */
+  selectedActionLabel?: string
 }
 
 export function EnvironmentPanel({
@@ -83,6 +87,8 @@ export function EnvironmentPanel({
   setWebviewActive,
   onClose,
   appendToInput,
+  refreshKey = 0,
+  selectedActionLabel = '加入上下文',
 }: EnvironmentPanelProps) {
   const [tree, setTree] = useState<TreeNode[]>([])
   const [treeLoading, setTreeLoading] = useState(false)
@@ -148,7 +154,7 @@ export function EnvironmentPanel({
       void loadTree()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [config.folderWorkspace, config.workspace, config.workspaceFiles])
+  }, [config.folderWorkspace, config.workspace, config.workspaceFiles, refreshKey])
 
   useEffect(() => {
     if (!menuOpen) return
@@ -538,7 +544,7 @@ export function EnvironmentPanel({
                     className="w-full py-1.5 rounded-lg text-xs text-white"
                     style={{ background: 'var(--accent)' }}
                   >
-                    已选 {selectedFiles.size} 个 → 加入上下文
+                    已选 {selectedFiles.size} 个 → {selectedActionLabel}
                   </button>
                 </div>
               )}
