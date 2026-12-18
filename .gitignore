@@ -18,3 +18,6 @@ dist/
 
 # electron-builder 打包产物
 dist-package/
+
+# 打包时由 scripts/build-launcher.mjs 生成的 C# 启动包装器
+resources/MOE-Agent-Launcher.exe

@@ -11,7 +11,7 @@
     "dev:full": "node scripts/dev-full.mjs",
     "start-backend": "npm run build:backend && node dist/backend/daemon.js --port 8720",
     "build": "npm run build:backend && npm run build:electron && vite build",
-    "dist:win": "npm run build && node scripts/dist-win.mjs",
+    "dist:win": "npm run build && node scripts/build-launcher.mjs && node scripts/dist-win.mjs",
     "generate:providers": "node scripts/generate-providers.mjs",
     "refresh:providers": "node scripts/generate-providers.mjs --refresh",
     "check:providers": "node scripts/generate-providers.mjs --check",

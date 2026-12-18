@@ -12,7 +12,12 @@ extraResources:
   - from: resources/icon.png
     to: icon.png
 extraFiles:
-  # 免安装版启动器：清空 ELECTRON_RUN_AS_NODE / 隔离 TEMP 与 userData / --no-sandbox
+  # 直接启动入口：真正的 Electron 二进制改名为 MOE-Agent-Core.exe，
+  # 这个 C# 包装器占用 "MOE Agent.exe" 名字——双击它时清空 ELECTRON_RUN_AS_NODE、
+  # 隔离 TEMP/APPDATA/userData 到 data/ 并附带 --no-sandbox，再由它启动核心。
+  - from: resources/MOE-Agent-Launcher.exe
+    to: MOE Agent.exe
+  # 可选备用启动脚本（同样清环境/隔离数据/--no-sandbox）
   - from: resources/Start-MOE-Agent.cmd
     to: Start-MOE-Agent.cmd
 asar: true
@@ -22,6 +27,8 @@ asarUnpack:
   - node_modules/undici/**
 win:
   icon: resources/icon.png
+  # 核心 Electron 可执行文件名；'MOE Agent.exe' 留给上面的包装器
+  executableName: MOE-Agent-Core
   target:
     - target: nsis
       arch:
