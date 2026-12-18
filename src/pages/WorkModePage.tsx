@@ -102,6 +102,7 @@ export default function WorkModePage({ config, setConfig, visible }: Props) {
 
   const [inputContent, setInputContent] = useState('')
   const [inputStatus, setInputStatus] = useState<InputStatus>('idle')
+  const [inputTabs, setInputTabs] = useState<string[]>([])
   const [tabs, setTabs] = useState<Tab[]>([])
   const [activePath, setActivePath] = useState('')
   const [runStatus, setRunStatus] = useState<RunStatus>('idle')
@@ -200,7 +201,14 @@ export default function WorkModePage({ config, setConfig, visible }: Props) {
     setTabs([])
     setActivePath('')
     setSelectedFiles(new Set())
+    setInputTabs(inputPathRef.current ? [inputPathRef.current] : [])
   }, [ws])
+
+  // 当前输入文档不在标签列表时自动加入（如首次加载、系统选择器选定）
+  useEffect(() => {
+    if (!inputPath) return
+    setInputTabs((prev) => (prev.includes(inputPath) ? prev : [...prev, inputPath]))
+  }, [ws, inputPath])
 
   // 输入文档中的本地图片引用（用于缩略图预览）
   const inputImageRefs = extractLocalImageRefs(inputContent)
@@ -509,6 +517,7 @@ export default function WorkModePage({ config, setConfig, visible }: Props) {
     }
     setTabs((prev) => prev.map((t) => (affected(t.path) ? { ...t, path: rewrite(t.path) } : t)))
     setActivePath((prev) => rewrite(prev))
+    setInputTabs((prev) => prev.map(rewrite))
     setSelectedFiles((prev) => {
       let changed = false
       const next = new Set<string>()
@@ -548,10 +557,17 @@ export default function WorkModePage({ config, setConfig, visible }: Props) {
       return next.size === prev.size ? prev : next
     })
     if (historyPath && affected(historyPath)) setHistoryPath('')
+    const remainingInputs = inputTabs.filter((p) => !affected(p))
+    setInputTabs(remainingInputs)
     if (inputPathRef.current && affected(inputPathRef.current)) {
-      inputPathRef.current = ''
-      setConfig({ workInputPath: '' })
-      setRunError(`输入文档 ${rel} 已删除，请重新选择输入文档`)
+      const nextInput = remainingInputs[remainingInputs.length - 1] || ''
+      inputPathRef.current = nextInput
+      if (inputTimerRef.current) {
+        clearTimeout(inputTimerRef.current)
+        inputTimerRef.current = null
+      }
+      setConfig({ workInputPath: nextInput })
+      if (!nextInput) setRunError(`输入文档 ${rel} 已删除，请重新选择输入文档`)
     }
   }
 
@@ -678,8 +694,52 @@ export default function WorkModePage({ config, setConfig, visible }: Props) {
     setPicker('')
     if (!ws) return
     if (mode === 'input') {
-      setConfig({ workInputPath: rel })
+      void openInputDoc(rel)
     }
+  }
+
+  /** 打开输入文档标签：加入标签列表并切换，切换前先保存当前输入文档的未落盘改动 */
+  const openInputDoc = async (rel: string) => {
+    const target = rel.replace(/\\/g, '/')
+    setInputTabs((prev) => (prev.includes(target) ? prev : [...prev, target]))
+    if (target === inputPathRef.current) return
+    if (inputTimerRef.current) {
+      clearTimeout(inputTimerRef.current)
+      inputTimerRef.current = null
+      const saved = await saveInput()
+      if (!saved) return
+    }
+    inputPathRef.current = target
+    setConfig({ workInputPath: target })
+  }
+
+  /** 点击输入文档标签切换 */
+  const switchInputTab = (path: string) => {
+    if (path === inputPathRef.current) return
+    void openInputDoc(path)
+  }
+
+  /** 关闭输入文档标签：关闭当前标签时自动切到相邻标签，全部关闭后清空输入文档 */
+  const closeInputTab = async (path: string) => {
+    const closingActive = path === inputPathRef.current
+    if (closingActive && inputTimerRef.current) {
+      clearTimeout(inputTimerRef.current)
+      inputTimerRef.current = null
+      const saved = await saveInput()
+      if (!saved) return
+    }
+    const idx = inputTabs.indexOf(path)
+    const remaining = inputTabs.filter((p) => p !== path)
+    setInputTabs(remaining)
+    if (!closingActive) return
+    const next = remaining[idx] || remaining[idx - 1] || ''
+    inputPathRef.current = next
+    if (!next) {
+      setInputContent('')
+      inputContentRef.current = ''
+      setInputStatus('idle')
+    }
+    setConfig({ workInputPath: next })
   }
 
   /** 切换工作区到 dir：清空右侧标签（旧相对路径失效），并按规则确保 input.md 存在 */
@@ -729,7 +789,7 @@ export default function WorkModePage({ config, setConfig, visible }: Props) {
       try {
         const r = await toWorkspaceRelPath(cur, abs)
         if (r.ok && r.path) {
-          setConfig({ workInputPath: r.path })
+          await openInputDoc(r.path)
           return
         }
       } catch (_e) {
@@ -755,7 +815,6 @@ export default function WorkModePage({ config, setConfig, visible }: Props) {
     setConfig({ workspace: dir, folderWorkspace: dir, workInputPath: base })
   }
 
-  /** 打开编辑文档：Electron 下走系统文件选择器，选定文件不在当前工作区时以文件所在目录作为工作区 */
   const handleRestored = (content: string) => {
     const path = historyPath
     if (!path) return
@@ -770,7 +829,6 @@ export default function WorkModePage({ config, setConfig, visible }: Props) {
   }
 
   const activeTab = tabs.find((t) => t.path === activePath)
-  const inputFileName = inputPath.split('/').pop() || inputPath
   const explorerConfig =
     ws && !config.folderWorkspace ? { ...config, folderWorkspace: ws } : config
 
@@ -886,14 +944,83 @@ export default function WorkModePage({ config, setConfig, visible }: Props) {
               />
             </div>
             <header
-              className="px-3 py-2 border-b shrink-0 flex flex-col gap-1.5"
+              className="border-b shrink-0 flex flex-col"
               style={{ borderColor: 'var(--border)', background: 'var(--bg-secondary)' }}
             >
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                  输入文档
+              {/* 输入文档标签页（与右侧编辑文档标签页样式一致） */}
+              <div className="flex items-center gap-1">
+                <div className="flex-1 flex items-center overflow-x-auto">
+                  {inputTabs.map((path) => (
+                    <div
+                      key={path}
+                      onClick={() => switchInputTab(path)}
+                      className="flex items-center gap-1.5 px-3 py-2 text-xs cursor-pointer border-r shrink-0 max-w-[160px]"
+                      style={{
+                        borderColor: 'var(--border)',
+                        background: path === inputPath ? 'var(--bg)' : 'transparent',
+                        color: path === inputPath ? 'var(--text)' : 'var(--text-tertiary)',
+                      }}
+                      title={path}
+                    >
+                      <span className="truncate">{path.split('/').pop() || path}</span>
+                      {path === inputPath && inputStatus === 'saving' && (
+                        <span
+                          className="w-1.5 h-1.5 rounded-full shrink-0"
+                          style={{ background: 'var(--accent)' }}
+                          title="保存中"
+                        />
+                      )}
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          void closeInputTab(path)
+                        }}
+                        className="p-0.5 rounded hover:opacity-60 shrink-0"
+                        style={{ color: 'var(--text-tertiary)' }}
+                        title="关闭标签"
+                      >
+                        ✕
+                      </button>
+                    </div>
+                  ))}
+                  <button
+                    onClick={() => void chooseInputDoc()}
+                    className="px-2 py-2 text-xs shrink-0 transition-opacity hover:opacity-70"
+                    style={{ color: 'var(--text-secondary)' }}
+                    title="打开输入文档"
+                  >
+                    ＋
+                  </button>
+                </div>
+                <button
+                  onClick={handleRunNow}
+                  disabled={!inputPath || runStatus === 'running'}
+                  className="mr-2 px-2 py-1 rounded text-xs text-white shrink-0 transition-opacity hover:opacity-80"
+                  style={{
+                    background: 'var(--accent)',
+                    opacity: !inputPath || runStatus === 'running' ? 0.5 : 1,
+                  }}
+                >
+                  立即运行
+                </button>
+              </div>
+              {/* 输入文档工具栏与保存状态 */}
+              <div
+                className="flex items-center justify-between gap-2 px-3 py-1.5 border-t"
+                style={{ borderColor: 'var(--border)' }}
+              >
+                <span className="text-[10px] truncate" style={{ color: 'var(--text-tertiary)' }}>
+                  {!inputPath
+                    ? '未选择输入文档'
+                    : inputStatus === 'saving'
+                      ? '保存中…'
+                      : inputStatus === 'saved'
+                        ? '已保存'
+                        : inputStatus === 'error'
+                          ? '保存失败'
+                          : '自动保存，点击「立即运行」启动 AI'}
                 </span>
-                <div className="flex items-center gap-1 flex-wrap justify-end">
+                <div className="flex items-center gap-1 shrink-0">
                   <input
                     ref={imageFileInputRef}
                     type="file"
@@ -921,46 +1048,8 @@ export default function WorkModePage({ config, setConfig, visible }: Props) {
                   >
                     {assetUploading ? '上传中…' : '插入图片'}
                   </button>
-                  <button
-                    onClick={() => void chooseInputDoc()}
-                    className="px-2 py-1 rounded text-xs transition-opacity hover:opacity-70"
-                    style={{ background: 'var(--card-bg)', color: 'var(--text-secondary)' }}
-                  >
-                    {inputPath ? '更换' : '选择'}
-                  </button>
-                  <button
-                    onClick={handleRunNow}
-                    disabled={!inputPath || runStatus === 'running'}
-                    className="px-2 py-1 rounded text-xs text-white transition-opacity hover:opacity-80"
-                    style={{
-                      background: 'var(--accent)',
-                      opacity: !inputPath || runStatus === 'running' ? 0.5 : 1,
-                    }}
-                  >
-                    立即运行
-                  </button>
                 </div>
               </div>
-              {inputPath && (
-                <div className="flex items-center justify-between gap-2">
-                  <span
-                    className="text-xs font-mono truncate"
-                    style={{ color: 'var(--text-tertiary)' }}
-                    title={inputPath}
-                  >
-                    {inputFileName}
-                  </span>
-                  <span className="text-[10px] shrink-0" style={{ color: 'var(--text-tertiary)' }}>
-                    {inputStatus === 'saving'
-                      ? '保存中…'
-                      : inputStatus === 'saved'
-                        ? '已保存'
-                        : inputStatus === 'error'
-                          ? '保存失败'
-                          : '自动保存，点击「立即运行」启动 AI'}
-                  </span>
-                </div>
-              )}
             </header>
             {!inputPath ? (
               <div className="flex-1 flex flex-col items-center justify-center gap-3 px-4 text-center">
