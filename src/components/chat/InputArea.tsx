@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type Dispatch, type SetStateAction, type RefObject } from 'react'
 import { Check, Folder, RotateCw, Send, Globe, Square } from 'lucide-react'
 import { MemoryRing } from './MemoryRing'
+import RichRefInput, { type RichRefInputHandle } from '../work/RichRefInput'
 import { fetchModelList } from '../../api'
 import { type AppConfig, getActiveModel } from '../../store'
 import { upsertModelGroup } from '../../utils/modelConfig'
@@ -31,9 +32,11 @@ export interface InputAreaProps {
   inputText: string
   setInputText: Dispatch<SetStateAction<string>>
   handleSend: () => void
-  handleKeyDown: (e: React.KeyboardEvent<HTMLTextAreaElement>) => void
   streaming: boolean
-  inputRef: RefObject<HTMLTextAreaElement>
+  inputRef: RefObject<RichRefInputHandle>
+  onInsertImages: (files: File[]) => void
+  onInsertRef: (path: string) => void
+  imagePreviews?: Record<string, string>
   config: AppConfig
   setConfig: (c: Partial<AppConfig>) => void
   showModelPicker: boolean
@@ -49,9 +52,11 @@ export function InputArea({
   inputText,
   setInputText,
   handleSend,
-  handleKeyDown,
   streaming,
   inputRef,
+  onInsertImages,
+  onInsertRef,
+  imagePreviews,
   config,
   setConfig,
   showModelPicker,
@@ -240,21 +245,25 @@ export function InputArea({
         <div className="rounded-2xl border" style={{ borderColor: 'var(--border)' }}>
           {/* 输入框区域 */}
           <div className="px-4 pt-3 pb-1">
-            <textarea
+            <RichRefInput
               ref={inputRef}
               value={inputText}
-              onChange={(e) => setInputText(e.target.value)}
-              onKeyDown={handleKeyDown}
-              rows={2}
+              onChange={(v) => setInputText(v)}
+              onInsertImages={onInsertImages}
+              onInsertRef={onInsertRef}
+              onEnter={handleSend}
               placeholder="输入消息，Enter 发送，Shift+Enter 换行"
-              className="w-full text-sm bg-transparent resize-none text-left leading-relaxed focus:outline-none focus:ring-0 focus:border-transparent"
-              style={{
+              wsPath={config.workspace || ''}
+              imagePreviews={imagePreviews}
+              className="relative min-w-0"
+              editorClassName="w-full text-sm bg-transparent resize-none text-left leading-relaxed outline-none select-text overflow-y-auto"
+              editorStyle={{
+                background: 'transparent',
                 color: 'var(--text)',
                 minHeight: '60px',
-                outline: 'none',
-                boxShadow: 'none',
-                border: 'none',
+                maxHeight: '160px',
               }}
+              placeholderClassName="absolute left-0 top-0 right-0 text-sm pointer-events-none"
             />
           </div>
 

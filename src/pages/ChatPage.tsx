@@ -1,11 +1,20 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState, useCallback } from 'react'
 import { useStore } from '../store'
-import { fetchSkills, fetchFileContent, formatCost, formatTokens, type Skill } from '../api'
+import {
+  fetchSkills,
+  fetchFileContent,
+  fetchWorkAsset,
+  formatCost,
+  formatTokens,
+  saveWorkAsset,
+  type Skill,
+} from '../api'
 
 import { Zap, Settings, Globe } from 'lucide-react'
 import WindowChrome from '../components/WindowChrome'
 import FileEditor from '../components/FileEditor'
 import { InputArea } from '../components/chat/InputArea'
+import { type RichRefInputHandle } from '../components/work/RichRefInput'
 import { MessageBubble } from '../components/chat/MessageBubble'
 import { EnvironmentPanel } from '../components/workspace/EnvironmentPanel'
 import { BrowserPanel } from '../components/workspace/BrowserPanel'
@@ -22,6 +31,40 @@ const MemoBrowserPanel = memo(BrowserPanel)
 const MemoSettingsPanel = memo(SettingsPanel)
 const MemoFileEditor = memo(FileEditor)
 
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024
+const LOCAL_IMAGE_RE = /!\[[^\]]*\]\(\s*<?([^)\s>]+)>?(?:\s+["'][^"']*["'])?\s*\)/g
+const FILE_REF_RE = /@file:([^\s]+)/g
+const LOCAL_IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp|bmp|svg|ico)$/i
+
+/** 提取输入文本中的本地图片引用路径（@file:图片 与旧版 Markdown 图片） */
+function extractLocalImageRefs(content: string): string[] {
+  const refs: string[] = []
+  const add = (p: string) => {
+    if (!p || /^(https?:|data:)/i.test(p)) return
+    if (!refs.includes(p)) refs.push(p)
+  }
+  let m: RegExpExecArray | null
+  LOCAL_IMAGE_RE.lastIndex = 0
+  while ((m = LOCAL_IMAGE_RE.exec(content)) !== null) {
+    add(m[1].trim())
+  }
+  const fileRe = new RegExp(FILE_REF_RE.source, 'g')
+  while ((m = fileRe.exec(content)) !== null) {
+    const p = m[1].trim()
+    if (LOCAL_IMAGE_EXT_RE.test(p)) add(p)
+  }
+  return refs
+}
+
+function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(String(reader.result || ''))
+    reader.onerror = () => reject(new Error('读取图片失败'))
+    reader.readAsDataURL(file)
+  })
+}
+
 export default function ChatPage() {
   const store = useStore()
   const { config, setConfig, messages, streaming, resetMessages } = store
@@ -36,7 +79,11 @@ export default function ChatPage() {
   const scrollContainerRef = useRef<HTMLDivElement>(null)
   // 是否贴底跟随（用户上翻查看历史时不再强行拉回底部）
   const stickToBottomRef = useRef(true)
-  const inputRef = useRef<HTMLTextAreaElement>(null)
+  const inputRef = useRef<RichRefInputHandle>(null)
+  const [imageThumbs, setImageThumbs] = useState<Record<string, string>>({})
+  const imageThumbsRef = useRef<Record<string, string>>({})
+  const pendingThumbsRef = useRef<Set<string>>(new Set())
+  imageThumbsRef.current = imageThumbs
 
   const [openFiles, setOpenFiles] = useState<Array<{ path: string; content: string }>>([])
   const [activeFileIndex, setActiveFileIndex] = useState(0)
@@ -100,9 +147,92 @@ export default function ChatPage() {
       .catch(() => {})
   }, [])
 
-  const appendToInput = useCallback((text: string) => {
-    setInputText((prev) => (prev ? prev + '\n\n' : '') + text)
+  // 输入框中的本地图片引用（用于悬停预览小图）
+  const ws = config.workspace || ''
+  const inputImageRefs = extractLocalImageRefs(inputText)
+  const inputImageRefsKey = inputImageRefs.join('|')
+  useEffect(() => {
+    setImageThumbs({})
+    imageThumbsRef.current = {}
+    pendingThumbsRef.current.clear()
+  }, [ws])
+  useEffect(() => {
+    if (!ws || !inputImageRefsKey) return
+    let alive = true
+    for (const ref of inputImageRefsKey.split('|')) {
+      if (!ref || imageThumbsRef.current[ref] !== undefined || pendingThumbsRef.current.has(ref)) {
+        continue
+      }
+      pendingThumbsRef.current.add(ref)
+      fetchWorkAsset(ws, ref)
+        .then((url) => {
+          pendingThumbsRef.current.delete(ref)
+          if (alive) setImageThumbs((prev) => ({ ...prev, [ref]: url }))
+        })
+        .catch(() => {
+          pendingThumbsRef.current.delete(ref)
+        })
+    }
+    return () => {
+      alive = false
+    }
+  }, [ws, inputImageRefsKey])
+
+  /** 在输入框光标处插入若干片段（未聚焦时用最后光标位置，自动处理引用同行与换行） */
+  const appendSnippets = useCallback((snippets: string[]) => {
+    if (!snippets.length) return
+    if (inputRef.current) {
+      inputRef.current.insertSnippets(snippets)
+      return
+    }
+    const allRefs = snippets.every((s) => /^@file:[^\s]+$/.test(s))
+    const block = snippets.join(allRefs ? ' ' : '\n')
+    setInputText((prev) => (prev ? prev + (allRefs ? ' ' : '\n\n') : '') + block)
   }, [])
+
+  const appendToInput = useCallback(
+    (text: string) => {
+      appendSnippets([text])
+    },
+    [appendSnippets]
+  )
+
+  /** 把粘贴/拖入的图片保存到工作区 input-assets/，并在光标处插入 @file: 引用 */
+  const insertImages = useCallback(
+    async (files: File[]) => {
+      const w = config.workspace || ''
+      if (!w) {
+        alert('请先选择工作空间后再插入图片')
+        return
+      }
+      const snippets: string[] = []
+      for (const file of files) {
+        if (!file.type.startsWith('image/')) continue
+        if (file.size > MAX_IMAGE_BYTES) {
+          alert(`图片 ${file.name || ''} 超过 5MB 限制，未插入`)
+          continue
+        }
+        try {
+          const dataUrl = await readFileAsDataUrl(file)
+          const saved = await saveWorkAsset(w, dataUrl, file.name || 'image')
+          if (!saved.ok) {
+            alert(`保存图片失败：${saved.error}`)
+            continue
+          }
+          snippets.push(`@file:${saved.path}`)
+          setImageThumbs((prev) => {
+            const next = { ...prev, [saved.path]: dataUrl }
+            imageThumbsRef.current = next
+            return next
+          })
+        } catch (e: unknown) {
+          alert(`插入图片失败：${e instanceof Error ? e.message : String(e)}`)
+        }
+      }
+      if (snippets.length) appendSnippets(snippets)
+    },
+    [config.workspace, appendSnippets]
+  )
 
   const handleSend = () => {
     // 生成中按 Enter 不发送、也不清空输入框（避免用户输入被静默丢弃）
@@ -111,15 +241,6 @@ export default function ChatPage() {
       stickToBottomRef.current = true
       sendMessage(inputText.trim())
       setInputText('')
-    }
-  }
-
-  const handleKeyDown = (e: React.KeyboardEvent) => {
-    // 中文输入法候选词确认时 Enter 处于 composition 状态，不触发发送（T0.6 IME 修复）
-    if (e.nativeEvent.isComposing) return
-    if (e.key === 'Enter' && !e.shiftKey) {
-      e.preventDefault()
-      handleSend()
     }
   }
 
@@ -174,25 +295,23 @@ export default function ChatPage() {
 
   const handleSelectedToContext = useCallback(() => {
     if (!config.workspace || selectedFiles.size === 0) return
-    const refs = Array.from(selectedFiles)
-      .map((f) => `@file:${f}`)
-      .join(' ')
-    appendToInput(refs)
+    const refs = Array.from(selectedFiles).map((f) => `@file:${f}`)
+    appendSnippets(refs)
     setSelectedFiles(new Set())
-  }, [config.workspace, selectedFiles, appendToInput, setSelectedFiles])
+  }, [config.workspace, selectedFiles, appendSnippets, setSelectedFiles])
 
   const handleEditorSelect = useCallback(
     (_text: string, filePath: string) => {
-      appendToInput(`@file:${filePath}`)
+      appendSnippets([`@file:${filePath}`])
     },
-    [appendToInput]
+    [appendSnippets]
   )
 
   const handleInsertRef = useCallback(
     (path: string) => {
-      appendToInput(`@file:${path}`)
+      appendSnippets([`@file:${path}`])
     },
-    [appendToInput]
+    [appendSnippets]
   )
 
   const handleFileRenamed = useCallback((oldRel: string, newRel: string) => {
@@ -417,9 +536,11 @@ export default function ChatPage() {
                   inputText={inputText}
                   setInputText={setInputText}
                   handleSend={handleSend}
-                  handleKeyDown={handleKeyDown}
                   streaming={streaming}
                   inputRef={inputRef}
+                  onInsertImages={(files) => void insertImages(files)}
+                  onInsertRef={handleInsertRef}
+                  imagePreviews={imageThumbs}
                   config={config}
                   setConfig={setConfig}
                   showModelPicker={showModelPicker}
@@ -479,9 +600,11 @@ export default function ChatPage() {
                       inputText={inputText}
                       setInputText={setInputText}
                       handleSend={handleSend}
-                      handleKeyDown={handleKeyDown}
                       streaming={streaming}
                       inputRef={inputRef}
+                      onInsertImages={(files) => void insertImages(files)}
+                      onInsertRef={handleInsertRef}
+                      imagePreviews={imageThumbs}
                       config={config}
                       setConfig={setConfig}
                       showModelPicker={showModelPicker}

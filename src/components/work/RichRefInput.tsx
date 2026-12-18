@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
   type ClipboardEvent,
+  type CSSProperties,
   type DragEvent,
   type KeyboardEvent,
   type MouseEvent as ReactMouseEvent,
@@ -20,6 +21,8 @@ const stripZeroWidth = (s: string): string => s.split(ZERO_WIDTH).join('')
 export interface RichRefInputHandle {
   /** 在光标处（未聚焦时追加到末尾）插入若干行引用文本 */
   insertSnippets: (snippets: string[]) => void
+  /** 聚焦输入框并把光标放到最后记录的位置 */
+  focus: () => void
 }
 
 interface Props {
@@ -31,6 +34,16 @@ interface Props {
   wsPath?: string
   /** 图片引用 path → data URL，用于悬停预览小图 */
   imagePreviews?: Record<string, string>
+  /** 传入时 Enter 触发该回调（如发送消息），Shift+Enter 仍换行 */
+  onEnter?: () => void
+  /** 外层容器类名（默认填满剩余高度的面板样式） */
+  className?: string
+  /** 可编辑区类名 */
+  editorClassName?: string
+  /** 可编辑区样式（合并覆盖默认样式） */
+  editorStyle?: CSSProperties
+  /** 占位文案类名 */
+  placeholderClassName?: string
 }
 
 function basenameOf(p: string): string {
@@ -220,12 +233,26 @@ function placeCaret(el: HTMLElement, offset: number): void {
 
 /** 支持 @file: 引用以胶囊形式内联显示的内容可编辑输入框（底层值仍为纯文本 @file:路径） */
 export const RichRefInput = forwardRef<RichRefInputHandle, Props>(function RichRefInput(
-  { value, onChange, onInsertImages, onInsertRef, placeholder, wsPath = '', imagePreviews },
+  {
+    value,
+    onChange,
+    onInsertImages,
+    onInsertRef,
+    placeholder,
+    wsPath = '',
+    imagePreviews,
+    onEnter,
+    className,
+    editorClassName,
+    editorStyle,
+    placeholderClassName,
+  },
   ref
 ) {
   const editorRef = useRef<HTMLDivElement | null>(null)
   const valueRef = useRef(value)
   const onChangeRef = useRef(onChange)
+  const onEnterRef = useRef(onEnter)
   const pendingCaretRef = useRef<number | null>(null)
   const lastCaretRef = useRef<number | null>(null)
   const [preview, setPreview] = useState<{ path: string; left: number; top: number } | null>(
@@ -233,6 +260,7 @@ export const RichRefInput = forwardRef<RichRefInputHandle, Props>(function RichR
   )
   valueRef.current = value
   onChangeRef.current = onChange
+  onEnterRef.current = onEnter
 
   // 持续记录输入框内最后一次光标位置（焦点移出到资源管理器后仍可用该位置插入引用）
   useEffect(() => {
@@ -277,6 +305,21 @@ export const RichRefInput = forwardRef<RichRefInputHandle, Props>(function RichR
         pendingCaretRef.current = (before + lead + block).length
         lastCaretRef.current = pendingCaretRef.current
         onChangeRef.current(next)
+      },
+      focus: () => {
+        const el = editorRef.current
+        if (!el) return
+        el.focus()
+        const sel = window.getSelection()
+        const inside =
+          !!sel && sel.rangeCount > 0 && !!sel.anchorNode && el.contains(sel.anchorNode)
+        if (!inside) {
+          const content = valueRef.current
+          const saved = lastCaretRef.current ?? content.length
+          const pos = Math.max(0, Math.min(saved, content.length))
+          lastCaretRef.current = pos
+          placeCaret(el, pos)
+        }
       },
     }),
     []
@@ -344,6 +387,10 @@ export const RichRefInput = forwardRef<RichRefInputHandle, Props>(function RichR
   const handleKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
       e.preventDefault()
+      if (onEnterRef.current && !e.shiftKey) {
+        onEnterRef.current()
+        return
+      }
       insertPlainText('\n')
     }
   }
@@ -459,10 +506,13 @@ export const RichRefInput = forwardRef<RichRefInputHandle, Props>(function RichR
   }
 
   return (
-    <div className="relative flex-1 min-h-0 min-w-0">
+    <div className={className ?? 'relative flex-1 min-h-0 min-w-0'}>
       {!value && (
         <div
-          className="absolute left-3 top-3 right-3 text-sm font-mono pointer-events-none"
+          className={
+            placeholderClassName ??
+            'absolute left-3 top-3 right-3 text-sm font-mono pointer-events-none'
+          }
           style={{ color: 'var(--text-tertiary)' }}
         >
           {placeholder}
@@ -482,12 +532,16 @@ export const RichRefInput = forwardRef<RichRefInputHandle, Props>(function RichR
         onCopy={handleCopy}
         onMouseOver={handleMouseOver}
         onMouseLeave={() => setPreview(null)}
-        className="w-full h-full p-3 text-sm font-mono outline-none select-text overflow-y-auto"
+        className={
+          editorClassName ??
+          'w-full h-full p-3 text-sm font-mono outline-none select-text overflow-y-auto'
+        }
         style={{
           background: 'var(--bg)',
           color: 'var(--text)',
           whiteSpace: 'pre-wrap',
           wordBreak: 'break-word',
+          ...editorStyle,
         }}
       />
       {preview && (
