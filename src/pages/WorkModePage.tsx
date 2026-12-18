@@ -29,6 +29,9 @@ interface Tab {
   content: string
   dirty: boolean
   saving: boolean
+  /** 图片文件预览标签页（不可编辑） */
+  kind?: 'text' | 'image'
+  dataUrl?: string
 }
 
 type RunStatus = 'idle' | 'running' | 'queued' | 'error'
@@ -57,6 +60,7 @@ const LOCAL_IMAGE_RE = /!\[[^\]]*\]\(\s*<?([^)\s>]+)>?(?:\s+["'][^"']*["'])?\s*\
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024
 const IMAGE_ACCEPT = 'image/png,image/jpeg,image/gif,image/webp,image/bmp'
 const IMAGE_FILE_EXT_RE = /\.(png|jpe?g|gif|webp|bmp)$/i
+const PREVIEW_IMAGE_RE = /\.(png|jpe?g|gif|webp|bmp|svg|ico)$/i
 const DRAG_FILE_MIME = 'application/x-moe-work-file'
 
 /** 文件引用文本：图片用 Markdown 图片（会作为截图附带），其他文件用 @file:路径 引用 */
@@ -254,23 +258,46 @@ export default function WorkModePage({ config, setConfig, visible }: Props) {
     }
   }, [])
 
-  // 从磁盘加载/刷新某个输出文档到标签页
+  // 从磁盘加载/刷新某个输出文档到标签页（图片走预览标签页，其余按文本打开）
   const loadTab = useCallback(async (path: string, activate: boolean, wsOverride?: string) => {
     const w = wsOverride || wsRef.current
     if (!w) return
     try {
-      const content = await fetchFileContent(w, path)
       const timer = tabTimersRef.current.get(path)
       if (timer) {
         clearTimeout(timer)
         tabTimersRef.current.delete(path)
       }
+      if (PREVIEW_IMAGE_RE.test(path)) {
+        const dataUrl = await fetchWorkAsset(w, path)
+        setTabs((prev) => {
+          const idx = prev.findIndex((t) => t.path === path)
+          if (idx >= 0) {
+            return prev.map((t, i) =>
+              i === idx
+                ? { ...t, content: '', dirty: false, saving: false, kind: 'image', dataUrl }
+                : t
+            )
+          }
+          return [
+            ...prev,
+            { path, content: '', dirty: false, saving: false, kind: 'image', dataUrl },
+          ]
+        })
+        if (activate) setActivePath(path)
+        return
+      }
+      const content = await fetchFileContent(w, path)
       setTabs((prev) => {
         const idx = prev.findIndex((t) => t.path === path)
         if (idx >= 0) {
-          return prev.map((t, i) => (i === idx ? { ...t, content, dirty: false, saving: false } : t))
+          return prev.map((t, i) =>
+            i === idx
+              ? { ...t, content, dirty: false, saving: false, kind: 'text', dataUrl: undefined }
+              : t
+          )
         }
-        return [...prev, { path, content, dirty: false, saving: false }]
+        return [...prev, { path, content, dirty: false, saving: false, kind: 'text' }]
       })
       if (activate) setActivePath(path)
     } catch (e: unknown) {
@@ -455,12 +482,8 @@ export default function WorkModePage({ config, setConfig, visible }: Props) {
     setSelectedFiles(new Set())
   }
 
-  /** 资源管理器中点击文件：文本文件在右侧标签打开；图片提示拖拽引用 */
+  /** 资源管理器中点击文件：在右侧标签页打开（图片显示预览，文本可编辑） */
   const handleExplorerFileSelect = (path: string) => {
-    if (/\.(png|jpe?g|gif|webp|bmp|svg|ico)$/i.test(path)) {
-      setRunMessage('图片文件：可直接拖拽到输入文档中作为截图引用')
-      return
-    }
     void loadTab(path, true)
   }
 
@@ -1050,56 +1073,96 @@ export default function WorkModePage({ config, setConfig, visible }: Props) {
             )}
 
             {activeTab ? (
-              <>
-                <div
-                  className="px-3 py-1.5 border-b shrink-0 flex items-center justify-between gap-2"
-                  style={{ borderColor: 'var(--border)' }}
-                >
-                  <span
-                    className="text-xs font-mono truncate"
-                    style={{ color: 'var(--text-tertiary)' }}
-                    title={activeTab.path}
+              activeTab.kind === 'image' ? (
+                <>
+                  <div
+                    className="px-3 py-1.5 border-b shrink-0 flex items-center justify-between gap-2"
+                    style={{ borderColor: 'var(--border)' }}
                   >
-                    {activeTab.path}
-                  </span>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <span className="text-[10px]" style={{ color: 'var(--text-tertiary)' }}>
-                      {activeTab.saving
-                        ? '保存中…'
-                        : activeTab.dirty
-                          ? '编辑中…'
-                          : '已自动保存'}
+                    <span
+                      className="text-xs font-mono truncate"
+                      style={{ color: 'var(--text-tertiary)' }}
+                      title={activeTab.path}
+                    >
+                      {activeTab.path}
                     </span>
-                    <button
-                      onClick={() => handleTabSaveNow(activeTab.path)}
-                      className="px-2 py-1 rounded text-xs transition-opacity hover:opacity-70"
-                      style={{ background: 'var(--card-bg)', color: 'var(--text-secondary)' }}
-                    >
-                      保存
-                    </button>
-                    <button
-                      onClick={() => setHistoryPath(activeTab.path)}
-                      className="px-2 py-1 rounded text-xs transition-opacity hover:opacity-70"
-                      style={{ background: 'var(--card-bg)', color: 'var(--text-secondary)' }}
-                    >
-                      历史版本
-                    </button>
+                    <span className="text-[10px] shrink-0" style={{ color: 'var(--text-tertiary)' }}>
+                      图片预览
+                    </span>
                   </div>
-                </div>
-                <textarea
-                  value={activeTab.content}
-                  onChange={(e) => handleTabChange(activeTab.path, e.target.value)}
-                  onKeyDown={(e) => {
-                    if ((e.ctrlKey || e.metaKey) && e.key === 's') {
-                      e.preventDefault()
-                      handleTabSaveNow(activeTab.path)
-                    }
-                  }}
-                  spellCheck={false}
-                  className="flex-1 w-full min-h-0 p-4 text-sm font-mono resize-none outline-none select-text"
-                  style={{ background: 'var(--bg)', color: 'var(--text)' }}
-                />
-              </>
+                  <div
+                    className="flex-1 min-h-0 overflow-auto flex items-center justify-center p-4"
+                    style={{ background: 'var(--bg)' }}
+                  >
+                    {activeTab.dataUrl ? (
+                      <img
+                        src={activeTab.dataUrl}
+                        alt={basenameOf(activeTab.path)}
+                        className="max-w-full max-h-full object-contain rounded"
+                        style={{
+                          border: '1px solid var(--border)',
+                          background: 'var(--bg-secondary)',
+                        }}
+                      />
+                    ) : (
+                      <div className="text-xs" style={{ color: 'var(--text-tertiary)' }}>
+                        图片加载中…
+                      </div>
+                    )}
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div
+                    className="px-3 py-1.5 border-b shrink-0 flex items-center justify-between gap-2"
+                    style={{ borderColor: 'var(--border)' }}
+                  >
+                    <span
+                      className="text-xs font-mono truncate"
+                      style={{ color: 'var(--text-tertiary)' }}
+                      title={activeTab.path}
+                    >
+                      {activeTab.path}
+                    </span>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className="text-[10px]" style={{ color: 'var(--text-tertiary)' }}>
+                        {activeTab.saving
+                          ? '保存中…'
+                          : activeTab.dirty
+                            ? '编辑中…'
+                            : '已自动保存'}
+                      </span>
+                      <button
+                        onClick={() => handleTabSaveNow(activeTab.path)}
+                        className="px-2 py-1 rounded text-xs transition-opacity hover:opacity-70"
+                        style={{ background: 'var(--card-bg)', color: 'var(--text-secondary)' }}
+                      >
+                        保存
+                      </button>
+                      <button
+                        onClick={() => setHistoryPath(activeTab.path)}
+                        className="px-2 py-1 rounded text-xs transition-opacity hover:opacity-70"
+                        style={{ background: 'var(--card-bg)', color: 'var(--text-secondary)' }}
+                      >
+                        历史版本
+                      </button>
+                    </div>
+                  </div>
+                  <textarea
+                    value={activeTab.content}
+                    onChange={(e) => handleTabChange(activeTab.path, e.target.value)}
+                    onKeyDown={(e) => {
+                      if ((e.ctrlKey || e.metaKey) && e.key === 's') {
+                        e.preventDefault()
+                        handleTabSaveNow(activeTab.path)
+                      }
+                    }}
+                    spellCheck={false}
+                    className="flex-1 w-full min-h-0 p-4 text-sm font-mono resize-none outline-none select-text"
+                    style={{ background: 'var(--bg)', color: 'var(--text)' }}
+                  />
+                </>
+              )
             ) : (
               <div className="flex-1 flex flex-col items-center justify-center gap-2 px-4 text-center">
                 <div className="text-sm" style={{ color: 'var(--text-tertiary)' }}>

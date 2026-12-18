@@ -3306,6 +3306,21 @@ async function main(): Promise<void> {
     (assetGet.data as { data_url: string }).data_url.startsWith('data:image/png;base64,'),
     '/api/work/asset 读取图片返回 data URL'
   )
+  fs.writeFileSync(
+    path.join(workWs, 'diagram.svg'),
+    '<svg xmlns="http://www.w3.org/2000/svg"></svg>',
+    'utf-8'
+  )
+  const assetSvg = await dispatch({
+    method: 'GET',
+    path: '/api/work/asset',
+    query: { ws_path: workWs, file_path: 'diagram.svg' },
+    body: null,
+  })
+  assert(
+    (assetSvg.data as { data_url: string }).data_url.startsWith('data:image/svg+xml;base64,'),
+    '/api/work/asset 支持读取 svg 图片用于预览'
+  )
   const assetBad = await dispatch({
     method: 'POST',
     path: '/api/work/asset',

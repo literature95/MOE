@@ -728,7 +728,11 @@ async function dispatch(req: DispatchRequest): Promise<DispatchResult> {
               ? 'image/webp'
               : ext === '.bmp'
                 ? 'image/bmp'
-                : ''
+                : ext === '.svg'
+                  ? 'image/svg+xml'
+                  : ext === '.ico'
+                    ? 'image/x-icon'
+                    : ''
     if (!mime) return { status: 200, data: { ok: false, data_url: '', error: 'not an image' } }
     try {
       const stat = fs.statSync(full)
