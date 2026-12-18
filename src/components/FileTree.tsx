@@ -174,6 +174,7 @@ export default function FileTree({
   wsPath = '',
   loading = false,
   collapseKey = 0,
+  refreshKey = 0,
   onInsertRef,
   insertRefLabel,
   onOpenHistory,
@@ -188,6 +189,8 @@ export default function FileTree({
   wsPath?: string
   loading?: boolean
   collapseKey?: number
+  /** 外部刷新信号（AI 运行结束等）：变化时重新拉取已展开的懒加载子目录 */
+  refreshKey?: number
   onInsertRef?: (path: string) => void
   insertRefLabel?: string
   onOpenHistory?: (path: string) => void
@@ -197,6 +200,9 @@ export default function FileTree({
 }) {
   const [rootOpen, setRootOpen] = useState(true)
   const lastCollapseKey = useRef(collapseKey)
+  // 本地刷新信号：删除/重命名成功后递增，驱动已展开的懒加载子目录重新拉取
+  const [localRefresh, setLocalRefresh] = useState(0)
+  const refreshToken = refreshKey + localRefresh
   const [menu, setMenu] = useState<{
     path: string
     kind: 'file' | 'dir'
@@ -303,6 +309,7 @@ export default function FileTree({
       const oldRel = dialog.path
       setDialog(null)
       onFileRenamed?.(oldRel, r.path)
+      setLocalRefresh((n) => n + 1)
       onTreeChanged?.()
       showNotice('已重命名')
     } catch (e) {
@@ -324,6 +331,7 @@ export default function FileTree({
       const rel = dialog.path
       setDialog(null)
       onFileDeleted?.(rel)
+      setLocalRefresh((n) => n + 1)
       onTreeChanged?.()
       showNotice('已删除')
     } catch (e) {
@@ -391,6 +399,7 @@ export default function FileTree({
                 onToggleSelect={onToggleSelect}
                 onContextMenu={openContext}
                 wsPath={wsPath}
+                refreshToken={refreshToken}
               />
             ))
           )}
@@ -604,6 +613,7 @@ function TreeNodeRow({
   onToggleSelect,
   onContextMenu,
   wsPath,
+  refreshToken,
 }: {
   node: TreeNode
   prefix: string
@@ -613,6 +623,7 @@ function TreeNodeRow({
   onToggleSelect: (path: string) => void
   onContextMenu: (path: string, kind: 'file' | 'dir', x: number, y: number) => void
   wsPath: string
+  refreshToken: number
 }) {
   const [open, setOpen] = useState(false)
   const [children, setChildren] = useState<TreeNode[]>(node.children || [])
@@ -624,6 +635,25 @@ function TreeNodeRow({
   useEffect(() => {
     if (node.children) setChildren(node.children)
   }, [node.children])
+
+  // 刷新信号变化时：已展开的懒加载目录重新拉取子节点，避免删除/重命名/AI 写入后仍显示旧缓存
+  const lastRefreshToken = useRef(refreshToken)
+  useEffect(() => {
+    if (lastRefreshToken.current === refreshToken) return
+    lastRefreshToken.current = refreshToken
+    if (!open || !node.hasChildren || !wsPath) return
+    let alive = true
+    fetchSubTree(wsPath, path)
+      .then((sub) => {
+        if (alive) setChildren(sub)
+      })
+      .catch(() => {
+        /* 目录可能已被删除，交由父级刷新移除该节点 */
+      })
+    return () => {
+      alive = false
+    }
+  }, [refreshToken, open, node.hasChildren, wsPath, path])
 
   const handleToggle = useCallback(async () => {
     if (node.type !== 'dir') return
@@ -691,6 +721,7 @@ function TreeNodeRow({
                 onToggleSelect={onToggleSelect}
                 onContextMenu={onContextMenu}
                 wsPath={wsPath}
+                refreshToken={refreshToken}
               />
             ))}
           </div>

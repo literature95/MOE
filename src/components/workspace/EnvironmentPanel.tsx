@@ -550,6 +550,7 @@ export function EnvironmentPanel({
                     wsPath={config.folderWorkspace}
                     loading={treeLoading}
                     collapseKey={collapseKey}
+                    refreshKey={refreshKey}
                     onInsertRef={onInsertRef}
                     insertRefLabel={insertRefLabel}
                     onOpenHistory={onOpenHistory}
