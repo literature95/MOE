@@ -34,7 +34,7 @@ interface Tab {
 type RunStatus = 'idle' | 'running' | 'queued' | 'error'
 type InputStatus = 'idle' | 'saving' | 'saved' | 'error'
 
-const INPUT_DEBOUNCE_MS = 5000
+const INPUT_SAVE_DEBOUNCE_MS = 600
 const TAB_SAVE_DEBOUNCE_MS = 800
 
 function errMsg(e: unknown): string {
@@ -91,7 +91,7 @@ function readFileAsDataUrl(file: File): Promise<string> {
   })
 }
 
-/** 工作模式：左侧输入文档（停顿 5 秒自动保存并触发 AI），右侧编辑文档多标签页面（自动保存 + 历史版本） */
+/** 工作模式：左侧输入文档（自动保存，点击「立即运行」触发 AI），右侧编辑文档多标签页面（自动保存 + 历史版本） */
 export default function WorkModePage({ config, setConfig, visible }: Props) {
   const ws = config.workspace || ''
   const inputPath = config.workInputPath || ''
@@ -385,21 +385,22 @@ export default function WorkModePage({ config, setConfig, visible }: Props) {
     void startRun()
   }, [startRun])
 
-  const saveInputAndRun = useCallback(async () => {
+  const saveInput = useCallback(async (): Promise<boolean> => {
     const w = wsRef.current
     const ip = inputPathRef.current
-    if (!w || !ip) return
+    if (!w || !ip) return false
     setInputStatus('saving')
     try {
       await saveFileContent(w, ip, inputContentRef.current)
       setInputStatus('saved')
-      setRunError('')
-      triggerRun()
+      setRunError((prev) => (prev.startsWith('保存输入文档失败') ? '' : prev))
+      return true
     } catch (e: unknown) {
       setInputStatus('error')
       setRunError(`保存输入文档失败：${errMsg(e)}`)
+      return false
     }
-  }, [triggerRun])
+  }, [])
 
   const handleInputChange = (value: string) => {
     setInputContent(value)
@@ -408,11 +409,11 @@ export default function WorkModePage({ config, setConfig, visible }: Props) {
     if (inputTimerRef.current) clearTimeout(inputTimerRef.current)
     inputTimerRef.current = setTimeout(() => {
       inputTimerRef.current = null
-      void saveInputAndRun()
-    }, INPUT_DEBOUNCE_MS)
+      void saveInput()
+    }, INPUT_SAVE_DEBOUNCE_MS)
   }
 
-  /** 在输入框光标处插入若干行内容（自动补换行并恢复光标，触发 5 秒防抖保存与运行） */
+  /** 在输入框光标处插入若干行内容（自动补换行并恢复光标，触发自动保存） */
   const insertSnippets = (snippets: string[]) => {
     if (!snippets.length) return
     if (!inputPathRef.current) {
@@ -533,13 +534,14 @@ export default function WorkModePage({ config, setConfig, visible }: Props) {
     }
   }
 
-  const handleRunNow = () => {
+  const handleRunNow = async () => {
     if (inputTimerRef.current) {
       clearTimeout(inputTimerRef.current)
       inputTimerRef.current = null
     }
     if (!inputPath) return
-    void saveInputAndRun()
+    const saved = await saveInput()
+    if (saved) triggerRun()
   }
 
   const handleTabChange = (path: string, value: string) => {
@@ -889,7 +891,7 @@ export default function WorkModePage({ config, setConfig, visible }: Props) {
                         ? '已保存'
                         : inputStatus === 'error'
                           ? '保存失败'
-                          : '停顿 5 秒自动保存并触发 AI（可粘贴截图）'}
+                          : '自动保存，点击「立即运行」启动 AI'}
                   </span>
                 </div>
               )}
@@ -966,7 +968,7 @@ export default function WorkModePage({ config, setConfig, visible }: Props) {
                   onPaste={handleInputPaste}
                   onDrop={handleInputDrop}
                   onDragOver={handleInputDragOver}
-                  placeholder="在这里输入编辑要求；从左侧资源管理器拖拽文件到此处可插入引用（图片会作为截图附带）"
+                  placeholder="在这里输入编辑要求；点击「立即运行」启动 AI；可从左侧资源管理器拖拽文件到此处插入引用（图片会作为截图附带）"
                   spellCheck={false}
                   className="flex-1 w-full min-h-0 p-3 text-sm font-mono resize-none outline-none select-text"
                   style={{ background: 'var(--bg)', color: 'var(--text)' }}

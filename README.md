@@ -191,7 +191,7 @@ npm run dev:electron        # 自动 build:backend + build:electron → spawn da
 ### 3.5 工作模式（输入文档 → AI 改写输出文档）
 
 - 顶部模式栏切换 `对话 | 工作`。
-- 左侧选择一份项目输入文档（其中写明编辑要求），**停顿 5 秒自动保存并触发 AI**；也可点「立即运行」重跑。选择/更换本地工作区时会自动在工作区根目录创建 `input.md`（已存在不覆盖；新建时内容为空文件，旧版未编辑的占位模板会自动清空）并自动设为输入文档。
+- 左侧选择一份项目输入文档（其中写明编辑要求），输入内容**自动保存但不自动触发 AI**，必须点击「立即运行」才保存并启动 AI；运行期间再次点击会排队并在当前运行结束后用最新输入重跑。选择/更换本地工作区时会自动在工作区根目录创建 `input.md`（已存在不覆盖；新建时内容为空文件，旧版未编辑的占位模板会自动清空）并自动设为输入文档。
 - 输入文档与「打开文件」在桌面端直接从**系统文件选择器**选择（`dialog:openFile`）；所选文件不在当前工作区时自动以其所在目录作为工作区（并确保 `input.md` 存在）；未选工作区时工作模式页面内也提供「选择工作区文件夹」入口。
 - 右侧为编辑文档页面：AI 按输入文档自行判断新建/修改工作区中的输出文档（可多个），改动/新建的文档自动出现在顶部标签页，运行结束停在最后一个改动的文档；用户也可手动编辑（约 800ms 自动保存）或点「打开文件」编辑工作区其他文档。
 - AI 只能使用工作区文件类工具（read_file/grep/glob/list_files/write_file/edit_file），**输入文档只读**；运行期间不锁编辑、无取消按钮，左侧再次改动会排队并在当前运行结束后用最新输入重跑一次。
@@ -533,7 +533,7 @@ MOE/
 │   ├── roles.ts            # 内置角色定义
 │   ├── utils/              # contextAnalysis（上下文分析）+ modelConfig（同密钥模型组合并）+ modelName（模型显示名格式化）
 │   ├── hooks/              # useResizablePanel（三处面板拖拽去重）+ useChatStream（流式收发/权限/恢复）
-│   ├── pages/              # ChatPage：模式切换 + 对话编排（流式逻辑在 useChatStream）；WorkModePage：工作模式（资源管理器拖拽引用 + 输入文档防抖触发 + 截图粘贴/拖拽/插入 + 多标签编辑页 + 排队运行 + 全量/增量提示）
+│   ├── pages/              # ChatPage：模式切换 + 对话编排（流式逻辑在 useChatStream）；WorkModePage：工作模式（资源管理器拖拽引用 + 输入文档自动保存/点击立即运行 + 截图粘贴/拖拽/插入 + 多标签编辑页 + 排队运行 + 全量/增量提示）
 │   └── components/
 │       ├── setup/          # SetupWizard（4 步首向导，从 App 抽出）
 │       ├── chat/           # InputArea / MessageBubble / MemoryRing / WebPreview / PermissionDialog / SessionRestore
