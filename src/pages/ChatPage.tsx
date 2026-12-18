@@ -88,7 +88,7 @@ export default function ChatPage() {
   const [openFiles, setOpenFiles] = useState<Array<{ path: string; content: string }>>([])
   const [activeFileIndex, setActiveFileIndex] = useState(0)
   const [selectedFiles, setSelectedFiles] = useState<Set<string>>(new Set())
-  const [webviewActive, setWebviewActive] = useState(false)
+  const [webviewActive, setWebviewActive] = useState(true)
 
   // 文件编辑器面板宽度：右侧拖拽手柄自由调节（仅保留极小下界防止面板拖消失）
   const { width: editorPanelWidth, onResizeStart: onEditorResizeStart } = useResizablePanel({
@@ -280,11 +280,6 @@ export default function ChatPage() {
       setActiveFileIndex(Math.max(0, activeFileIndex - 1))
     }
   }, [openFiles, activeFileIndex])
-
-  // 联网按钮:切换 webview 面板开关
-  const handleToggleWebview = useCallback(() => {
-    setWebviewActive((prev) => !prev)
-  }, [])
 
   const newSession = useCallback(() => {
     // 生成中开新对话：先中止当前流，避免旧 token 写入新会话
@@ -548,8 +543,6 @@ export default function ChatPage() {
                   onOpenEnvironment={openLeftPanel}
                   onOpenSettings={openRightPanel}
                   onStop={handleStop}
-                  webviewActive={webviewActive}
-                  onToggleWebview={handleToggleWebview}
                 />
               </div>
             </div>
@@ -612,8 +605,6 @@ export default function ChatPage() {
                       onOpenEnvironment={openLeftPanel}
                       onOpenSettings={openRightPanel}
                       onStop={handleStop}
-                      webviewActive={webviewActive}
-                      onToggleWebview={handleToggleWebview}
                     />
                   </div>
                 </div>

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type Dispatch, type SetStateAction, type RefObject } from 'react'
-import { Check, Folder, RotateCw, Send, Globe, Square } from 'lucide-react'
+import { Check, Folder, RotateCw, Send, Square } from 'lucide-react'
 import { MemoryRing } from './MemoryRing'
 import RichRefInput, { type RichRefInputHandle } from '../work/RichRefInput'
 import { fetchModelList } from '../../api'
@@ -44,8 +44,6 @@ export interface InputAreaProps {
   onOpenEnvironment: () => void
   onOpenSettings: () => void
   onStop: () => void
-  webviewActive: boolean
-  onToggleWebview: () => void
 }
 
 export function InputArea({
@@ -64,8 +62,6 @@ export function InputArea({
   onOpenEnvironment,
   onOpenSettings,
   onStop,
-  webviewActive,
-  onToggleWebview,
 }: InputAreaProps) {
   const modelPickerRef = useRef<HTMLDivElement>(null)
   const pickerSeq = useRef(0)
@@ -80,12 +76,6 @@ export function InputArea({
   const activeNameKey = activeModel
     ? modelNameKey(activeProvider, activeBaseUrl, activeApiKey, activeModelId)
     : ''
-  const permissionLabels: Record<AppConfig['permissionMode'], string> = {
-    default: '逐条询问',
-    auto: '自动放行',
-    bypass: '全部放行',
-    plan: '计划模式',
-  }
 
   useEffect(() => {
     if (!showModelPicker) return
@@ -280,22 +270,6 @@ export function InputArea({
             </button>
 
             <div className="flex items-center gap-2">
-              {/* 联网按钮:点击切换,激活时背景变紫蓝 rgb(99,102,241) */}
-              <button
-                onClick={onToggleWebview}
-                className="shrink-0 w-8 h-8 rounded-xl transition-all hover:opacity-70 flex items-center justify-center"
-                style={{
-                  background: webviewActive ? 'rgb(99, 102, 241)' : 'var(--bg-secondary)',
-                  color: webviewActive ? '#fff' : 'var(--text-tertiary)',
-                }}
-                title={webviewActive ? '联网已开启(点击关闭)' : '联网已关闭(点击开启)'}
-              >
-                <Globe size={16} />
-              </button>
-
-              {/* 记忆环 */}
-              {config.memoryMode !== 'off' && <MemoryRing sessionId={config.sessionId} />}
-
               {/* 发送 / 停止按钮 */}
               {streaming ? (
                 <button
@@ -341,29 +315,24 @@ export function InputArea({
               })()}
             </span>
           </button>
-          <button
-            onClick={onOpenSettings}
-            className="shrink-0 px-3 py-1.5 rounded-lg text-xs transition-all hover:opacity-70 flex items-center gap-1.5"
-            style={{ background: 'var(--bg-secondary)', color: 'var(--text-tertiary)' }}
-            title="点击打开权限设置"
-          >
-            <span>🔒</span>
-            <span>{permissionLabels[config.permissionMode] || '逐条询问'}</span>
-          </button>
         </div>
 
-        {/* 模型选择 - 靠右 */}
-        <div ref={modelPickerRef} className="relative shrink-0">
-          <button
-            onClick={() => setShowModelPicker(!showModelPicker)}
-            className="px-2.5 py-1.5 rounded-xl text-xs font-medium transition-all flex items-center gap-1"
-            style={{ background: 'var(--bg-secondary)', color: 'var(--text)' }}
-          >
-            <span className="max-w-[120px] truncate">
-              {activeModel ? modelNames[activeNameKey] || formatModelName(activeModel.model) : '未选择'}
-            </span>
-            <span style={{ color: 'var(--text-tertiary)', fontSize: '8px' }}>▼</span>
-          </button>
+        {/* 记忆环 + 模型选择 - 靠右 */}
+        <div className="flex items-center gap-2 shrink-0">
+          {config.memoryMode !== 'off' && <MemoryRing sessionId={config.sessionId} />}
+          <div ref={modelPickerRef} className="relative shrink-0">
+            <button
+              onClick={() => setShowModelPicker(!showModelPicker)}
+              className="px-2.5 py-1.5 rounded-xl text-xs font-medium transition-all flex items-center gap-1"
+              style={{ background: 'var(--bg-secondary)', color: 'var(--text)' }}
+            >
+              <span className="max-w-[120px] truncate">
+                {activeModel
+                  ? modelNames[activeNameKey] || formatModelName(activeModel.model)
+                  : '未选择'}
+              </span>
+              <span style={{ color: 'var(--text-tertiary)', fontSize: '8px' }}>▼</span>
+            </button>
           {showModelPicker && (
             <div
               className="absolute bottom-full right-0 mb-2 w-64 rounded-2xl border shadow-xl overflow-hidden max-h-80 overflow-y-auto"
@@ -432,6 +401,7 @@ export function InputArea({
               </div>
             </div>
           )}
+          </div>
         </div>
       </div>
     </div>

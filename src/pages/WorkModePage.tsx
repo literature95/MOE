@@ -121,7 +121,7 @@ export default function WorkModePage({ config, setConfig, visible }: Props) {
   const [imageThumbs, setImageThumbs] = useState<Record<string, string>>({})
   const [explorerOpen, setExplorerOpen] = useState(true)
   const [selectedFiles, setSelectedFiles] = useState<Set<string>>(new Set())
-  const [webviewActive, setWebviewActive] = useState(false)
+  const [webviewActive, setWebviewActive] = useState(true)
   const [explorerRefreshKey, setExplorerRefreshKey] = useState(0)
 
   const inputContentRef = useRef('')
