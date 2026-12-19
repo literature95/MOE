@@ -1134,3 +1134,272 @@ export async function fetchWorkAsset(wsPath: string, filePath: string): Promise<
   if (!data.ok || !data.data_url) throw new Error(data.error || '读取图片失败')
   return data.data_url
 }
+
+// ============ 自治任务（Mission）：目标 + 验收合同 → 持续自动完成 ============
+
+export type MissionStatus =
+  | 'draft'
+  | 'active'
+  | 'running'
+  | 'waiting'
+  | 'needs_user'
+  | 'paused'
+  | 'done'
+  | 'blocked'
+  | 'failed'
+
+export interface MissionGateResult {
+  ok: boolean
+  exitCode: number | null
+  outputTail: string
+  at: string
+  durationMs?: number
+  frozenViolation?: string
+}
+
+export interface MissionGate {
+  id: string
+  command: string
+  cwd?: string
+  timeoutMs?: number
+  retries?: number
+  frozenPaths?: string[]
+  frozenSnapshot?: Record<string, string>
+  consecutiveFailures?: number
+  lastResult?: MissionGateResult
+}
+
+export interface MissionAcceptance {
+  outcome: string
+  verification: string
+  constraints?: string
+  boundaries?: string
+  stopWhen?: string
+  gates: MissionGate[]
+  judge: boolean
+}
+
+export interface MissionSchedule {
+  kind: 'once' | 'interval' | 'cron' | 'self-paced'
+  at?: string
+  everyMs?: number
+  cron?: string
+  minIntervalMs?: number
+  maxIntervalMs?: number
+}
+
+export interface MissionBudget {
+  maxTurns: number
+  maxTokens?: number
+  maxCostUsd?: number
+  deadline?: string
+}
+
+export interface MissionEscalation {
+  id: string
+  kind: 'credential' | 'decision' | 'payment' | 'human_action' | 'blocked'
+  question: string
+  tried: string[]
+  steps: string[]
+  blocking: boolean
+  createdAt: string
+  resolvedAt?: string
+  answer?: string
+}
+
+export interface MissionVerdict {
+  verdict: 'done' | 'continue' | 'wait' | 'needs_user' | 'blocked'
+  reason: string
+  at: string
+  failOpen?: boolean
+}
+
+export interface MissionLLMRequest {
+  provider: string
+  base_url?: string
+  api_key?: string
+  model: string
+  temperature?: number
+  max_tokens?: number
+}
+
+export interface Mission {
+  id: string
+  expertId?: string
+  title: string
+  objective: string
+  acceptance: MissionAcceptance
+  schedule: MissionSchedule
+  budget: MissionBudget
+  permissionTier: 'readonly' | 'workspace' | 'full'
+  workspace?: string
+  llm?: MissionLLMRequest
+  status: MissionStatus
+  turnsUsed: number
+  subgoals: string[]
+  artifacts: string[]
+  escalation?: MissionEscalation
+  notepad: Record<string, string>
+  lastReply?: string
+  lastVerdict?: MissionVerdict
+  selfPaceMs?: number
+  lastDigest?: string
+  pausedReason?: string
+  createdAt: string
+  updatedAt: string
+  lastRunAt?: string
+  nextRunAt?: string
+  doneAt?: string
+}
+
+export interface MissionEvent {
+  at?: string
+  type: string
+  [key: string]: unknown
+}
+
+export interface MissionInboxItem {
+  mission_id: string
+  title: string
+  status: MissionStatus
+  escalation: MissionEscalation
+}
+
+export interface CreateMissionRequest {
+  objective: string
+  title?: string
+  expert_id?: string
+  acceptance?: Omit<Partial<MissionAcceptance>, 'gates'> & {
+    gates?: Array<string | Partial<MissionGate>>
+  }
+  schedule?: MissionSchedule
+  budget?: Partial<MissionBudget>
+  permission_tier?: 'readonly' | 'workspace' | 'full'
+  workspace?: string
+  llm?: MissionLLMRequest
+  subgoals?: string[]
+  draft?: boolean
+}
+
+export async function fetchMissions(): Promise<Mission[]> {
+  const data = await request<{ missions?: Mission[] }>('GET', '/api/missions')
+  return data.missions || []
+}
+
+export async function createMission(input: CreateMissionRequest): Promise<Mission> {
+  const data = await request<{ ok?: boolean; mission?: Mission; error?: string }>(
+    'POST',
+    '/api/missions',
+    {
+      body: input,
+    }
+  )
+  if (!data.ok || !data.mission) throw new Error(data.error || '创建任务失败')
+  return data.mission
+}
+
+export async function draftMissionContract(
+  objective: string,
+  opts?: { workspace?: string; llm?: MissionLLMRequest }
+): Promise<{ contract: MissionAcceptance; drafted: boolean; error?: string }> {
+  const data = await request<{
+    ok?: boolean
+    contract?: MissionAcceptance
+    drafted?: boolean
+    error?: string
+  }>('POST', '/api/missions/draft-contract', {
+    body: { objective, workspace: opts?.workspace, llm: opts?.llm },
+  })
+  if (!data.ok || !data.contract) throw new Error(data.error || '生成验收合同失败')
+  return { contract: data.contract, drafted: !!data.drafted, error: data.error }
+}
+
+export async function fetchMission(
+  id: string
+): Promise<{ mission: Mission; events: MissionEvent[] }> {
+  const data = await request<{ mission?: Mission; events?: MissionEvent[]; error?: string }>(
+    'GET',
+    `/api/missions/${encodeURIComponent(id)}`
+  )
+  if (!data.mission) throw new Error(data.error || '任务不存在')
+  return { mission: data.mission, events: data.events || [] }
+}
+
+export async function patchMission(
+  id: string,
+  patch: Partial<CreateMissionRequest> & { subgoals?: string[] }
+): Promise<Mission> {
+  const data = await request<{ ok?: boolean; mission?: Mission; error?: string }>(
+    'PATCH',
+    `/api/missions/${encodeURIComponent(id)}`,
+    { body: patch }
+  )
+  if (!data.ok || !data.mission) throw new Error(data.error || '更新任务失败')
+  return data.mission
+}
+
+export async function deleteMission(id: string): Promise<void> {
+  await request('DELETE', `/api/missions/${encodeURIComponent(id)}`)
+}
+
+async function missionAction(
+  id: string,
+  action: 'activate' | 'pause' | 'resume' | 'respond' | 'run-now',
+  body?: unknown
+): Promise<{ mission?: Mission; ran?: boolean; skipped?: string }> {
+  const data = await request<{
+    ok?: boolean
+    mission?: Mission
+    ran?: boolean
+    skipped?: string
+    error?: string
+  }>('POST', `/api/missions/${encodeURIComponent(id)}/${action}`, { body: body ?? {} })
+  if (data.ok === false) throw new Error(data.error || `操作失败：${action}`)
+  return { mission: data.mission, ran: data.ran, skipped: data.skipped }
+}
+
+export async function activateMission(id: string): Promise<Mission | undefined> {
+  return (await missionAction(id, 'activate')).mission
+}
+
+export async function pauseMission(id: string, reason?: string): Promise<Mission | undefined> {
+  return (await missionAction(id, 'pause', { reason })).mission
+}
+
+export async function resumeMission(id: string): Promise<Mission | undefined> {
+  return (await missionAction(id, 'resume')).mission
+}
+
+export async function respondMission(id: string, answer: string): Promise<Mission | undefined> {
+  return (await missionAction(id, 'respond', { answer })).mission
+}
+
+export async function runMissionNow(
+  id: string
+): Promise<{ ran: boolean; skipped: string; mission?: Mission }> {
+  const r = await missionAction(id, 'run-now')
+  return { ran: !!r.ran, skipped: r.skipped || '', mission: r.mission }
+}
+
+/** 外部事件触发任务（webhook / 定时外部系统回调） */
+export async function triggerMission(
+  id: string,
+  input: { event?: string; payload?: unknown; source?: string } = {}
+): Promise<{ ok: boolean; queued?: boolean; error?: string; mission?: Mission }> {
+  const data = await request<{ ok?: boolean; queued?: boolean; error?: string; mission?: Mission }>(
+    'POST',
+    `/api/missions/${encodeURIComponent(id)}/trigger`,
+    { body: input }
+  )
+  return {
+    ok: data.ok !== false,
+    queued: !!data.queued,
+    error: data.error ? String(data.error) : undefined,
+    mission: data.mission,
+  }
+}
+
+export async function fetchMissionInbox(): Promise<MissionInboxItem[]> {
+  const data = await request<{ inbox?: MissionInboxItem[] }>('GET', '/api/inbox')
+  return data.inbox || []
+}

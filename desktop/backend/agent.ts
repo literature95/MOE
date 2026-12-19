@@ -9,7 +9,6 @@ import {
   savePlanFile,
   EXIT_PLAN_MODE_TOOL_NAME,
 } from './tools/plan-mode'
-import { createAgentTool } from './tools/agent-tool'
 import type { PlanModeState } from './tools/plan-mode'
 import { estimateTokens } from './models/tokens'
 import { isContextLengthError, applyToolResultBudget } from './store/compaction'
@@ -483,6 +482,10 @@ export class TurnAgent {
       tools = [...tools, planTools.enterPlanModeTool, planTools.exitPlanModeTool]
     }
     if (options.agentTool) {
+      // 延迟加载：打破 agent → agent-tool → forked-agent → permissions → registry 的循环依赖
+      // （daemon 从 missions/runner 进入时 registry 会被权限模块提前加载，顶层导入 agent-tool 会拿到未初始化导出）
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const { createAgentTool } = require('./tools/agent-tool') as typeof import('./tools/agent-tool')
       // §13 子 agent：父工具集（当前列表不含 agent 自身）+ 父 LLM 配置 + 压缩器透传
       const agentTool = createAgentTool({
         llm: {

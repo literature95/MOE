@@ -8,7 +8,7 @@ import type { LLMMessage, ToolDef as LLMToolDef } from './models/llm'
 import { recordUsage, recordSessionUsage, getSessionUsage, loadSessionUsage } from './models/usage'
 import type { LLMUsage } from './models/llm'
 import type { SessionUsageSummary } from './types'
-import { loadSkillsFromDir, matchTriggers, buildSystemPrompt, buildExpertSystemPrompt } from './skills/manager'
+import { loadAllSkills, matchTriggers, buildSystemPrompt, buildExpertSystemPrompt } from './skills/manager'
 import type { Skill } from './skills/manager'
 import { getExpert, evolveExpert } from './experts/manager'
 import { loadMessages, toUsageInfo } from './store/memory'
@@ -26,7 +26,6 @@ import { setSkillLLMConfig } from './tools/skill-tool'
 import { recallMemories, buildMemoryInjection } from './store/memdir'
 import { runTurn, isRetryableError, retryBackoffMs } from './agent'
 import type { AgentLoopConfig } from './types'
-import { getSkillsDir } from './paths'
 import { estimateTokens } from './models/tokens'
 import { isContextLengthError, applyToolResultBudget } from './store/compaction'
 import { createPermissionHook, getPermissionManager } from './permissions'
@@ -227,8 +226,7 @@ async function* streamChat(
     )
   } else {
     // 加载技能 + 匹配 triggers（旧模式：技能作为按需工具，仅未启用专家时生效）
-    const rootSkills = getSkillsDir()
-    const allSkills: Skill[] = fs.existsSync(rootSkills) ? loadSkillsFromDir(rootSkills) : []
+    const allSkills: Skill[] = loadAllSkills()
     const autoActivated = matchTriggers(message, allSkills)
     const mergedNames = [...new Set([...activeSkillNames, ...autoActivated])]
     for (const s of allSkills) {

@@ -4,11 +4,11 @@
 // allowed-tools 声明白名单 + skill_* 递归防护改为运行时拒绝（beforeToolCall），而非从 prompt 移除
 // LLM 配置由主会话在开流前通过 setSkillLLMConfig 注入（chat/agent 链路共用）
 import fs from 'fs'
-import { loadSkillsFromDir } from '../skills/manager'
+import { loadSkillsFromDir, loadAllSkills } from '../skills/manager'
 import type { Skill } from '../skills/manager'
 import { ALL_TOOLS, getAllTools, registerTool, unregisterTool } from './registry'
 import type { ToolDef } from './workspace'
-import { getSkillsDir } from '../paths'
+import { getSkillsDir, getUserSkillsDir } from '../paths'
 import { runForkedAgent } from '../forked-agent'
 
 export interface SkillLLMConfig {
@@ -104,16 +104,35 @@ function makeSkillTool(s: Skill): ToolDef {
  * force=true 强制重建（测试恢复真实目录用）。
  */
 export function syncSkillTools(dir?: string, force = false): void {
-  const d = dir ?? getSkillsDir()
+  const d = dir ?? `${getSkillsDir()}|${getUserSkillsDir()}`
   let mtime = 0
-  try {
-    mtime = fs.statSync(d).mtimeMs
-  } catch {
-    mtime = 0
+  if (dir) {
+    try {
+      mtime = fs.statSync(dir).mtimeMs
+    } catch {
+      mtime = 0
+    }
+  } else {
+    // 合并目录：取内置目录、用户目录及其一级技能子目录的最大 mtime（SKILL.md 修改会刷新子目录 mtime）
+    for (const root of [getSkillsDir(), getUserSkillsDir()]) {
+      try {
+        mtime = Math.max(mtime, fs.statSync(root).mtimeMs)
+        for (const e of fs.readdirSync(root, { withFileTypes: true })) {
+          if (!e.isDirectory()) continue
+          try {
+            mtime = Math.max(mtime, fs.statSync(`${root}/${e.name}`).mtimeMs)
+          } catch {
+            /* 忽略 */
+          }
+        }
+      } catch {
+        /* 目录不存在 */
+      }
+    }
   }
   const cached = _cache.get(d)
   if (!force && cached && cached.mtimeMs === mtime) return
-  const tools = loadSkillsFromDir(d).map(makeSkillTool)
+  const tools = (dir ? loadSkillsFromDir(dir) : loadAllSkills()).map(makeSkillTool)
   _cache.set(d, { mtimeMs: mtime, tools })
   // 卸载本目录上次注册的技能工具（仅本目录，不影响其他目录的注册）
   const prev = _registeredByDir.get(d)

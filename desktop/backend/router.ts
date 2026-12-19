@@ -21,8 +21,7 @@ import { listProviders } from './models/providers'
 import { getUsage } from './models/usage'
 import { fetchProviderModels } from './models/model-list'
 import { getLLM } from './models/llm'
-import { loadSkillsFromDir } from './skills/manager'
-import { getSkillsDir } from './paths'
+import { loadAllSkills } from './skills/manager'
 import {
   listExperts,
   compileExpertFromSkill,
@@ -56,6 +55,26 @@ import {
   WORK_INPUT_ASSETS_DIR,
   WORK_INPUT_FILE,
 } from './work'
+import {
+  listMissions,
+  loadMission,
+  createMission,
+  updateMission,
+  deleteMission,
+  readEvents,
+} from './missions/store'
+import type { UpdateMissionPatch } from './missions/store'
+import {
+  activateMission,
+  pauseMission,
+  resumeMission,
+  respondEscalation,
+  runMissionNow,
+  triggerMission,
+} from './missions/runner'
+import { draftContract } from './missions/judge'
+import { resolveLLMFromConfig } from './missions/llm'
+import type { MissionLLM } from './missions/types'
 
 // ===== workspace 目录树辅助 =====
 
@@ -242,8 +261,7 @@ async function dispatch(req: DispatchRequest): Promise<DispatchResult> {
   }
 
   if (p === '/api/skills' && method === 'GET') {
-    const rootSkills = getSkillsDir()
-    const allSkills = fs.existsSync(rootSkills) ? loadSkillsFromDir(rootSkills) : []
+    const allSkills = loadAllSkills()
     return {
       status: 200,
       data: {
@@ -984,6 +1002,156 @@ async function dispatch(req: DispatchRequest): Promise<DispatchResult> {
 
   if (p === '/api/permissions' && method === 'GET') {
     return { status: 200, data: { rules: getPermissionManager().getRules() } }
+  }
+
+  // ===== 自治任务（Mission）：目标 + 验收合同 → 持续自动完成 =====
+  if (p === '/api/missions' && method === 'GET') {
+    return { status: 200, data: { missions: listMissions() } }
+  }
+
+  if (p === '/api/missions' && method === 'POST') {
+    const b = (body || {}) as Record<string, unknown>
+    try {
+      const m = createMission({
+        objective: String(b.objective || ''),
+        title: b.title ? String(b.title) : undefined,
+        expertId: b.expert_id ? String(b.expert_id) : b.expertId ? String(b.expertId) : undefined,
+        acceptance: b.acceptance,
+        schedule: b.schedule,
+        budget: b.budget,
+        permissionTier: b.permission_tier ?? b.permissionTier,
+        workspace: b.workspace ? String(b.workspace) : undefined,
+        llm: (b.llm as MissionLLM | undefined) || undefined,
+        subgoals: Array.isArray(b.subgoals) ? b.subgoals.map(String) : undefined,
+        draft: b.draft === true,
+      })
+      return { status: 200, data: { ok: true, mission: m } }
+    } catch (e) {
+      return { status: 200, data: { ok: false, error: String((e as Error).message || e) } }
+    }
+  }
+
+  if (p === '/api/missions/draft-contract' && method === 'POST') {
+    const b = (body || {}) as { objective?: string; workspace?: string; llm?: MissionLLM }
+    const objective = String(b.objective || '').trim()
+    if (!objective) return { status: 200, data: { ok: false, error: 'objective is required' } }
+    const llm = b.llm
+      ? {
+          provider: b.llm.provider || 'openai',
+          base_url: b.llm.base_url || '',
+          api_key: b.llm.api_key || '',
+          model: b.llm.model || '',
+          temperature: 0.2,
+        }
+      : resolveLLMFromConfig()
+    const r = await draftContract(objective, llm, b.workspace)
+    return {
+      status: 200,
+      data: { ok: true, contract: r.contract, drafted: r.drafted, error: r.error || '' },
+    }
+  }
+
+  if (p === '/api/inbox' && method === 'GET') {
+    const inbox = listMissions()
+      .filter((m) => m.escalation && !m.escalation.resolvedAt)
+      .map((m) => ({
+        mission_id: m.id,
+        title: m.title,
+        status: m.status,
+        escalation: m.escalation,
+      }))
+    return { status: 200, data: { inbox } }
+  }
+
+  // 通用入站 webhook：外部系统 POST { mission_id, event, payload, source } → 触发对应任务立即执行
+  if (p === '/api/webhook' && method === 'POST') {
+    const b = (body || {}) as {
+      mission_id?: string
+      missionId?: string
+      event?: string
+      payload?: unknown
+      source?: string
+    }
+    const mid = String(b.mission_id || b.missionId || '').trim()
+    if (!mid) return { status: 200, data: { ok: false, error: 'mission_id is required' } }
+    const r = triggerMission(mid, { event: b.event, payload: b.payload, source: b.source || 'webhook' })
+    return { status: r.ok ? 200 : 404, data: r }
+  }
+
+  const missionMatch = p.match(/^\/api\/missions\/([^/]+)(?:\/([a-z-]+))?$/)
+  if (missionMatch) {
+    const mid = decodeURIComponent(missionMatch[1])
+    const action = missionMatch[2] || ''
+    const m = loadMission(mid)
+    if (!m) return { status: 404, data: { ok: false, error: 'mission not found' } }
+
+    if (!action && method === 'GET') {
+      return { status: 200, data: { mission: m, events: readEvents(mid, 300) } }
+    }
+
+    if (!action && method === 'PATCH') {
+      const b = (body || {}) as Record<string, unknown>
+      const patch: UpdateMissionPatch = {}
+      if (b.title !== undefined) patch.title = String(b.title)
+      if (b.objective !== undefined) patch.objective = String(b.objective)
+      if (b.expert_id !== undefined) patch.expertId = b.expert_id ? String(b.expert_id) : null
+      if (b.expertId !== undefined) patch.expertId = b.expertId ? String(b.expertId) : null
+      if (b.acceptance !== undefined) patch.acceptance = b.acceptance
+      if (b.schedule !== undefined) patch.schedule = b.schedule
+      if (b.budget !== undefined) patch.budget = b.budget
+      if (b.permission_tier !== undefined) patch.permissionTier = b.permission_tier
+      if (b.permissionTier !== undefined) patch.permissionTier = b.permissionTier
+      if (b.workspace !== undefined) patch.workspace = b.workspace ? String(b.workspace) : null
+      if (b.llm !== undefined) patch.llm = (b.llm as MissionLLM) || null
+      if (Array.isArray(b.subgoals)) patch.subgoals = b.subgoals.map(String)
+      const updated = updateMission(mid, patch)
+      return { status: 200, data: { ok: true, mission: updated } }
+    }
+
+    if (!action && method === 'DELETE') {
+      if (m.status === 'running') pauseMission(mid, 'deleted')
+      deleteMission(mid)
+      return { status: 200, data: { ok: true } }
+    }
+
+    if (action === 'events' && method === 'GET') {
+      const limit = Number(q.limit) || 300
+      return { status: 200, data: { events: readEvents(mid, limit) } }
+    }
+
+    if (action === 'activate' && method === 'POST') {
+      return { status: 200, data: { ok: true, mission: activateMission(mid) } }
+    }
+
+    if (action === 'pause' && method === 'POST') {
+      const b = (body || {}) as { reason?: string }
+      return { status: 200, data: { ok: true, mission: pauseMission(mid, b.reason || 'paused by user') } }
+    }
+
+    if (action === 'resume' && method === 'POST') {
+      return { status: 200, data: { ok: true, mission: resumeMission(mid) } }
+    }
+
+    if (action === 'respond' && method === 'POST') {
+      const b = (body || {}) as { answer?: string }
+      return { status: 200, data: { ok: true, mission: respondEscalation(mid, String(b.answer || '')) } }
+    }
+
+    if (action === 'run-now' && method === 'POST') {
+      const r = await runMissionNow(mid)
+      return {
+        status: 200,
+        data: { ok: true, ran: r.ran, skipped: r.skipped || '', mission: r.mission || loadMission(mid) },
+      }
+    }
+
+    if (action === 'trigger' && method === 'POST') {
+      const b = (body || {}) as { event?: string; payload?: unknown; source?: string }
+      const r = triggerMission(mid, { event: b.event, payload: b.payload, source: b.source || 'webhook' })
+      return { status: 200, data: r }
+    }
+
+    return { status: 404, data: { ok: false, error: 'unknown mission action' } }
   }
 
   // 404

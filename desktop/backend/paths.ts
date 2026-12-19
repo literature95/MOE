@@ -3,6 +3,7 @@
 // 直接用 path.join(__dirname, '..', 'skills') 会解析到 dist/skills（不存在）。
 // 改为向上查找 package.json 定位项目根，与编译输出深度解耦。
 import fs from 'fs'
+import os from 'os'
 import path from 'path'
 
 /**
@@ -41,4 +42,13 @@ export function getSkillsDir(): string {
   const packagedResources = process.env.MOE_RESOURCES_PATH
   if (packagedResources) return path.join(packagedResources, 'skills')
   return path.join(getProjectRoot(), 'skills')
+}
+
+/**
+ * 用户技能目录（可写）：skill_manage / skill_install 创建或安装的技能放这里，
+ * 与内置 skills/ 目录合并加载（同名时用户目录覆盖内置），升级/重装应用不丢失。
+ * MOE_USER_SKILLS_DIR 可覆盖（测试隔离）。
+ */
+export function getUserSkillsDir(): string {
+  return process.env.MOE_USER_SKILLS_DIR || path.join(os.homedir(), '.moe-agent', 'skills')
 }

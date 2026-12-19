@@ -87,6 +87,7 @@ export type ToolCategory =
   | 'system'
   | 'mcp'
   | 'skill'
+  | 'mission'
 
 export interface ToolDef {
   name: string

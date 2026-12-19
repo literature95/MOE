@@ -5,7 +5,6 @@ declare global {
   interface Window {
     electronAPI?: ElectronAPI
   }
-
 }
 
 interface WebviewNavData {
@@ -89,13 +88,7 @@ interface ElectronMenu {
 }
 
 type UpdaterState =
-  | 'idle'
-  | 'checking'
-  | 'available'
-  | 'not-available'
-  | 'downloading'
-  | 'downloaded'
-  | 'error'
+  'idle' | 'checking' | 'available' | 'not-available' | 'downloading' | 'downloaded' | 'error'
 
 interface UpdaterStatus {
   state: UpdaterState
@@ -119,6 +112,31 @@ interface ElectronWindowControls {
   onStateChange(cb: (isMaximized: boolean) => void): () => void
 }
 
+interface AutoStartResult {
+  ok: boolean
+  enabled: boolean
+  supported: boolean
+  detail?: string
+  error?: string
+}
+
+interface ElectronAutoStart {
+  get(): Promise<AutoStartResult>
+  set(enabled: boolean): Promise<AutoStartResult>
+}
+
+interface BackgroundServiceStatus {
+  running: boolean
+  pid?: number
+  mode?: string
+  port?: number
+  startedAt?: string
+}
+
+interface ElectronService {
+  status(): Promise<BackgroundServiceStatus>
+}
+
 interface ElectronConstants {
   ZOOM_MIN: number
   ZOOM_MAX: number
@@ -137,6 +155,8 @@ interface ElectronAPI {
   window?: ElectronWindowControls
   menu?: ElectronMenu
   updater?: ElectronUpdater
+  autoStart?: ElectronAutoStart
+  service?: ElectronService
   api?: ElectronApi
   webview?: ElectronWebview
   constants?: ElectronConstants

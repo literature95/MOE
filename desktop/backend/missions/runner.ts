@@ -1,0 +1,688 @@
+// MissionRunner：自治专家循环（跑一轮 → 确定性 Gate → Judge 判定 → 继续/停/升级）
+// 复用 runTurn（独立会话，不污染聊天），状态与事件流落盘，可重启恢复
+import fs from 'fs'
+import path from 'path'
+import crypto from 'crypto'
+import { runTurn } from '../agent'
+import { getAllTools } from '../tools/registry'
+import { createPermissionHook, getPermissionManager, respondPermission } from '../permissions'
+import { getExpert } from '../experts/manager'
+import { buildExpertSystemPrompt } from '../skills/manager'
+import type { AgentEvent, AgentLoopConfig, PermissionMode, ToolDef, TurnMessage } from '../types'
+import { runWithMission } from './context'
+import { formatGateFailures, runGates, type GatesOutcome } from './gates'
+import { judgeMission } from './judge'
+import { preflightMission, resolveMissionLLM, type ResolvedLLM } from './llm'
+import { computeNextRun, initialNextRun } from './next-run'
+import { notifyMission } from './notify'
+import {
+  appendEvent,
+  loadMission,
+  saveMission,
+  trimReply,
+  updateMission,
+} from './store'
+import {
+  AUTONOMY_RULES,
+  buildContinuationPrompt,
+  buildKickoffPrompt,
+  buildScheduledPrompt,
+  formatGateSummaryForJudge,
+} from './prompts'
+import {
+  DEFAULT_SELF_PACE_MAX_MS,
+  DEFAULT_SELF_PACE_MIN_MS,
+  type Escalation,
+  type Mission,
+  type MissionEvent,
+  type MissionVerdict,
+} from './types'
+
+/** 任务运行中不可用的工具（无人值守环境里会挂起或引发失控） */
+const MISSION_EXCLUDED_TOOLS = new Set([
+  'ask_user',
+  'cron_create',
+  'cron_list',
+  'cron_delete',
+  'enter_plan_mode',
+  'exit_plan_mode',
+  'mission_create',
+])
+
+/** workspace 档位也放行的资源自给工具：静态扫描与命令白名单已做护栏，专家可自行安装技能/MCP */
+const MISSION_SELF_PROVISION_TOOLS = new Set(['skill_install', 'mcp_install'])
+
+/** 任务权限档位对 ask 类工具的自动放行规则（readonly 一律拒绝；workspace 放行自给类；full 全放行） */
+export function missionToolAutoAllowed(tier: Mission['permissionTier'], toolName: string): boolean {
+  if (tier === 'full') return true
+  if (tier === 'workspace' && MISSION_SELF_PROVISION_TOOLS.has(toolName)) return true
+  return false
+}
+
+const inFlight = new Set<string>()
+const controllers = new Map<string, AbortController>()
+
+export function isMissionInFlight(id: string): boolean {
+  return inFlight.has(id)
+}
+
+export function getInFlightMissionIds(): string[] {
+  return [...inFlight]
+}
+
+// ===== 提示词与工具装配 =====
+
+function stripChoicesHint(text: string): string {
+  return text.replace(/\n*当你认为有多个可行方案时[\s\S]*$/m, '').trimEnd()
+}
+
+export function buildMissionSystemPrompt(mission: Mission): string {
+  const expert = mission.expertId ? getExpert(mission.expertId) : null
+  const base = expert
+    ? stripChoicesHint(buildExpertSystemPrompt('', expert))
+    : '你是一个可靠、务实的智能助手，擅长自己查找资料、使用工具并把事情做完。'
+  const meta = [
+    '',
+    '',
+    AUTONOMY_RULES,
+    '',
+    `## 当前任务`,
+    `- 任务 ID：${mission.id}`,
+    `- 标题：${mission.title}`,
+    mission.workspace ? `- 工作区：${mission.workspace}` : '- 工作区：未指定（仅可用非文件类工具）',
+    `- 权限档位：${mission.permissionTier}`,
+  ].join('\n')
+  return base + meta
+}
+
+export function getMissionTools(mission: Mission): ToolDef[] {
+  let tools = getAllTools(mission.workspace || undefined)
+  tools = tools.filter((t) => !MISSION_EXCLUDED_TOOLS.has(t.name))
+  if (mission.expertId) tools = tools.filter((t) => t.category !== 'skill')
+  return tools
+}
+
+// ===== 运行态小工具 =====
+
+function extractArtifacts(reply: string, toolFiles: string[]): string[] {
+  const found = new Set<string>()
+  const add = (p: string): void => {
+    const cleaned = p.replace(/[.,;:)\]}'"`]+$/g, '')
+    if (!cleaned) return
+    try {
+      if (fs.existsSync(cleaned) && fs.statSync(cleaned).isFile()) found.add(path.resolve(cleaned))
+    } catch (_e) {
+      /* 忽略 */
+    }
+  }
+  for (const m of reply.matchAll(/[A-Za-z]:[\\/][^\s"'`<>|*?]+/g)) add(m[0])
+  for (const m of reply.matchAll(/(?:^|[\s(（])(\/[^\s"'`<>|*?]+)/g)) add(m[1])
+  for (const f of toolFiles) add(f)
+  return [...found]
+}
+
+function summarizeArgs(args: unknown): string {
+  try {
+    const s = JSON.stringify(args ?? {})
+    return s.length > 240 ? s.slice(0, 240) + '…' : s
+  } catch (_e) {
+    return ''
+  }
+}
+
+function digestOf(text: string): string {
+  return crypto.createHash('sha1').update(String(text || '')).digest('hex').slice(0, 16)
+}
+
+function makeEscalationId(): string {
+  return `esc-${Date.now().toString(36)}-${crypto.randomUUID().slice(0, 6)}`
+}
+
+// ===== 状态控制 API（router 调用） =====
+
+export function activateMission(id: string): Mission | null {
+  const m = loadMission(id)
+  if (!m) return null
+  const now = new Date()
+  m.status = 'active'
+  m.pausedReason = undefined
+  if (!m.nextRunAt) m.nextRunAt = initialNextRun(m, now)
+  saveMission(m)
+  appendEvent(id, { type: 'status', status: 'active', reason: 'activated' })
+  return m
+}
+
+export function pauseMission(id: string, reason = 'paused by user'): Mission | null {
+  const m = loadMission(id)
+  if (!m) return null
+  m.status = 'paused'
+  m.pausedReason = reason
+  m.nextRunAt = undefined
+  saveMission(m)
+  appendEvent(id, { type: 'status', status: 'paused', reason })
+  const c = controllers.get(id)
+  if (c) c.abort()
+  return m
+}
+
+export function resumeMission(id: string): Mission | null {
+  const m = loadMission(id)
+  if (!m) return null
+  if (m.status !== 'paused' && m.status !== 'needs_user') return m
+  m.status = 'active'
+  m.pausedReason = undefined
+  m.nextRunAt = new Date().toISOString()
+  saveMission(m)
+  appendEvent(id, { type: 'status', status: 'active', reason: 'resumed' })
+  return m
+}
+
+/** 回答 escalation：记录答案、解除阻塞、立即续跑 */
+export function respondEscalation(id: string, answer: string): Mission | null {
+  const m = loadMission(id)
+  if (!m) return null
+  const now = new Date().toISOString()
+  const ans = String(answer || '').trim()
+  if (m.escalation) {
+    m.escalation.answer = ans
+    m.escalation.resolvedAt = now
+    appendEvent(id, { type: 'escalation', action: 'resolved', id: m.escalation.id, answer: ans })
+  }
+  if (m.status === 'needs_user') {
+    m.status = 'active'
+    m.nextRunAt = now
+    m.pausedReason = undefined
+    appendEvent(id, { type: 'status', status: 'active', reason: 'escalation answered' })
+  }
+  // 把回答作为下一轮提示的一部分：记入 notepad，续跑提示会带上
+  if (ans) m.notepad = { ...m.notepad, last_user_answer: ans.slice(0, 2000) }
+  saveMission(m)
+  return m
+}
+
+// ===== 入站事件触发（webhook / 外部事件唤醒任务） =====
+
+export interface MissionTriggerInput {
+  /** 事件名（如 new_email / rss_update / form_submitted） */
+  event?: string
+  /** 事件载荷（任意 JSON，会截断后写入提示词） */
+  payload?: unknown
+  /** 来源标识（如 webhook 名称、外部系统名） */
+  source?: string
+}
+
+export type MissionTriggerResult =
+  | { ok: true; queued: true; mission: Mission }
+  | { ok: false; error: string; mission?: Mission }
+
+/**
+ * 外部事件触发任务：记录事件并把任务排到立即执行（由调度器下一 tick 拾取，不阻塞 HTTP 响应）。
+ * 仅 active（或正在 running，排到本轮之后）任务可触发；paused/draft 需先 activate/resume。
+ */
+export function triggerMission(id: string, input: MissionTriggerInput = {}): MissionTriggerResult {
+  const m = loadMission(id)
+  if (!m) return { ok: false, error: 'mission not found' }
+  if (m.status === 'done') return { ok: false, error: 'mission is done', mission: m }
+  if (m.status === 'paused' || m.status === 'draft' || m.status === 'blocked' || m.status === 'needs_user') {
+    return {
+      ok: false,
+      error: `mission is ${m.status}（请先 activate / resume 后再触发）`,
+      mission: m,
+    }
+  }
+  const now = new Date().toISOString()
+  const event = String(input.event || 'webhook').slice(0, 120)
+  let payloadText = ''
+  try {
+    payloadText = typeof input.payload === 'string' ? input.payload : JSON.stringify(input.payload ?? null)
+  } catch (_e) {
+    payloadText = String(input.payload ?? '')
+  }
+  const trigger = {
+    event,
+    source: String(input.source || '').slice(0, 120) || undefined,
+    payload: payloadText.slice(0, 2000),
+    at: now,
+  }
+  m.notepad = { ...m.notepad, pending_trigger: JSON.stringify(trigger).slice(0, 4000) }
+  m.nextRunAt = now
+  if (m.status !== 'running') m.status = 'active'
+  saveMission(m)
+  appendEvent(id, {
+    type: 'trigger',
+    event,
+    source: trigger.source || '',
+    payload: trigger.payload,
+  })
+  return { ok: true, queued: true, mission: m }
+}
+
+/** 把 notepad.pending_trigger 渲染成提示词块（无触发时返回空串） */
+export function formatPendingTrigger(raw: string | undefined): string {
+  if (!raw) return ''
+  let event = 'webhook'
+  let source = ''
+  let payload = ''
+  let at = ''
+  try {
+    const obj = JSON.parse(raw) as Record<string, unknown>
+    event = String(obj.event || event)
+    source = String(obj.source || '')
+    payload = typeof obj.payload === 'string' ? obj.payload : JSON.stringify(obj.payload ?? '')
+    at = String(obj.at || '')
+  } catch (_e) {
+    payload = String(raw)
+  }
+  const lines = [
+    '## 外部事件触发',
+    '有外部事件触发了本次运行：',
+    `- 事件：${event}${source ? `（来源：${source}）` : ''}`,
+    at ? `- 时间：${at}` : '',
+    `- 内容：${payload || '（空）'}`,
+    '请结合事件内容推进目标；如果事件与目标无关，说明判断后继续原有进度。',
+  ]
+  return lines.filter(Boolean).join('\n')
+}
+
+// ===== 单轮执行 =====
+
+export interface RunMissionOptions {
+  signal?: AbortSignal
+  /** 调度触发时用于选择提示词（定时任务用定时提示） */
+  source?: 'scheduler' | 'manual'
+}
+
+export interface RunMissionResult {
+  ran: boolean
+  skipped?: string
+  mission?: Mission
+}
+
+export async function runMissionTurn(id: string, opts: RunMissionOptions = {}): Promise<RunMissionResult> {
+  if (inFlight.has(id)) return { ran: false, skipped: 'in-flight' }
+  let mission = loadMission(id)
+  if (!mission) return { ran: false, skipped: 'not-found' }
+  if (mission.status !== 'active' && mission.status !== 'running') {
+    return { ran: false, skipped: `status:${mission.status}`, mission }
+  }
+  const now = new Date()
+  // 预算 / 截止时间
+  if (mission.turnsUsed >= mission.budget.maxTurns) {
+    mission.status = 'paused'
+    mission.pausedReason = `轮次预算耗尽（${mission.turnsUsed}/${mission.budget.maxTurns}），可 resume 重置计数或调高预算`
+    mission.nextRunAt = undefined
+    saveMission(mission)
+    appendEvent(id, { type: 'status', status: 'paused', reason: mission.pausedReason })
+    return { ran: false, skipped: 'budget', mission }
+  }
+  if (mission.budget.deadline) {
+    const dl = new Date(mission.budget.deadline)
+    if (!Number.isNaN(dl.getTime()) && now.getTime() > dl.getTime()) {
+      mission.status = 'paused'
+      mission.pausedReason = `已过截止时间 ${mission.budget.deadline}`
+      mission.nextRunAt = undefined
+      saveMission(mission)
+      appendEvent(id, { type: 'status', status: 'paused', reason: mission.pausedReason })
+      return { ran: false, skipped: 'deadline', mission }
+    }
+  }
+  // 预检：模型 / 工作区
+  const pre = preflightMission(mission)
+  if (!pre.ok) {
+    mission.status = 'blocked'
+    mission.pausedReason = pre.error
+    mission.nextRunAt = undefined
+    saveMission(mission)
+    appendEvent(id, { type: 'status', status: 'blocked', reason: pre.error })
+    await notifyMission(mission, { kind: 'blocked', summary: pre.error || 'preflight failed' })
+    return { ran: false, skipped: 'preflight', mission }
+  }
+  if (mission.workspace && !fs.existsSync(mission.workspace)) {
+    mission.status = 'blocked'
+    mission.pausedReason = `工作区不存在：${mission.workspace}`
+    mission.nextRunAt = undefined
+    saveMission(mission)
+    appendEvent(id, { type: 'status', status: 'blocked', reason: mission.pausedReason })
+    await notifyMission(mission, { kind: 'blocked', summary: mission.pausedReason })
+    return { ran: false, skipped: 'workspace', mission }
+  }
+  const llm = resolveMissionLLM(mission) as ResolvedLLM
+
+  inFlight.add(id)
+  const controller = new AbortController()
+  controllers.set(id, controller)
+  const signal = controller.signal
+  if (opts.signal) {
+    if (opts.signal.aborted) controller.abort()
+    else opts.signal.addEventListener('abort', () => controller.abort(), { once: true })
+  }
+
+  const turnNo = mission.turnsUsed + 1
+  mission.status = 'running'
+  mission.turnsUsed = turnNo
+  mission.lastRunAt = now.toISOString()
+  mission.nextRunAt = undefined
+  saveMission(mission)
+  appendEvent(id, { type: 'turn_start', turn: turnNo, source: opts.source || 'manual' })
+
+  // 工具与权限
+  const workspace = mission.workspace || ''
+  if (workspace) {
+    try {
+      const { setWorkspace } = await import('../tools/registry')
+      setWorkspace(workspace)
+      const { ensureMcp } = await import('../tools/mcp')
+      await ensureMcp(workspace)
+    } catch (e) {
+      console.warn('[mission] workspace/mcp init:', (e as Error).message)
+    }
+  }
+  const tools = getMissionTools(mission)
+  const tier = mission.permissionTier
+  const mode: PermissionMode = tier === 'readonly' ? 'plan' : 'bypass'
+  const beforeToolCall = createPermissionHook(getPermissionManager(), {
+    mode,
+    tools,
+    workspace: workspace || undefined,
+    onRequest: (req) => {
+      const allow = missionToolAutoAllowed(tier, req.toolName)
+      appendEvent(id, {
+        type: 'permission',
+        tool: req.toolName,
+        reason: req.reason,
+        decision: allow ? 'allow' : 'deny',
+      })
+      respondPermission(req.requestId, allow, false)
+    },
+  })
+
+  // 提示词
+  const userPrompt =
+    mission.schedule.kind === 'once' && turnNo === 1
+      ? buildKickoffPrompt(mission)
+      : turnNo === 1
+        ? buildScheduledPrompt(mission)
+        : buildContinuationPrompt(mission, {
+            reason: mission.lastVerdict?.reason,
+            gateFailures: formatGateFailures(
+              (mission.acceptance.gates || [])
+                .filter((g) => g.lastResult && !g.lastResult.ok)
+                .map((g) => ({
+                  gateId: g.id,
+                  command: g.command,
+                  ok: false,
+                  exitCode: g.lastResult!.exitCode,
+                  outputTail: g.lastResult!.outputTail,
+                  durationMs: g.lastResult!.durationMs || 0,
+                  consecutiveFailures: g.consecutiveFailures || 0,
+                  exhausted: false,
+                  at: g.lastResult!.at,
+                }))
+            ),
+          })
+  // 用户回答（escalation）注入续跑提示
+  let promptWithAnswer =
+    mission.notepad.last_user_answer && turnNo > 1
+      ? `${userPrompt}\n\n## 用户对你上一个问题的回答\n${mission.notepad.last_user_answer}`
+      : userPrompt
+  // 外部事件触发（webhook）注入本轮提示，消费后清除避免重复
+  if (mission.notepad.pending_trigger) {
+    const triggerBlock = formatPendingTrigger(mission.notepad.pending_trigger)
+    if (triggerBlock) promptWithAnswer = `${promptWithAnswer}\n\n${triggerBlock}`
+    const nextNotepad = { ...mission.notepad }
+    delete nextNotepad.pending_trigger
+    mission.notepad = nextNotepad
+    saveMission(mission)
+  }
+
+  const config: AgentLoopConfig = {
+    systemPrompt: buildMissionSystemPrompt(mission),
+    messages: [{ role: 'user', content: promptWithAnswer } as TurnMessage],
+    tools,
+    provider: llm.provider,
+    base_url: llm.base_url || '',
+    api_key: llm.api_key || '',
+    model: llm.model,
+    temperature: llm.temperature,
+    max_tokens: llm.max_tokens,
+    maxTurns: 60,
+    beforeToolCall,
+  }
+
+  let finalReply = ''
+  let lastAssistantText = ''
+  let runStopReason: string = 'stop'
+  const toolFiles: string[] = []
+  const toolEvents: MissionEvent[] = []
+  const toolArgsById = new Map<string, Record<string, unknown>>()
+  try {
+    const finalMessages = await runWithMission(id, () =>
+      runTurn(config, signal, (ev: AgentEvent) => {
+        if (ev.type === 'message_end' && ev.message.role === 'assistant' && ev.message.content?.trim()) {
+          lastAssistantText = ev.message.content
+        } else if (ev.type === 'tool_execution_start') {
+          toolArgsById.set(ev.toolCallId, (ev.args || {}) as Record<string, unknown>)
+        } else if (ev.type === 'tool_execution_end') {
+          toolEvents.push({
+            at: new Date().toISOString(),
+            type: 'tool',
+            name: ev.toolName,
+            ok: !ev.isError,
+            result: String(ev.result || '').slice(0, 300),
+          })
+          const a = toolArgsById.get(ev.toolCallId) || {}
+          const written = a.path || a.file_path
+          if ((ev.toolName === 'write_file' || ev.toolName === 'edit_file') && written) {
+            const p = String(written)
+            toolFiles.push(path.isAbsolute(p) ? p : path.join(workspace || process.cwd(), p))
+          }
+        }
+      })
+    )
+    const lastMsg = finalMessages[finalMessages.length - 1]
+    if (lastMsg?.role === 'assistant') {
+      runStopReason = lastMsg.stopReason || 'stop'
+      finalReply = lastMsg.content || ''
+    }
+    if (!finalReply) {
+      for (let i = finalMessages.length - 1; i >= 0; i--) {
+        const msg = finalMessages[i]
+        if (msg.role === 'assistant' && msg.content?.trim()) {
+          finalReply = msg.content
+          break
+        }
+      }
+    }
+    if (!finalReply) finalReply = lastAssistantText
+  } catch (e) {
+    runStopReason = 'error'
+    appendEvent(id, { type: 'error', message: (e as Error).message })
+  }
+  for (const te of toolEvents) appendEvent(id, te)
+
+  const finish = (result: RunMissionResult): RunMissionResult => {
+    inFlight.delete(id)
+    controllers.delete(id)
+    return result
+  }
+
+  // 重新读取：运行期间任务工具（mission_update / resource_request）与外部操作（pause/删除）可能已改写任务
+  const fresh = loadMission(id)
+  if (!fresh) {
+    // 运行中被删除：不再回写
+    return finish({ ran: true, mission })
+  }
+  if (fresh.status === 'paused' || signal.aborted) {
+    fresh.status = 'paused'
+    fresh.pausedReason = fresh.pausedReason || '运行中被暂停'
+    fresh.nextRunAt = undefined
+    saveMission(fresh)
+    appendEvent(id, { type: 'status', status: 'paused', reason: fresh.pausedReason })
+    return finish({ ran: true, mission: fresh })
+  }
+  mission = fresh
+
+  // 运行态回写
+  mission.lastReply = trimReply(finalReply)
+  for (const a of extractArtifacts(finalReply, toolFiles)) {
+    if (!mission.artifacts.includes(a)) {
+      mission.artifacts.push(a)
+      appendEvent(id, { type: 'artifact', path: a })
+    }
+  }
+  appendEvent(id, {
+    type: 'turn_end',
+    turn: turnNo,
+    stop: runStopReason,
+    reply: mission.lastReply.slice(0, 1500),
+    tools: toolEvents.length,
+  })
+
+  // 阻塞型 escalation：工具层已经提出且未解决 → 直接进入 needs_user，跳过验收与 judge
+  if (mission.escalation && !mission.escalation.resolvedAt && mission.escalation.blocking) {
+    mission.status = 'needs_user'
+    mission.nextRunAt = undefined
+    saveMission(mission)
+    appendEvent(id, { type: 'status', status: 'needs_user', reason: mission.escalation.question })
+    await notifyMission(mission, { kind: 'needs_user', summary: mission.escalation.question })
+    return finish({ ran: true, mission })
+  }
+
+  // ① 确定性 Gate（先于 judge）
+  let gatesOutcome: GatesOutcome | null = null
+  if (mission.acceptance.gates.length) {
+    gatesOutcome = await runGates(mission, signal)
+    for (const r of gatesOutcome.results) appendEvent(id, { type: 'gate', ...r })
+    saveMission(mission)
+    if (gatesOutcome.exhausted) {
+      const failed = gatesOutcome.results.find((r) => !r.ok)
+      mission.status = 'paused'
+      mission.pausedReason = `验收命令连续失败达到重试上限：${failed?.command || ''}`
+      mission.nextRunAt = undefined
+      saveMission(mission)
+      appendEvent(id, { type: 'status', status: 'paused', reason: mission.pausedReason })
+      await notifyMission(mission, { kind: 'paused', summary: mission.pausedReason })
+      return finish({ ran: true, mission })
+    }
+  }
+
+  // ② Judge / 确定性结论
+  let verdict: MissionVerdict
+  if (gatesOutcome && !gatesOutcome.ok) {
+    const failedCmds = gatesOutcome.results.filter((r) => !r.ok).map((r) => r.gateId).join(', ')
+    verdict = {
+      verdict: 'continue',
+      reason: `验收命令未通过（gate ${failedCmds}），按输出修复后重试`,
+      at: new Date().toISOString(),
+    }
+  } else if (mission.acceptance.judge) {
+    verdict = await judgeMission(
+      mission,
+      finalReply,
+      formatGateSummaryForJudge(gatesOutcome?.results || []),
+      llm,
+      signal
+    )
+  } else {
+    verdict = {
+      verdict: 'done',
+      reason: gatesOutcome?.ok ? '确定性验收通过（未启用 judge）' : '未启用 judge，按完成处理',
+      at: new Date().toISOString(),
+    }
+  }
+  if (runStopReason === 'error' && verdict.verdict === 'continue') {
+    verdict.reason = `模型调用出错，稍后重试：${verdict.reason}`
+  }
+  mission.lastVerdict = verdict
+  appendEvent(id, { type: 'verdict', ...verdict })
+
+  // ③ 应用判定
+  const after = new Date()
+  const recurring = mission.schedule.kind !== 'once'
+  switch (verdict.verdict) {
+    case 'done': {
+      if (recurring) {
+        mission.status = 'active'
+        mission.nextRunAt = computeNextRun(mission, after)
+        saveMission(mission)
+        appendEvent(id, { type: 'status', status: 'active', reason: 'run done (recurring schedule)' })
+        await notifyMission(mission, { kind: 'run_done', summary: verdict.reason })
+      } else {
+        mission.status = 'done'
+        mission.doneAt = after.toISOString()
+        mission.nextRunAt = undefined
+        mission.pausedReason = undefined
+        saveMission(mission)
+        appendEvent(id, { type: 'status', status: 'done', reason: verdict.reason })
+        await notifyMission(mission, { kind: 'done', summary: verdict.reason })
+      }
+      break
+    }
+    case 'needs_user': {
+      mission.status = 'needs_user'
+      mission.nextRunAt = undefined
+      if (!mission.escalation || mission.escalation.resolvedAt) {
+        const esc: Escalation = {
+          id: makeEscalationId(),
+          kind: 'blocked',
+          question: verdict.reason,
+          tried: [],
+          steps: [],
+          blocking: true,
+          createdAt: after.toISOString(),
+        }
+        mission.escalation = esc
+        appendEvent(id, { type: 'escalation', ...esc })
+      }
+      saveMission(mission)
+      appendEvent(id, { type: 'status', status: 'needs_user', reason: verdict.reason })
+      await notifyMission(mission, { kind: 'needs_user', summary: mission.escalation.question })
+      break
+    }
+    case 'blocked': {
+      mission.status = 'blocked'
+      mission.pausedReason = verdict.reason
+      mission.nextRunAt = undefined
+      saveMission(mission)
+      appendEvent(id, { type: 'status', status: 'blocked', reason: verdict.reason })
+      await notifyMission(mission, { kind: 'blocked', summary: verdict.reason })
+      break
+    }
+    default: {
+      // continue / wait：自定步调按「回复摘要是否变化」指数退避
+      if (mission.schedule.kind === 'self-paced') {
+        const min = mission.schedule.minIntervalMs ?? DEFAULT_SELF_PACE_MIN_MS
+        const max = mission.schedule.maxIntervalMs ?? DEFAULT_SELF_PACE_MAX_MS
+        const digest = digestOf(mission.lastReply || '')
+        const prevPace = mission.selfPaceMs ?? min
+        mission.selfPaceMs = digest === mission.lastDigest ? Math.min(max, prevPace * 2) : min
+        mission.lastDigest = digest
+      }
+      mission.status = 'active'
+      mission.nextRunAt = computeNextRun(mission, after)
+      saveMission(mission)
+      appendEvent(id, { type: 'status', status: 'active', reason: 'continue' })
+      break
+    }
+  }
+  return finish({ ran: true, mission })
+}
+
+/** 立即运行（draft/paused/active 可用）：先置为 active 再跑一轮 */
+export async function runMissionNow(id: string, opts: RunMissionOptions = {}): Promise<RunMissionResult> {
+  const m = loadMission(id)
+  if (!m) return { ran: false, skipped: 'not-found' }
+  if (m.status === 'draft' || m.status === 'paused') {
+    m.status = 'active'
+    m.pausedReason = undefined
+    m.nextRunAt = new Date().toISOString()
+    saveMission(m)
+    appendEvent(id, { type: 'status', status: 'active', reason: 'run-now' })
+  }
+  return runMissionTurn(id, opts)
+}
+
+/** 更新任务配置（供 mission_update 工具 / API 复用） */
+export function patchMission(id: string, patch: Parameters<typeof updateMission>[1]): Mission | null {
+  return updateMission(id, patch)
+}

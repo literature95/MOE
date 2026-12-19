@@ -110,10 +110,11 @@ function toParameters(inputSchema?: Record<string, unknown>): Record<string, unk
   }
 }
 
-function registerServerTools(server: string, client: McpClient): void {
-  client
+function registerServerTools(server: string, client: McpClient): Promise<string[]> {
+  return client
     .listTools()
     .then((tools) => {
+      const names: string[] = []
       for (const t of tools) {
         const def: ToolDef = {
           name: mcpToolName(server, t.name),
@@ -127,10 +128,59 @@ function registerServerTools(server: string, client: McpClient): void {
           },
         }
         registerTool(def)
+        names.push(def.name)
         console.log(`[mcp] 注册工具 ${def.name}`)
       }
+      return names
     })
-    .catch((e: Error) => console.warn(`[mcp] ${server} tools/list 失败: ${e.message}`))
+    .catch((e: Error) => {
+      console.warn(`[mcp] ${server} tools/list 失败: ${e.message}`)
+      return []
+    })
+}
+
+/** 连接/重连一个 MCP server 并注册其工具，返回注册的工具名（mcp_install 用） */
+export async function connectMcpServer(name: string, cfg: McpServerConfig): Promise<string[]> {
+  const existing = clients.get(name)
+  if (existing) {
+    try {
+      existing.close()
+    } catch (_e) {
+      /* 忽略 */
+    }
+    clients.delete(name)
+  }
+  const client = new McpClient(name, cfg)
+  await client.start()
+  clients.set(name, client)
+  return await registerServerTools(name, client)
+}
+
+/** 断开并移除一个 MCP server，同时反注册它的全部工具（mcp_install remove 用） */
+export function disconnectMcpServer(name: string): void {
+  const c = clients.get(name)
+  if (c) {
+    try {
+      c.close()
+    } catch (_e) {
+      /* 忽略 */
+    }
+    clients.delete(name)
+  }
+  const { getAllTools, unregisterTool } = require('./registry') as typeof import('./registry')
+  const prefix = `${_MCP_PREFIX}${_mcpSafe(name)}${_MCP_SEP}`
+  for (const t of getAllTools()) {
+    if (t.name.startsWith(prefix)) unregisterTool(t.name)
+  }
+}
+
+/** MCP 配置写入路径：workspace 作用域 → <workspace>/.moe/mcp.json；user 作用域 → ~/.moe-agent/mcp.json */
+export function resolveMcpConfigPath(workspace: string | undefined, scope: 'workspace' | 'user'): string {
+  if (scope === 'workspace') {
+    if (!workspace) throw new Error('workspace 作用域需要当前工作区路径')
+    return path.join(workspace, '.moe', 'mcp.json')
+  }
+  return path.join(homedir(), '.moe-agent', 'mcp.json')
 }
 
 /** 幂等:每个进程只执行一次(测试可注入 workspace 定位配置) */

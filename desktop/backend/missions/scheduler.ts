@@ -1,0 +1,75 @@
+// 任务调度器：daemon 启动即运行，不依赖聊天；按 nextRunAt 扫描到期任务并执行
+// 支持 once / interval / cron / self-paced；并发上限 2；同一任务不重入；错过只补跑一次
+import { listMissions } from './store'
+import { runMissionTurn } from './runner'
+import type { Mission } from './types'
+
+const DEFAULT_TICK_MS = 5000
+const MAX_CONCURRENT = 2
+
+let timer: NodeJS.Timeout | null = null
+let ticking = false
+
+export function getMissionTickMs(): number {
+  const raw = Number(process.env.MOE_MISSION_TICK_MS)
+  return Number.isFinite(raw) && raw >= 100 ? Math.floor(raw) : DEFAULT_TICK_MS
+}
+
+export function findDueMissions(now: Date = new Date()): Mission[] {
+  return listMissions().filter((m) => {
+    if (m.status !== 'active') return false
+    if (!m.nextRunAt) return false
+    const t = new Date(m.nextRunAt).getTime()
+    return Number.isFinite(t) && t <= now.getTime()
+  })
+}
+
+/**
+ * 扫描一轮：执行到期任务。等待本轮执行完成（供测试与手动触发使用）；
+ * 定时器回调里以 void 方式调用，inFlight 守卫避免重入。
+ */
+export async function tickMissions(now: Date = new Date()): Promise<string[]> {
+  if (ticking) return []
+  ticking = true
+  const started: string[] = []
+  try {
+    const due = findDueMissions(now)
+    if (!due.length) return []
+    // 按 nextRunAt 升序，最多并发 MAX_CONCURRENT 个
+    due.sort((a, b) => String(a.nextRunAt).localeCompare(String(b.nextRunAt)))
+    const batch = due.slice(0, MAX_CONCURRENT)
+    await Promise.all(
+      batch.map(async (m) => {
+        started.push(m.id)
+        try {
+          await runMissionTurn(m.id, { source: 'scheduler' })
+        } catch (e) {
+          console.warn(`[mission] tick run failed ${m.id}:`, (e as Error).message)
+        }
+      })
+    )
+    return started
+  } finally {
+    ticking = false
+  }
+}
+
+export function startMissionScheduler(): NodeJS.Timeout {
+  if (timer) return timer
+  timer = setInterval(() => {
+    void tickMissions().catch((e) => console.warn('[mission] scheduler tick error:', (e as Error).message))
+  }, getMissionTickMs())
+  // 启动后立即扫一次（补跑错过的任务）
+  setTimeout(() => {
+    void tickMissions().catch(() => {})
+  }, 500).unref?.()
+  console.log(`[mission] scheduler started (tick ${getMissionTickMs()}ms)`)
+  return timer
+}
+
+export function stopMissionScheduler(): void {
+  if (timer) {
+    clearInterval(timer)
+    timer = null
+  }
+}

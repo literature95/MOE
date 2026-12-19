@@ -2,6 +2,7 @@
 // 零依赖：内置简易 YAML frontmatter 解析（失败则回退正文 ## 段落解析）
 import fs from 'fs'
 import path from 'path'
+import { getSkillsDir, getUserSkillsDir } from '../paths'
 
 interface Skill {
   name: string
@@ -248,6 +249,14 @@ function loadSkillsFromDir(skillsDir: string): Skill[] {
   return skills
 }
 
+/** 合并加载内置技能目录 + 用户技能目录（用户目录同名技能覆盖内置） */
+function loadAllSkills(bundledDir?: string, userDir?: string): Skill[] {
+  const map = new Map<string, Skill>()
+  for (const s of loadSkillsFromDir(bundledDir ?? getSkillsDir())) map.set(s.name, s)
+  for (const s of loadSkillsFromDir(userDir ?? getUserSkillsDir())) map.set(s.name, s)
+  return [...map.values()]
+}
+
 function matchTriggers(message: string, skills: Skill[]): string[] {
   const msg = message.toLowerCase()
   const matched: string[] = []
@@ -301,6 +310,7 @@ function buildExpertSystemPrompt(
 
 export {
   loadSkillsFromDir,
+  loadAllSkills,
   matchTriggers,
   buildSystemPrompt,
   buildExpertSystemPrompt,

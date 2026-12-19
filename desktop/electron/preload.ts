@@ -82,6 +82,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
       return () => ipcRenderer.removeListener('updater:status', handler)
     },
   },
+  // ===== 开机自启与后台服务 =====
+  autoStart: {
+    get: () => ipcRenderer.invoke('autostart:get'),
+    set: (enabled: boolean) => ipcRenderer.invoke('autostart:set', enabled),
+  },
+  service: {
+    status: () => ipcRenderer.invoke('service:status'),
+  },
   // ===== 双通道 API 命名空间 =====
   api: {
     isReady: () => ipcRenderer.invoke('api:isReady'),

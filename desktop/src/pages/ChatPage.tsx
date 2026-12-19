@@ -24,6 +24,7 @@ import { useChatStream } from '../hooks/useChatStream'
 import { PermissionDialog } from '../components/chat/PermissionDialog'
 import { SessionRestore } from '../components/chat/SessionRestore'
 import WorkModePage from './WorkModePage'
+import ExpertPage from './ExpertPage'
 
 // 流式输出期间父组件每帧都会重渲染：面板组件用 memo 隔离，避免文件树/网页/设置面板跟着逐帧重绘
 const MemoEnvironmentPanel = memo(EnvironmentPanel)
@@ -69,7 +70,7 @@ export default function ChatPage() {
   const store = useStore()
   const { config, setConfig, messages, streaming, resetMessages } = store
 
-  const [mode, setMode] = useState<'chat' | 'work'>('chat')
+  const [mode, setMode] = useState<'chat' | 'work' | 'expert'>('chat')
   const [leftOpen, setLeftOpen] = useState(false)
   const [rightOpen, setRightOpen] = useState(false)
   const [workOpen, setWorkOpen] = useState(false)
@@ -121,7 +122,6 @@ export default function ChatPage() {
       setWorkOpen(true)
     },
   })
-
 
   const onMessagesScroll = useCallback(() => {
     const el = scrollContainerRef.current
@@ -246,40 +246,46 @@ export default function ChatPage() {
 
   const hasMessages = messages.length > 0
 
-  const handleFileSelect = useCallback(async (path: string) => {
-    if (!config.workspace) return
-    // 已打开则直接切换到该标签页
-    const existingIdx = openFiles.findIndex((f) => f.path === path)
-    if (existingIdx >= 0) {
-      setActiveFileIndex(existingIdx)
-      return
-    }
-    // 否则新开一个标签页(像浏览器打开新网页)
-    try {
-      const content = await fetchFileContent(config.workspace, path)
-      const newFiles = [...openFiles, { path, content }]
-      setOpenFiles(newFiles)
-      setActiveFileIndex(newFiles.length - 1)
-    } catch (e: unknown) {
-      const newFiles = [
-        ...openFiles,
-        { path, content: `(无法读取文件: ${e instanceof Error ? e.message : String(e)})` },
-      ]
-      setOpenFiles(newFiles)
-      setActiveFileIndex(newFiles.length - 1)
-    }
-  }, [config.workspace, openFiles])
+  const handleFileSelect = useCallback(
+    async (path: string) => {
+      if (!config.workspace) return
+      // 已打开则直接切换到该标签页
+      const existingIdx = openFiles.findIndex((f) => f.path === path)
+      if (existingIdx >= 0) {
+        setActiveFileIndex(existingIdx)
+        return
+      }
+      // 否则新开一个标签页(像浏览器打开新网页)
+      try {
+        const content = await fetchFileContent(config.workspace, path)
+        const newFiles = [...openFiles, { path, content }]
+        setOpenFiles(newFiles)
+        setActiveFileIndex(newFiles.length - 1)
+      } catch (e: unknown) {
+        const newFiles = [
+          ...openFiles,
+          { path, content: `(无法读取文件: ${e instanceof Error ? e.message : String(e)})` },
+        ]
+        setOpenFiles(newFiles)
+        setActiveFileIndex(newFiles.length - 1)
+      }
+    },
+    [config.workspace, openFiles]
+  )
 
   // 关闭标签页(不点关闭就一直保留)
-  const handleCloseFile = useCallback((index: number) => {
-    const newFiles = openFiles.filter((_, i) => i !== index)
-    setOpenFiles(newFiles)
-    if (newFiles.length === 0) {
-      setActiveFileIndex(-1)
-    } else if (index <= activeFileIndex) {
-      setActiveFileIndex(Math.max(0, activeFileIndex - 1))
-    }
-  }, [openFiles, activeFileIndex])
+  const handleCloseFile = useCallback(
+    (index: number) => {
+      const newFiles = openFiles.filter((_, i) => i !== index)
+      setOpenFiles(newFiles)
+      if (newFiles.length === 0) {
+        setActiveFileIndex(-1)
+      } else if (index <= activeFileIndex) {
+        setActiveFileIndex(Math.max(0, activeFileIndex - 1))
+      }
+    },
+    [openFiles, activeFileIndex]
+  )
 
   const newSession = useCallback(() => {
     // 生成中开新对话：先中止当前流，避免旧 token 写入新会话
@@ -386,6 +392,7 @@ export default function ChatPage() {
           [
             ['chat', '对话'],
             ['work', '工作'],
+            ['expert', '专家'],
           ] as const
         ).map(([key, label]) => (
           <button
@@ -528,7 +535,11 @@ export default function ChatPage() {
             </button>
           </div>
           {resumeInfo && (
-            <SessionRestore info={resumeInfo} onResume={handleResume} onDiscard={handleDiscardResume} />
+            <SessionRestore
+              info={resumeInfo}
+              onResume={handleResume}
+              onDiscard={handleDiscardResume}
+            />
           )}
           {!hasMessages ? (
             <div className="flex-1 flex items-center justify-center px-4">
@@ -624,6 +635,7 @@ export default function ChatPage() {
           )}
         </div>
         <WorkModePage config={config} setConfig={setConfig} visible={mode === 'work'} />
+        <ExpertPage config={config} visible={mode === 'expert'} />
         {mode === 'chat' && rightOpen && (
           <MemoSettingsPanel
             config={config}

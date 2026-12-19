@@ -10,9 +10,8 @@ import path from 'path'
 import { getLLM } from '../models/llm'
 import { readJson, writeJson } from '../store/io'
 import { loadMessages } from '../store/memory'
-import { loadSkillsFromDir } from '../skills/manager'
+import { loadAllSkills, loadSkillsFromDir } from '../skills/manager'
 import type { Skill } from '../skills/manager'
-import { getSkillsDir } from '../paths'
 
 export interface ExpertVersion {
   version: number
@@ -214,9 +213,13 @@ function collectMaterials(skill: Skill): Array<{ name: string; text: string }> {
 }
 
 function findSkill(skillName: string, skillsDir?: string): Skill | null {
-  const dir = skillsDir || getSkillsDir()
-  if (!fs.existsSync(dir)) return null
-  const skills = loadSkillsFromDir(dir)
+  let skills: Skill[]
+  if (skillsDir) {
+    if (!fs.existsSync(skillsDir)) return null
+    skills = loadSkillsFromDir(skillsDir)
+  } else {
+    skills = loadAllSkills()
+  }
   return (
     skills.find((s) => s.name === skillName) ||
     skills.find((s) => path.basename(s.sourceDir || '') === skillName) ||

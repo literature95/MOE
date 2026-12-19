@@ -5,29 +5,31 @@ import { autoUpdater } from 'electron-updater'
 import path from 'path'
 import os from 'os'
 import fs from 'fs'
-import { spawn, type ChildProcess } from 'child_process'
+import { spawn } from 'child_process'
 import { randomUUID } from 'crypto'
 import { buildInjectScript } from './webview-inject'
 import ipcBridge from './ipc-bridge'
+import {
+  ensureDaemonService,
+  getBackgroundServiceStatus,
+  markServiceStopping,
+  stopDaemonService,
+  waitForPipe,
+} from './daemon-service'
+import { getAutoStart, setAutoStart } from './auto-start'
 
 let webView: WebContentsView | null = null
 let win: BrowserWindow | null = null
-let daemon: ChildProcess | null = null
+
+// --hidden：开机自启/后台模式，只确保后台服务就绪，不创建窗口
+const HIDDEN_MODE = process.argv.includes('--hidden') || process.argv.includes('--service')
 
 // WebContents 的 destroy() 运行时存在但 @types/electron 未声明，用断言补全
 type DestroyableWebContents = Electron.WebContents & { destroy(): void }
-let shuttingDown = false
-let watchdogTimer: ReturnType<typeof setTimeout> | null = null
 
 // ===== 自动更新（electron-updater）=====
 type UpdaterState =
-  | 'idle'
-  | 'checking'
-  | 'available'
-  | 'not-available'
-  | 'downloading'
-  | 'downloaded'
-  | 'error'
+  'idle' | 'checking' | 'available' | 'not-available' | 'downloading' | 'downloaded' | 'error'
 interface UpdaterStatus {
   state: UpdaterState
   version?: string
@@ -102,6 +104,13 @@ function setupAutoUpdater(): void {
     autoUpdater.on('update-downloaded', (info) =>
       pushUpdaterStatus({ state: 'downloaded', version: info.version })
     )
+    // 更新安装会替换运行中的 exe：先停掉常驻后台服务，装完新版本后由下次启动重新拉起
+    ;(autoUpdater as unknown as { on: (event: string, cb: () => void) => void }).on(
+      'before-quit-for-update',
+      () => {
+        stopDaemonService()
+      }
+    )
     autoUpdater.on('error', (err) => {
       const message = err?.message || String(err)
       if (updaterManualCheck) pushUpdaterStatus({ state: 'error', message, manual: true })
@@ -134,39 +143,16 @@ function getDaemonJsPath(): string {
     : path.join(__dirname, '..', 'backend', 'daemon.js')
 }
 
-function startDaemon(): void {
-  if (daemon) return
-  const daemonPath = getDaemonJsPath()
-  // ELECTRON_RUN_AS_NODE：让 electron 进程以纯 node 方式运行脚本（dev/打包均可）
-  const d = spawn(process.execPath, [daemonPath, '--pipe', PIPE_PATH], {
-    env: {
-      ...process.env,
-      ELECTRON_RUN_AS_NODE: '1',
-      MOE_RESOURCES_PATH: RESOURCES,
-    },
-    stdio: ['ignore', 'pipe', 'pipe'],
+async function startDaemon(): Promise<void> {
+  // 后台服务脱离桌面端生命周期：已有同构建 daemon 则复用，否则 detached 启动新进程
+  const mode = await ensureDaemonService({
+    daemonPath: getDaemonJsPath(),
+    pipePath: PIPE_PATH,
+    resourcesPath: RESOURCES,
+    version: app.getVersion(),
+    log: (m) => console.log(m),
   })
-  daemon = d
-
-  d.stdout.on('data', (c: Buffer) => process.stdout.write(`[daemon] ${c}`))
-  d.stderr.on('data', (c: Buffer) => process.stderr.write(`[daemon] ${c}`))
-
-  d.on('exit', (code, signal) => {
-    console.log(`[watchdog] daemon exited code=${code} signal=${signal}`)
-    daemon = null
-    if (shuttingDown) return
-    // watchdog：1s 后重启，避免崩溃风暴
-    if (watchdogTimer) clearTimeout(watchdogTimer)
-    watchdogTimer = setTimeout(() => {
-      watchdogTimer = null
-      if (!shuttingDown) startDaemon()
-    }, 1000)
-  })
-
-  d.on('error', (e: Error) => {
-    console.error('[watchdog] daemon spawn error:', e)
-    daemon = null
-  })
+  console.log(`[daemon] service ${mode}`)
 }
 
 // 自定义应用菜单：MOE Agent / 编辑(E) / 窗口(W) / 帮助(H)
@@ -615,8 +601,15 @@ app.whenReady().then(async () => {
     for (const f of required) {
       if (!fs.existsSync(f)) throw new Error(`缺少运行所需文件：${f}`)
     }
-    // 1. spawn daemon 子进程（监听 named pipe）
-    startDaemon()
+    // 1. 确保后台 daemon 在运行（复用常驻服务或 detached 启动）
+    await startDaemon()
+    // 开机自启/后台模式：不创建窗口，确认管道就绪后退出（daemon 继续常驻）
+    if (HIDDEN_MODE) {
+      const ready = await waitForPipe(PIPE_PATH, 8000)
+      console.log(`[service] hidden mode: daemon ${ready ? 'ready' : 'not ready'}`)
+      app.quit()
+      return
+    }
     // 2. 主进程连接 pipe（daemon 起来前会自动重连）
     ipcBridge
       .connect(PIPE_PATH)
@@ -625,17 +618,16 @@ app.whenReady().then(async () => {
     createWindow()
     setupAutoUpdater()
   } catch (e) {
-    dialog.showErrorBox('启动失败', `后端启动失败：\n${e instanceof Error ? e.message : String(e)}`)
+    const msg = `后端启动失败：\n${e instanceof Error ? e.message : String(e)}`
+    if (HIDDEN_MODE) console.error('[service] hidden mode startup failed:', msg)
+    else dialog.showErrorBox('启动失败', msg)
     app.quit()
   }
 })
 
 app.on('will-quit', () => {
-  shuttingDown = true
-  if (watchdogTimer) {
-    clearTimeout(watchdogTimer)
-    watchdogTimer = null
-  }
+  // 只停看门狗，不结束后台 daemon：桌面端退出后自治任务继续跑
+  markServiceStopping()
   if (webView && win && !win.isDestroyed()) {
     try {
       win.contentView.removeChildView(webView)
@@ -652,14 +644,6 @@ app.on('will-quit', () => {
   }
   webView = null
   ipcBridge.close()
-  if (daemon) {
-    try {
-      daemon.kill()
-    } catch (_e) {
-      /* 忽略 */
-    }
-    daemon = null
-  }
 })
 
 // IPC handlers
@@ -684,6 +668,11 @@ ipcBridge.setCallHandler(async (method, body) => {
   }
 })
 
+// ===== 后台服务与开机自启 IPC =====
+ipcMain.handle('autostart:get', () => getAutoStart())
+ipcMain.handle('autostart:set', (_event, enabled: boolean) => setAutoStart(!!enabled))
+ipcMain.handle('service:status', () => getBackgroundServiceStatus())
+
 ipcMain.handle('dialog:openDir', async () => {
   const result = await dialog.showOpenDialog({ properties: ['openDirectory'] })
   return result.canceled ? null : result.filePaths[0]
@@ -697,6 +686,7 @@ ipcMain.handle('updater:install', () => {
     return { ok: false, error: '尚未下载完成更新' }
   }
   try {
+    stopDaemonService()
     autoUpdater.quitAndInstall()
     return { ok: true }
   } catch (e) {

@@ -16,7 +16,24 @@ const activeChats = new Map<string, ChatConfig>()
 const CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+  'Access-Control-Allow-Headers': 'Content-Type, Authorization, x-moe-token',
+}
+
+/** 校验 HTTP 请求携带的 token（x-moe-token 头或 Authorization: Bearer）；未配置 token 时一律放行 */
+export function isHttpRequestAuthorized(
+  headers: Record<string, string | string[] | undefined>,
+  token: string
+): boolean {
+  if (!token) return true
+  const raw = headers['x-moe-token']
+  const header = Array.isArray(raw) ? raw[0] || '' : raw || ''
+  if (header === token) return true
+  const authRaw = headers['authorization']
+  const auth = Array.isArray(authRaw) ? authRaw[0] || '' : authRaw || ''
+  if (/^bearer\s+/i.test(auth)) {
+    return auth.replace(/^bearer\s+/i, '').trim() === token
+  }
+  return false
 }
 
 function json(res: ServerResponse, data: unknown, status = 200): void {
@@ -66,7 +83,8 @@ function readBody(req: IncomingMessage): Promise<unknown> {
   })
 }
 
-function startHttpTransport(port = 8720): http.Server {
+function startHttpTransport(port = 8720, opts: { token?: string } = {}): http.Server {
+  const token = opts.token || ''
   const server = http.createServer(
     async (req: IncomingMessage, res: ServerResponse) => {
       const parsed = new URL(req.url || '/', `http://${req.headers.host}`)
@@ -81,6 +99,12 @@ function startHttpTransport(port = 8720): http.Server {
       if (method === 'OPTIONS') {
         res.writeHead(204, CORS_HEADERS)
         res.end()
+        return
+      }
+
+      // token 鉴权：配置了 token（--token / MOE_HTTP_TOKEN）后，除健康检查外必须携带
+      if (token && p !== '/api/health' && !isHttpRequestAuthorized(req.headers, token)) {
+        json(res, { ok: false, error: 'unauthorized' }, 401)
         return
       }
 

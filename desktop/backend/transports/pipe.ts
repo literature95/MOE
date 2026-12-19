@@ -104,6 +104,10 @@ function startPipeTransport(pipePath: string): net.Server {
     socket.write(encode(ready()))
   })
 
+  server.on('error', (e: Error) => {
+    console.error(`[pipe] listen error on ${pipePath}: ${e.message}`)
+    process.exit(1)
+  })
   server.listen(pipePath)
   return server
 }

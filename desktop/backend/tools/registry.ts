@@ -30,6 +30,8 @@ import { agentGetStatusTool, agentCancelTool } from './agent-tool'
 import { MCP_STATIC_TOOLS } from './mcp'
 import { syncSkillTools } from './skill-tool'
 import { MEMDIR_TOOLS } from './memdir-tools'
+import { MISSION_TOOLS } from './mission-tools'
+import { RESOURCE_TOOLS } from './resource-tools'
 
 // 旧 grep/list_files/read_file 被新版同名替换,从旧数组剔除避免重复
 const REPLACED_NAMES = new Set(['grep', 'list_files', 'read_file'])
@@ -74,6 +76,8 @@ const baseTools: ToolDef[] = [
   agentCancelTool, // 取消后台 agent（阶段 3）
   ...MCP_STATIC_TOOLS, // mcp_list_resources/mcp_read_resource（阶段 4）
   ...MEMDIR_TOOLS, // remember/forget/memories（T2.1 持久记忆库）
+  ...MISSION_TOOLS, // mission_create / mission_update / resource_request（自治专家）
+  ...RESOURCE_TOOLS, // skill_manage / skill_install / mcp_install（资源自给）
 ]
 
 // ===== 注册表（阶段 0）：动态注册 + 门控装配 =====

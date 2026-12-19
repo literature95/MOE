@@ -18,12 +18,12 @@
 
 ### 2.1 技术栈
 
-| 层       | 技术                                                        | 说明                                                                                                                                          |
-| -------- | ----------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| 前端     | React 18 + TypeScript + Vite 5 + Tailwind CSS 3 + Zustand 4 | `tsconfig.json`（`lib: ES2022`），Vite 负责构建                                                                                               |
-| 后端     | Node.js 原生 `http` + `net` + `fetch`/undici                | **零框架**（无 Express/Fastify/LangChain），全部 TypeScript，`tsc -b` 编译到 `dist/`                                                          |
-| 桌面     | Electron 33                                                 | 主进程 spawn 后端 daemon 子进程 + named pipe IPC；一体化自定义顶栏（logo+标题+菜单同一行，`titleBarStyle:hidden` + overlay 保留系统窗口按钮） |
-| 序列化   | CBOR（vendor pi 项目严格 RFC 8949 子集，MIT，零依赖）       | 仅用于 IPC 二进制协议；HTTP 走 JSON                                                                                                           |
+| 层       | 技术                                                                                          | 说明                                                                                                                                          |
+| -------- | --------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| 前端     | React 18 + TypeScript + Vite 5 + Tailwind CSS 3 + Zustand 4                                   | `tsconfig.json`（`lib: ES2022`），Vite 负责构建                                                                                               |
+| 后端     | Node.js 原生 `http` + `net` + `fetch`/undici                                                  | **零框架**（无 Express/Fastify/LangChain），全部 TypeScript，`tsc -b` 编译到 `dist/`                                                          |
+| 桌面     | Electron 33                                                                                   | 主进程 spawn 后端 daemon 子进程 + named pipe IPC；一体化自定义顶栏（logo+标题+菜单同一行，`titleBarStyle:hidden` + overlay 保留系统窗口按钮） |
+| 序列化   | CBOR（vendor pi 项目严格 RFC 8949 子集，MIT，零依赖）                                         | 仅用于 IPC 二进制协议；HTTP 走 JSON                                                                                                           |
 | 依赖管理 | npm（**精确锁定**：`.npmrc` `save-exact=true`，直接依赖无 `^`/`~`，`package-lock.json` 为准） |                                                                                                                                               |
 
 ### 2.2 依赖关系（架构）
@@ -136,6 +136,24 @@ Layer 9  store/session.ts    JSONL append-only 会话存储 + turn 级 save poin
 - **回退兼容**：`expert_id` 为空或专家不存在时回到旧的多技能模式（`active_skills` + triggers + `skill_*` 工具）；找不到专家会打印 `[expert] 未找到专家（回退旧技能模式）`。
 - **UI**：设置面板「技能」页改为「专家」page（[SkillTab.tsx](desktop/src/components/settings/SkillTab.tsx)）：逐个技能「内化为专家 / 重新内化」、「设为当前专家」、「用对话进化」（可选 notes）、查看手册、回滚历史版本；原启动向导组件仍保留在 `src/components/setup/`，但不再在启动时自动弹出（模型/角色/记忆/专家统一在设置面板配置）。
 
+### 2.5 自治专家（Mission）：给目标 + 验收结果，自动持续做到完
+
+> 一句话：**用户只给一个目标和一个验收结果，专家围绕目标自己想办法、自己多轮推进，必要时自己查资料；只有确实需要本人（密钥/付费/拍板）才来问**。设计文档见 [2026-12-19-autonomous-expert-design.md](docs/superpowers/specs/2026-12-19-autonomous-expert-design.md)。
+
+- **任务模型**（`backend/missions/types.ts`）：`Mission` = 目标 `objective` + 验收合同 `acceptance`（`outcome` 唯一终态、`verification` 证明方式、`constraints`/`boundaries`/`stopWhen`、确定性验收命令 `gates`、是否启用 LLM 判定 `judge`）+ 计划 `schedule`（`once` 持续做到通过 / `self-paced` 自定步调指数退避 / `interval` 固定间隔 / `cron` 定时）+ 预算 `budget`（`maxTurns` 默认 100、`deadline`）+ 权限档位 `permissionTier`（`readonly` / `workspace` 默认 / `full`）。
+- **闭环**（`backend/missions/runner.ts`）：一轮 = 独立会话 `runTurn`（不污染聊天）→ 工具事件落盘 → **阻塞型 escalation 短路** → 确定性 Gate 先于 Judge（`gates.ts`：shell 退出码 0 通过；`frozenPaths` 首次建 sha256 快照，之后每次执行前后校验，改验收物直接判失败；输出尾部 ≤3KB 回灌下一轮；连续失败达 `retries` 默认 3 次自动暂停）→ `judge.ts` LLM 判定（`done/continue/wait/needs_user/blocked`，不可用/不可解析 fail-open 为 continue）→ 按判定写状态与 `nextRunAt` → webhook 通知（`MOE_MISSION_WEBHOOK` 或配置 `missionWebhookUrl`）。
+- **状态机**：`draft → active → running → active/done/needs_user/paused/blocked`；`once` 任务判定 `done` 即完成，周期任务 `done` 后按计划等下一次；预算/截止时间/连续 gate 失败自动 `paused`；模型/工作区预检失败 `blocked`。
+- **最小打扰的升级**（`resource_request` 工具 + `/api/inbox`）：只有账号密钥、付费、真人操作或必须二选一才发起请求，带 `question/tried/steps/kind/blocking`；阻塞型进入 `needs_user` 等用户回复（`POST /api/missions/:id/respond`，回答注入下一轮提示），非阻塞型记入收件箱并继续走别的路径。
+- **任务内自管理工具**（`tools/mission-tools.ts`）：`mission_create`（对话里开任务，任务运行中过滤防嵌套）、`mission_update`（追加验收项 `add_subgoal` / 写跨轮游标 `set_notepad` / 登记交付物 `add_artifact` / 改验收说明）、`resource_request`。任务运行时 `ask_user`/`cron_*`/plan/`mission_create` 不可用；工具对任务的改动在轮末重新读取合并，不会被运行态回写覆盖。
+- **资源自给（M3）**（`tools/resource-tools.ts`）：专家在任务/对话里可自己补齐能力，不必事事问用户——`skill_manage`（`list/create/update/delete` 管理用户技能，写 `~/.moe-agent/skills/<name>/SKILL.md`，`MOE_USER_SKILLS_DIR` 可覆盖；创建/修改后自动注册 `skill_<name>` 工具）；`skill_install`（从 Git 仓库浅克隆或直接抓取 `SKILL.md` 直链安装到用户技能目录，仅允许 `http(s)://`/`git@`/`ssh://`；安装前静态扫描：可执行文件/符号链接/`curl|sh`/`iex`/PowerShell 编码命令/base64 管道执行/`rm -rf /` 判高风险直接拒绝，`child_process`/读取凭据环境变量判中风险提示；上限 300 文件 / 5MB，默认不覆盖同名技能，`overwrite=true` 才替换）；`mcp_install`（`add/remove/list` 把 MCP server 写入 `~/.moe-agent/mcp.json` 或 `<工作区>/.moe/mcp.json` 并立即连接注册 `mcp-<name>-*` 工具，启动命令限 `npx/uvx/node/python/python3/uv/bunx/deno`）。用户技能目录与内置 `skills/` 合并加载（同名用户覆盖内置），聊天触发、专家内化、`/api/skills` 与 `skill_*` 工具均生效。
+- **入站 webhook 触发任务**（M2 尾巴）：`POST /api/missions/:id/trigger`（body `{ event?, payload?, source? }`）与通用 `POST /api/webhook`（body `{ mission_id, event?, payload?, source? }`）——记录 `trigger` 事件、把事件写入 `notepad.pending_trigger` 并把 `nextRunAt` 拉到当前时间，由调度器下一 tick 立即跑一轮；本轮提示词自动附带「外部事件触发」块（事件名/来源/时间/载荷），消费后清除避免重复。仅 `active`（或正在 `running`）任务可触发，`paused/draft/blocked/needs_user/done` 返回 `ok:false` 并提示先 `activate/resume`。
+- **存储**（`backend/missions/store.ts`）：`~/.moe-agent/missions/<id>.json`（原子写）+ `<id>.jsonl`（append-only 事件流：`status/turn_start/tool/turn_end/gate/verdict/escalation/artifact/notify/permission/error`）；`MOE_MISSIONS_DIR` 可覆盖目录。
+- **无人值守调度**（`backend/missions/scheduler.ts`）：daemon 启动即 `startMissionScheduler()`，每 `MOE_MISSION_TICK_MS`（默认 5000ms）扫描到期 `active` 任务，并发上限 2，任务级 `inFlight` 防重入；重启后按 `nextRunAt` 恢复。
+- **后台服务常驻 + 开机自启**（M2 服务化）：daemon 启动写入 `~/.moe-agent/server.json`（`pid/mode/pipe|port/token/tag/startedAt`，`MOE_SERVICE_STATE_PATH` 可覆盖），Electron 以 `detached` 方式拉起 daemon 且退出时**不再结束它**——关闭桌面端后任务继续自动运行；再次打开桌面端时若 `server.json` 中 pid 存活且构建标签一致（`版本:daemon.js mtime`）则直接复用（等待管道就绪），否则结束旧进程并启动新 daemon；看门狗在应用运行期间异常退出 1s 后拉起；日志写 `~/.moe-agent/logs/daemon.log`（>5MB 轮转）。`--hidden` 模式（开机自启调用）只确保后台服务就绪后退出、不创建窗口。专家页左下角显示后台服务状态并可切换「开机自启后台服务」：Windows 写 `HKCU\...\Run`（打包态指向 `MOE.exe --hidden` 包装器）、macOS 写 `~/Library/LaunchAgents/com.moe.agent.service.plist`、Linux 写 `~/.config/autostart/moe-agent.desktop`。自动更新安装前先停后台服务（`before-quit-for-update`），避免 Windows 下运行中的 exe 锁文件；手动停止用 `npm run service:stop`。
+- **HTTP token 鉴权**：`daemon --port 8720 --token <t>` 或 `MOE_HTTP_TOKEN=<t>` 开启后，除 `/api/health` 与 CORS 预检外的所有请求必须携带 `x-moe-token: <t>` 或 `Authorization: Bearer <t>`，否则 401（token 同时记入 `server.json`）；默认未设置 token 时保持本地开发零配置。
+- **权限**：`readonly` 走 `plan` 只读集；`workspace`/`full` 走 `bypass` + 自动响应（`full` 放行全部 ask，`workspace` 仅额外放行资源自给类 `skill_install`/`mcp_install`，其余 ask 拒绝），硬规则（危险命令/路径越界/免疫目录）任何模式不可绕过；每次自动决策写 `permission` 事件。
+- **UI**：对话/工作/专家三模式（[ChatPage.tsx](desktop/src/pages/ChatPage.tsx) 顶部切换），[ExpertPage.tsx](desktop/src/pages/ExpertPage.tsx)：左栏任务列表 + 待回复收件箱；右栏详情（状态/立即运行/暂停/继续/删除、escalation 回复卡片、验收合同与 gate 结果输出、追加验收项、最近一轮判定与回复、交付物、notepad、执行时间线）；新建向导只需写一句话目标，可点「AI 补全验收标准」由 `draft-contract` 扩成完整合同，再选推进方式/预算/权限档位。
+
 ---
 
 ## 3. 快速开始（最小化执行路径）
@@ -175,6 +193,7 @@ npm run dist:win        # = npm run build && build-launcher.mjs && scripts/dist-
 ```
 
 产物在 `dist-package/`：
+
 - `MOE-Agent-Setup-0.1.0.exe` —— NSIS 安装包（可选安装目录、创建桌面/开始菜单快捷方式）
 - `win-unpacked/MOE.exe` —— 免安装版，双击直接运行
 
@@ -260,11 +279,17 @@ npm run dev:electron        # 自动 build:backend + build:electron → spawn da
 
 ### 4.1 环境变量
 
-| 变量                         | 作用                                                           | 设置位置                            | 默认                             |
-| ---------------------------- | -------------------------------------------------------------- | ----------------------------------- | -------------------------------- |
-| `MOE_PORT`                   | standalone HTTP 端口                                           | `start-backend.js` 读取             | `8720`                           |
-| `ELECTRON_RUN_AS_NODE`       | 让 Electron 进程以纯 Node 方式运行 daemon 脚本（dev/打包均可） | `electron/main.ts` spawn 时设为 `1` | 未设置                           |
-| `HTTP_PROXY` / `HTTPS_PROXY` | —                                                              | —                                   | **当前未自动读取**（见 §8 避坑） |
+| 变量                         | 作用                                                           | 设置位置                               | 默认                             |
+| ---------------------------- | -------------------------------------------------------------- | -------------------------------------- | -------------------------------- |
+| `MOE_PORT`                   | standalone HTTP 端口                                           | `start-backend.js` 读取                | `8720`                           |
+| `ELECTRON_RUN_AS_NODE`       | 让 Electron 进程以纯 Node 方式运行 daemon 脚本（dev/打包均可） | `electron/main.ts` spawn 时设为 `1`    | 未设置                           |
+| `HTTP_PROXY` / `HTTPS_PROXY` | —                                                              | —                                      | **当前未自动读取**（见 §8 避坑） |
+| `MOE_MISSIONS_DIR`           | 自治任务定义与事件流目录覆盖（测试隔离）                       | 环境变量                               | `~/.moe-agent/missions`          |
+| `MOE_MISSION_TICK_MS`        | 任务调度器扫描间隔（毫秒）                                     | 环境变量                               | `5000`                           |
+| `MOE_MISSION_WEBHOOK`        | 任务状态变化通知 webhook（出站 POST JSON）                     | 环境变量（或配置 `missionWebhookUrl`） | 未设置（只写事件流）             |
+| `MOE_HTTP_TOKEN`             | HTTP 独立模式鉴权 token（也可用 `--token` 传入）               | 环境变量 / daemon 参数                 | 未设置（不鉴权）                 |
+| `MOE_SERVICE_STATE_PATH`     | 后台服务状态文件路径覆盖（测试隔离）                           | 环境变量                               | `~/.moe-agent/server.json`       |
+| `MOE_USER_SKILLS_DIR`        | 用户技能目录覆盖（`skill_manage`/`skill_install` 写入位置）    | 环境变量                               | `~/.moe-agent/skills`            |
 
 ### 4.2 强制配置项（应用内「设置」面板）
 
@@ -288,6 +313,12 @@ npm run dev:electron        # 自动 build:backend + build:electron → spawn da
 ├── permissions.json             # 权限规则（三桶 allow/ask/deny，含 source:manual/auto-deny/plan 分层）
 ├── sessions/<session_id>.jsonl  # 会话记忆（append-only JSONL 事件流，旧 <id>.json 兼容）
 ├── plans/<session_id>-<n>.md     # T2.6 plan 磁盘资产（exit_plan_mode 写盘，序号递增，resume 时 loadPlanFile 取最新）
+├── missions/<id>.json            # 自治任务定义与运行态（目标/验收合同/计划/预算/判定/交付物）
+├── missions/<id>.jsonl           # 自治任务事件流（append-only，崩溃/重启可追溯）
+├── server.json                   # 后台服务状态（pid / pipe 或 port / token / 构建标签），桌面端据此复用常驻 daemon
+├── skills/<name>/SKILL.md        # 用户技能目录（skill_manage / skill_install 创建或安装，与内置 skills/ 合并加载）
+├── mcp.json                      # 用户级 MCP 配置（mcp_install 写入 / 手动配置，工作区级为 <ws>/.moe/mcp.json）
+├── logs/daemon.log               # 后台 daemon 日志（>5MB 轮转为 daemon.log.1）
 ├── work-history/<sha1>.json      # 工作模式历史版本快照（每文件保留最近 20 版，含 AI 覆盖/手动保存/恢复前）
 └── work-runs/<sha1>.json         # 工作模式运行状态（输入文档上次内容/摘要/修改文件/分析模式，用于自动判断全量或增量）
 ```
@@ -300,64 +331,81 @@ npm run dev:electron        # 自动 build:backend + build:electron → spawn da
 
 ### 5.1 HTTP 端点（standalone 模式）
 
-daemon 在两种传输层下暴露**同一套路由**（[backend/router.ts](desktop/backend/router.ts) 单一数据源，31 个非流式 + 1 个流式）：
+daemon 在两种传输层下暴露**同一套路由**（[backend/router.ts](desktop/backend/router.ts) 单一数据源，46 个非流式 + 1 个流式）：
 
-| 方法  | 路径                            | 入参                                                           | 出参                                                   |
-| ----- | ------------------------------- | -------------------------------------------------------------- | ------------------------------------------------------ |
-| GET   | `/api/health`                   | —                                                              | `{ status: 'ok' }`                                     |
-| GET   | `/api/models/providers`         | —                                                              | `{ providers: Record<id, ProviderInfo> }`              |
-| POST  | `/api/models/list`              | body: `{ provider, base_url, api_key }`                        | `{ ok, models: [{ id, name }], error }`（请求提供商 `/models`） |
-| GET   | `/api/skills`                   | —                                                              | `{ skills: Skill[] }`                                  |
-| GET   | `/api/experts`                  | —                                                              | `{ experts: ExpertInfo[] }`（内化专家列表，见 §2.4）   |
-| POST  | `/api/experts/compile`          | body: `{ skill_name, llm?, use_llm?, max_chars? }`            | `{ ok, expert }`（技能 → 内化手册）                    |
-| POST  | `/api/experts/refine`           | body: `{ expert_id, llm, session_id?, notes?, max_chars? }`   | `{ ok, expert }`（对话/反馈 → 新版本）                 |
-| POST  | `/api/experts/rollback`         | body: `{ expert_id, version }`                                 | `{ ok, expert }`（恢复到历史版本内容）                 |
-| POST  | `/api/experts/evolve`           | body: `{ expert_id, llm, session_id?, notes? }`               | `{ ok, applied, reason, expert, currentPassed?, candidatePassed?, total? }` |
-| POST  | `/api/experts/cases`            | body: `{ expert_id, cases: ExpertEvalCase[] }`                | `{ ok, expert }`（设置评测用例）                       |
-| DELETE| `/api/experts`                  | query: `id`                                                    | `{ ok }`                                               |
-| GET   | `/api/models/usage`             | —                                                              | `UsageInfo`（by_model/by_provider/total_tokens...）    |
-| GET   | `/api/routing`                  | —                                                              | `{ config, status, models, health, events }`（本地路由状态，见 §3.4.1） |
-| PUT   | `/api/routing`                  | body: `RoutingConfig`                                          | `{ ok, config, status, models, health, events }`（保存并热应用） |
-| POST  | `/api/routing/reset`            | —                                                              | 清空熔断状态与事件后返回同上快照                       |
-| GET   | `/api/mcp/status`               | —                                                              | MCP 服务器连接状态 + 动态工具快照（见 §11.3）          |
-| GET   | `/api/config`                   | —                                                              | `ConfigData`                                           |
-| PUT   | `/api/config`                   | body: `ConfigData`                                             | `{ ok: true }`                                         |
-| PATCH | `/api/config`                   | body: partial `ConfigData`                                     | `{ ok: true, config: ConfigData }`                     |
-| GET   | `/api/roles`                    | —                                                              | `{ roles: RoleData[] }`                                |
-| PUT   | `/api/roles`                    | body: `{ roles: RoleData[] }`                                  | `{ ok: true }`                                         |
-| GET   | `/api/messages`                 | query: `session_id`                                            | `{ messages: ChatMessage[] }`                          |
-| GET   | `/api/sessions`                 | —                                                              | `{ sessions: SessionInfo[] }`                          |
-| DELETE| `/api/sessions`                 | body: `{ session_id }`                                         | `{ ok: true }`                                         |
-| GET   | `/api/sessions/resume`          | —                                                              | `{ sessions, last_session_id? }`（崩溃现场）           |
-| DELETE| `/api/sessions/resume`          | body: `{ session_id }`                                         | `{ ok: true }`                                         |
-| POST  | `/api/sessions/import`          | body: `{ session }`                                            | `{ ok, session_id }`                                   |
-| GET   | `/api/memory/usage`             | query: `session_id?`                                           | `{ used_bytes, capacity_bytes, percent, turn_count? }` |
-| POST  | `/api/memory/compress`          | body: `{ session_id, provider?, base_url?, api_key?, model? }` | `{ ok, summary? }`                                     |
-| POST  | `/api/test`                     | body: `{ provider, base_url, api_key, model }`                 | `{ ok, latency_ms?, model?, error? }`                  |
-| GET   | `/api/workspace/tree`           | query: `ws_path, show_all?`                                    | `{ tree: TreeNode[], error }`（目录不存在时 `tree: []` 且 `error` 非空） |
-| GET   | `/api/workspace/subtree`        | query: `ws_path, dir_path, show_all?`                          | `{ tree: TreeNode[] }`                                 |
-| GET   | `/api/workspace/search`         | query: `ws_path, q, limit?, show_all?`                         | `{ results: FileSearchResult[] }`                      |
-| GET   | `/api/workspace/search-content` | query: `ws_path, q, limit?, show_all?`                         | `{ results: FileSearchResult[] }`                      |
-| GET   | `/api/workspace/read`           | query: `ws_path, file_path`                                    | `{ content, error }`                                   |
-| POST  | `/api/workspace/write`          | body: `{ ws_path, file_path, content }`                        | `{ ok, error }`                                        |
-| POST  | `/api/workspace/rename`         | body: `{ ws_path, file_path, new_name }`                       | `{ ok, path, error }`（仅同目录改名，拒分隔符/重名/根目录） |
-| POST  | `/api/workspace/delete`         | body: `{ ws_path, file_path }`                                 | `{ ok, error }`（文件或目录递归删除，拒根目录/越界）    |
-| POST  | `/api/work/init`                | body: `{ ws_path }`                                            | 创建 `input/` 与 `output/` 并确保 `input/input.md` 存在（迁移旧根目录 `input.md`），返回 `{ ok, inputPath, created, migrated, error }` |
-| POST  | `/api/work/run`                 | body: `{ ws_path, input_path, config }`（`config.vision?` 标记模型视觉能力） | SSE 流（工作模式事件，见 5.3）                         |
-| POST  | `/api/work/asset`               | body: `{ ws_path, data_url, name? }`                           | 保存输入文档图片到 `input/input-assets/`，返回 `{ ok, path, error }` |
-| GET   | `/api/work/asset`               | query: `ws_path, file_path`                                    | 读取工作区图片资产（png/jpg/gif/webp/bmp/svg/ico，≤5MB），返回 `{ ok, data_url, error }` |
-| POST  | `/api/work/save`                | body: `{ ws_path, file_path, content }`                        | 快照旧内容后写入 `{ ok, error }`                       |
-| GET   | `/api/work/history`             | query: `ws_path, file_path`                                    | `{ versions: [{ id, time, size, reason }], error }`    |
-| GET   | `/api/work/history/item`        | query: `ws_path, file_path, id`                                | `{ content, version, error }`                          |
-| POST  | `/api/work/history/restore`     | body: `{ ws_path, file_path, id }`                             | 快照当前后写入旧版 `{ ok, content, error }`            |
-| GET   | `/api/web/fetch`                | query: `url`                                                   | `{ title, content, blocks, error }`                    |
-| POST  | `/api/permission`               | body: `{ request_id, permission }`                             | 响应工具调用权限弹窗（allow/ask/deny）                 |
-| GET   | `/api/permissions`              | —                                                              | `{ rules, mode }`（持久化权限规则）                    |
-| POST  | `/api/chat`                     | body: `{ message, session_id, config }`                        | SSE 流（见 5.3）                                       |
-| POST  | `/api/steer`                    | body: `{ session_id, text }`                                   | P2-1 流式插话：向正在流式生成的会话注入用户消息（采样中打断） |
-| POST  | `/api/sessions/fork`            | body: `{ session_id }`                                         | P2-2 树形 fork：克隆父会话为新分支（meta 记录 parentId） |
+| 方法   | 路径                            | 入参                                                                                                                   | 出参                                                                                                                                   |
+| ------ | ------------------------------- | ---------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| GET    | `/api/health`                   | —                                                                                                                      | `{ status: 'ok' }`                                                                                                                     |
+| GET    | `/api/models/providers`         | —                                                                                                                      | `{ providers: Record<id, ProviderInfo> }`                                                                                              |
+| POST   | `/api/models/list`              | body: `{ provider, base_url, api_key }`                                                                                | `{ ok, models: [{ id, name }], error }`（请求提供商 `/models`）                                                                        |
+| GET    | `/api/skills`                   | —                                                                                                                      | `{ skills: Skill[] }`                                                                                                                  |
+| GET    | `/api/experts`                  | —                                                                                                                      | `{ experts: ExpertInfo[] }`（内化专家列表，见 §2.4）                                                                                   |
+| POST   | `/api/experts/compile`          | body: `{ skill_name, llm?, use_llm?, max_chars? }`                                                                     | `{ ok, expert }`（技能 → 内化手册）                                                                                                    |
+| POST   | `/api/experts/refine`           | body: `{ expert_id, llm, session_id?, notes?, max_chars? }`                                                            | `{ ok, expert }`（对话/反馈 → 新版本）                                                                                                 |
+| POST   | `/api/experts/rollback`         | body: `{ expert_id, version }`                                                                                         | `{ ok, expert }`（恢复到历史版本内容）                                                                                                 |
+| POST   | `/api/experts/evolve`           | body: `{ expert_id, llm, session_id?, notes? }`                                                                        | `{ ok, applied, reason, expert, currentPassed?, candidatePassed?, total? }`                                                            |
+| POST   | `/api/experts/cases`            | body: `{ expert_id, cases: ExpertEvalCase[] }`                                                                         | `{ ok, expert }`（设置评测用例）                                                                                                       |
+| DELETE | `/api/experts`                  | query: `id`                                                                                                            | `{ ok }`                                                                                                                               |
+| GET    | `/api/models/usage`             | —                                                                                                                      | `UsageInfo`（by_model/by_provider/total_tokens...）                                                                                    |
+| GET    | `/api/routing`                  | —                                                                                                                      | `{ config, status, models, health, events }`（本地路由状态，见 §3.4.1）                                                                |
+| PUT    | `/api/routing`                  | body: `RoutingConfig`                                                                                                  | `{ ok, config, status, models, health, events }`（保存并热应用）                                                                       |
+| POST   | `/api/routing/reset`            | —                                                                                                                      | 清空熔断状态与事件后返回同上快照                                                                                                       |
+| GET    | `/api/mcp/status`               | —                                                                                                                      | MCP 服务器连接状态 + 动态工具快照（见 §11.3）                                                                                          |
+| GET    | `/api/config`                   | —                                                                                                                      | `ConfigData`                                                                                                                           |
+| PUT    | `/api/config`                   | body: `ConfigData`                                                                                                     | `{ ok: true }`                                                                                                                         |
+| PATCH  | `/api/config`                   | body: partial `ConfigData`                                                                                             | `{ ok: true, config: ConfigData }`                                                                                                     |
+| GET    | `/api/roles`                    | —                                                                                                                      | `{ roles: RoleData[] }`                                                                                                                |
+| PUT    | `/api/roles`                    | body: `{ roles: RoleData[] }`                                                                                          | `{ ok: true }`                                                                                                                         |
+| GET    | `/api/messages`                 | query: `session_id`                                                                                                    | `{ messages: ChatMessage[] }`                                                                                                          |
+| GET    | `/api/sessions`                 | —                                                                                                                      | `{ sessions: SessionInfo[] }`                                                                                                          |
+| DELETE | `/api/sessions`                 | body: `{ session_id }`                                                                                                 | `{ ok: true }`                                                                                                                         |
+| GET    | `/api/sessions/resume`          | —                                                                                                                      | `{ sessions, last_session_id? }`（崩溃现场）                                                                                           |
+| DELETE | `/api/sessions/resume`          | body: `{ session_id }`                                                                                                 | `{ ok: true }`                                                                                                                         |
+| POST   | `/api/sessions/import`          | body: `{ session }`                                                                                                    | `{ ok, session_id }`                                                                                                                   |
+| GET    | `/api/memory/usage`             | query: `session_id?`                                                                                                   | `{ used_bytes, capacity_bytes, percent, turn_count? }`                                                                                 |
+| POST   | `/api/memory/compress`          | body: `{ session_id, provider?, base_url?, api_key?, model? }`                                                         | `{ ok, summary? }`                                                                                                                     |
+| POST   | `/api/test`                     | body: `{ provider, base_url, api_key, model }`                                                                         | `{ ok, latency_ms?, model?, error? }`                                                                                                  |
+| GET    | `/api/workspace/tree`           | query: `ws_path, show_all?`                                                                                            | `{ tree: TreeNode[], error }`（目录不存在时 `tree: []` 且 `error` 非空）                                                               |
+| GET    | `/api/workspace/subtree`        | query: `ws_path, dir_path, show_all?`                                                                                  | `{ tree: TreeNode[] }`                                                                                                                 |
+| GET    | `/api/workspace/search`         | query: `ws_path, q, limit?, show_all?`                                                                                 | `{ results: FileSearchResult[] }`                                                                                                      |
+| GET    | `/api/workspace/search-content` | query: `ws_path, q, limit?, show_all?`                                                                                 | `{ results: FileSearchResult[] }`                                                                                                      |
+| GET    | `/api/workspace/read`           | query: `ws_path, file_path`                                                                                            | `{ content, error }`                                                                                                                   |
+| POST   | `/api/workspace/write`          | body: `{ ws_path, file_path, content }`                                                                                | `{ ok, error }`                                                                                                                        |
+| POST   | `/api/workspace/rename`         | body: `{ ws_path, file_path, new_name }`                                                                               | `{ ok, path, error }`（仅同目录改名，拒分隔符/重名/根目录）                                                                            |
+| POST   | `/api/workspace/delete`         | body: `{ ws_path, file_path }`                                                                                         | `{ ok, error }`（文件或目录递归删除，拒根目录/越界）                                                                                   |
+| POST   | `/api/work/init`                | body: `{ ws_path }`                                                                                                    | 创建 `input/` 与 `output/` 并确保 `input/input.md` 存在（迁移旧根目录 `input.md`），返回 `{ ok, inputPath, created, migrated, error }` |
+| POST   | `/api/work/run`                 | body: `{ ws_path, input_path, config }`（`config.vision?` 标记模型视觉能力）                                           | SSE 流（工作模式事件，见 5.3）                                                                                                         |
+| POST   | `/api/work/asset`               | body: `{ ws_path, data_url, name? }`                                                                                   | 保存输入文档图片到 `input/input-assets/`，返回 `{ ok, path, error }`                                                                   |
+| GET    | `/api/work/asset`               | query: `ws_path, file_path`                                                                                            | 读取工作区图片资产（png/jpg/gif/webp/bmp/svg/ico，≤5MB），返回 `{ ok, data_url, error }`                                               |
+| POST   | `/api/work/save`                | body: `{ ws_path, file_path, content }`                                                                                | 快照旧内容后写入 `{ ok, error }`                                                                                                       |
+| GET    | `/api/work/history`             | query: `ws_path, file_path`                                                                                            | `{ versions: [{ id, time, size, reason }], error }`                                                                                    |
+| GET    | `/api/work/history/item`        | query: `ws_path, file_path, id`                                                                                        | `{ content, version, error }`                                                                                                          |
+| POST   | `/api/work/history/restore`     | body: `{ ws_path, file_path, id }`                                                                                     | 快照当前后写入旧版 `{ ok, content, error }`                                                                                            |
+| GET    | `/api/web/fetch`                | query: `url`                                                                                                           | `{ title, content, blocks, error }`                                                                                                    |
+| POST   | `/api/permission`               | body: `{ request_id, permission }`                                                                                     | 响应工具调用权限弹窗（allow/ask/deny）                                                                                                 |
+| GET    | `/api/permissions`              | —                                                                                                                      | `{ rules, mode }`（持久化权限规则）                                                                                                    |
+| GET    | `/api/missions`                 | —                                                                                                                      | `{ missions: Mission[] }`（自治任务列表，见 §2.5）                                                                                     |
+| POST   | `/api/missions`                 | body: `{ objective, title?, expert_id?, acceptance?, schedule?, budget?, permission_tier?, workspace?, llm?, draft? }` | `{ ok, mission }`（默认创建即激活）                                                                                                    |
+| POST   | `/api/missions/draft-contract`  | body: `{ objective, workspace?, llm? }`                                                                                | `{ ok, contract, drafted, error }`（目标 → 验收合同）                                                                                  |
+| GET    | `/api/inbox`                    | —                                                                                                                      | `{ inbox: [{ mission_id, title, status, escalation }] }`（待回复 escalation）                                                          |
+| GET    | `/api/missions/:id`             | —                                                                                                                      | `{ mission, events }`（任务详情 + 最近 300 条事件）                                                                                    |
+| PATCH  | `/api/missions/:id`             | body: 字段级补丁（`title/objective/acceptance/schedule/budget/permission_tier/workspace/llm/subgoals`）                | `{ ok, mission }`                                                                                                                      |
+| DELETE | `/api/missions/:id`             | —                                                                                                                      | `{ ok }`（同时删事件流）                                                                                                               |
+| GET    | `/api/missions/:id/events`      | query: `limit?`                                                                                                        | `{ events }`                                                                                                                           |
+| POST   | `/api/missions/:id/activate`    | —                                                                                                                      | `{ ok, mission }`                                                                                                                      |
+| POST   | `/api/missions/:id/pause`       | body: `{ reason? }`                                                                                                    | `{ ok, mission }`                                                                                                                      |
+| POST   | `/api/missions/:id/resume`      | —                                                                                                                      | `{ ok, mission }`                                                                                                                      |
+| POST   | `/api/missions/:id/respond`     | body: `{ answer }`                                                                                                     | `{ ok, mission }`（回答 escalation，恢复 active 并立即续跑）                                                                           |
+| POST   | `/api/missions/:id/run-now`     | —                                                                                                                      | `{ ok, ran, skipped, mission }`（立即执行一轮）                                                                                        |
+| POST   | `/api/missions/:id/trigger`     | body: `{ event?, payload?, source? }`                                                                                  | `{ ok, queued, error?, mission }`（外部事件触发：记录事件并排到立即执行，见 §2.5）                                                     |
+| POST   | `/api/webhook`                  | body: `{ mission_id, event?, payload?, source? }`                                                                      | `{ ok, queued, error?, mission }`（通用入站 webhook，按 mission_id 触发；任务不存在 404）                                              |
+| POST   | `/api/chat`                     | body: `{ message, session_id, config }`                                                                                | SSE 流（见 5.3）                                                                                                                       |
+| POST   | `/api/steer`                    | body: `{ session_id, text }`                                                                                           | P2-1 流式插话：向正在流式生成的会话注入用户消息（采样中打断）                                                                          |
+| POST   | `/api/sessions/fork`            | body: `{ session_id }`                                                                                                 | P2-2 树形 fork：克隆父会话为新分支（meta 记录 parentId）                                                                               |
 
 > IPC 模式下：非流式走 `call` → `response`；`/api/chat` 走 `stream:start` + `event`+ + `stream:end`；插话走 `stream:steer`。
+>
+> HTTP 鉴权：设置 `MOE_HTTP_TOKEN` / `--token` 后，除 `GET /api/health` 与 `OPTIONS` 预检外，请求须携带 `x-moe-token` 头或 `Authorization: Bearer <token>`，否则返回 401（详见 §2.5）。
 
 > `/api/memory/usage` 兜底逻辑：`session_id` 为空或会话文件不存在（新会话/过期 sessionId）时返回**全局用量**（汇总 `sessions/` 下所有文件，`capacity = 会话数 × 1MB`）。`MemoryTab`(div 进度条) 调用 `fetchMemoryUsage(config.sessionId)` 显示记忆容量用量；`MemoryRing`（输入区上下文环）改用前端 `analyzeContext(messages)` 统计当前会话上下文 token 估算值并与 `contextWindow`（默认 128K）对比，环内不显示百分比文字，悬停展开「上下文用量」明细（百分比、已用/上限 token、分段占比条与用户输入/助手回复/工具调用/工具结果分类）。
 
@@ -366,38 +414,42 @@ daemon 在两种传输层下暴露**同一套路由**（[backend/router.ts](desk
 ```ts
 // backend/chat.ts —— 流式聊天核心
 interface ChatConfig {
-  provider?: string
-  base_url?: string
-  api_key?: string
-  model?: string
-  temperature?: number
-  workspace?: string
-  active_skills?: string[]
-  expert_id?: string // 单一内化专家 id；设置后忽略 active_skills/triggers 且不暴露 skill_* 工具
-  system_prompt?: string
-  memory_mode?: string // 'off' | 'basic' | 'summary'
-  memory_turns?: number
+  provider?: string;
+  base_url?: string;
+  api_key?: string;
+  model?: string;
+  temperature?: number;
+  workspace?: string;
+  active_skills?: string[];
+  expert_id?: string; // 单一内化专家 id；设置后忽略 active_skills/triggers 且不暴露 skill_* 工具
+  system_prompt?: string;
+  memory_mode?: string; // 'off' | 'basic' | 'summary'
+  memory_turns?: number;
 }
 
 type ChatEvent =
-  | { type: 'session'; session_id: string }
-  | { type: 'token'; content: string }
-  | { type: 'tool_start'; name: string; args: Record<string, unknown> }
-  | { type: 'tool_end'; name: string; result: string; ok: boolean }
-  | { type: 'choices'; choices: unknown[] }
-  | { type: 'done' }
-  | { type: 'error'; message: string }
+  | { type: "session"; session_id: string }
+  | { type: "token"; content: string }
+  | { type: "tool_start"; name: string; args: Record<string, unknown> }
+  | { type: "tool_end"; name: string; result: string; ok: boolean }
+  | { type: "choices"; choices: unknown[] }
+  | { type: "done" }
+  | { type: "error"; message: string };
 
 function streamChat(
   message: string,
   session_id: string,
-  config: ChatConfig
-): AsyncGenerator<ChatEvent>
+  config: ChatConfig,
+): AsyncGenerator<ChatEvent>;
 
 // backend/models/llm.ts —— LLM 工厂
-function getLLM(config: LLMConfig): LLM
+function getLLM(config: LLMConfig): LLM;
 // LLM.astream(messages, tools?) => AsyncGenerator<{type:'token',content} | {type:'complete',content,tool_calls}>
-function configureDispatcher(config?: { proxy?; connectTimeout?; headersTimeout? }): void
+function configureDispatcher(config?: {
+  proxy?;
+  connectTimeout?;
+  headersTimeout?;
+}): void;
 ```
 
 ### 5.3 流式事件（前端 `ChatStreamEvent`）
@@ -416,16 +468,16 @@ function configureDispatcher(config?: { proxy?; connectTimeout?; headersTimeout?
 
 工作模式流（`src/api.ts` 的 `WorkStreamEvent`，HTTP `/api/work/run` SSE 或 IPC `stream:start` 且 body 带 `work: true`）：
 
-| `type`         | 字段                     | 含义                                   |
-| -------------- | ------------------------ | -------------------------------------- |
-| `status`       | `message`                | 运行阶段提示                           |
-| `analysis_mode`| `mode`, `reason`         | 本轮自动判定的分析模式（`full`/`incremental`）与原因 |
-| `warning`      | `message`                | 非视觉模型遇到截图/部分图片未附带等提醒 |
-| `tool_start`   | `name`, `args`           | 白名单工具调用开始                     |
-| `tool_end`     | `name`, `ok`             | 工具调用结束（含被拒绝的写入）         |
-| `file_changed` | `path`, `created`        | AI 写入/新建文件（旧内容已先入历史）   |
-| `done`         | `changed`, `summary`     | 完成，携带改动文件列表与总结           |
-| `error`        | `message`                | 运行失败                               |
+| `type`          | 字段                 | 含义                                                 |
+| --------------- | -------------------- | ---------------------------------------------------- |
+| `status`        | `message`            | 运行阶段提示                                         |
+| `analysis_mode` | `mode`, `reason`     | 本轮自动判定的分析模式（`full`/`incremental`）与原因 |
+| `warning`       | `message`            | 非视觉模型遇到截图/部分图片未附带等提醒              |
+| `tool_start`    | `name`, `args`       | 白名单工具调用开始                                   |
+| `tool_end`      | `name`, `ok`         | 工具调用结束（含被拒绝的写入）                       |
+| `file_changed`  | `path`, `created`    | AI 写入/新建文件（旧内容已先入历史）                 |
+| `done`          | `changed`, `summary` | 完成，携带改动文件列表与总结                         |
+| `error`         | `message`            | 运行失败                                             |
 
 > **实时流式**：后端 `streamChat`/`runTurn` 逐 token 直通（`forward`/`drain` 实时转发，不再 `collect` 缓冲整轮响应），HTTP SSE 首帧 `flushHeaders()+setNoDelay(true)`；前端按 `requestAnimationFrame` 批量合并 token 刷新、`MessageBubble`/侧边面板 `memo` 隔离重渲染，仅贴底时自动滚动（用户上翻查看历史不打断）。
 
@@ -480,7 +532,7 @@ function configureDispatcher(config?: { proxy?; connectTimeout?; headersTimeout?
 - **供应链硬化**（对齐 Pi 工程纪律）：直接依赖全部精确锁定（`.npmrc` `save-exact=true`，无 `^`/`~`）；`package-lock.json` 是依赖事实基准；`.npmrc` 另设 `min-release-age=2` 拒绝解析"同日发布"的依赖（npm 11 会提示 Unknown config 属正常，行为仍生效）
 - **lockfile 闸门**：暂存 `package-lock.json` 提交时若无 `MOE_ALLOW_LOCKFILE_CHANGE=1` 环境变量则直接拒绝，依赖变更必须有意识提交
 - **hooks 换行**：`.gitattributes` 强制钩子脚本 LF（`eol=lf`），防止 Windows 检出 CRLF 破坏 `/bin/sh`
-- 仓库已配置版本化 pre-commit 钩子（`desktop/scripts/hooks/pre-commit`），提交前自动执行 `check:lockfile` + `check:providers`（seed 与生成产物一致性）+ `build:backend` + 全量测试套件（`test.js` 695 断言 + `verify-tools.js` 286 断言，共 981）+ `check-readme-numbers`（文档断言数门禁，P1-5）
+- 仓库已配置版本化 pre-commit 钩子（`desktop/scripts/hooks/pre-commit`），提交前自动执行 `check:lockfile` + `check:providers`（seed 与生成产物一致性）+ `build:backend` + 全量测试套件（`test.js` 776 断言 + `verify-tools.js` 316 断言，共 1092）+ `check-readme-numbers`（文档断言数门禁，P1-5）
 - 启用方式（克隆后、仓库根目录执行一次）：`git config core.hooksPath desktop/scripts/hooks`
 - 目的：杜绝修订记录"全绿"声明与实际测试结果脱节（历史教训见 TURN-BASED-LOOP.md §20 "修复"行）
 
@@ -578,7 +630,9 @@ curl 'http://127.0.0.1:8720/api/workspace/read?ws_path=/proj&file_path=../../etc
 desktop/
 ├── electron/               # Electron 主进程与 preload（TypeScript 源码，tsc -b 编译到 dist/electron/）
 │   ├── tsconfig.json       # electron TS 编译配置（include electron/**/*.ts，lib ES2022+DOM）
-│   ├── main.ts             # 主进程入口：spawn daemon + watchdog + IPC handlers + 窗口管理 + electron-updater 自动更新
+│   ├── main.ts             # 主进程入口：确保后台 daemon（复用/常驻）+ --hidden 模式 + 自启/服务 IPC + 窗口管理 + electron-updater 自动更新
+│   ├── daemon-service.ts   # 后台服务生命周期：server.json 探测/复用/替换、detached 启动、看门狗、日志轮转、停止
+│   ├── auto-start.ts       # 开机自启：Windows Run 注册表 / macOS LaunchAgent / Linux autostart（登录后 --hidden 拉起后台服务）
 │   ├── ipc-bridge.ts       # named pipe 客户端：帧解析 + 请求/流关联 + 指数退避重连
 │   ├── preload.ts          # 注入 window.electronAPI（api 命名空间 + webview + updater）
 │   ├── webview-inject.ts   # 网页视图工具栏注入脚本（@ts-nocheck，纯字符串生成器）
@@ -593,7 +647,7 @@ desktop/
 │   ├── roles.ts            # 内置角色定义
 │   ├── utils/              # contextAnalysis（上下文分析）+ modelConfig（同密钥模型组合并）+ modelName（模型显示名格式化）
 │   ├── hooks/              # useResizablePanel（三处面板拖拽去重）+ useChatStream（流式收发/权限/恢复）
-│   ├── pages/              # ChatPage：模式切换 + 对话编排（流式逻辑在 useChatStream）；WorkModePage：工作模式（资源管理器拖拽引用 + 输入文档自动保存/点击立即运行 + 截图粘贴/拖拽/插入 + 多标签编辑页 + 排队运行 + 全量/增量提示）
+│   ├── pages/              # ChatPage：模式切换（对话/工作/专家）+ 对话编排（流式逻辑在 useChatStream）；WorkModePage：工作模式（资源管理器拖拽引用 + 输入文档自动保存/点击立即运行 + 截图粘贴/拖拽/插入 + 多标签编辑页 + 排队运行 + 全量/增量提示）；ExpertPage：自治专家（任务列表 + 待回复收件箱 + 详情/验收 gate 输出/时间线 + 新建向导 + AI 补全验收标准）
 │   └── components/
 │       ├── setup/          # SetupWizard（4 步设置向导组件，保留但启动不再自动弹出）
 │       ├── chat/           # InputArea / MessageBubble / MemoryRing / WebPreview / PermissionDialog / SessionRestore
@@ -604,7 +658,8 @@ desktop/
 │       └── FileEditor.tsx
 ├── backend/                # Node.js 后端（全部 TypeScript，tsc in-place 编译）
 │   ├── tsconfig.json       # 后端 TS 编译配置（include backend/**/*.ts，含 vendor/cbor/）
-│   ├── daemon.ts           # 统一入口：--pipe / --port 分发到传输层
+│   ├── daemon.ts           # 统一入口：--pipe / --port / --token / --tag；启动自治任务调度器；写/清 server.json
+│   ├── service-state.ts    # 后台服务状态文件（~/.moe-agent/server.json）读写 + pid 存活判断
 │   ├── protocol.ts         # 协议 v2 帧编解码 + CBOR + 消息工厂
 │   ├── router.ts           # 共享 dispatcher（非流式路由，pipe/http 共用；含 /api/work/* 历史、保存与图片资产）
 │   ├── chat.ts             # streamChat 流式核心（上下文解析 + 工具调用 + 记忆 + cron executor 装配）
@@ -624,7 +679,19 @@ desktop/
 │   │   └── usage.ts        # Token 用量统计
 │   ├── skills/manager.ts   # 技能加载（YAML frontmatter + markdown）+ 触发匹配 + 旧模式系统提示
 │   ├── experts/manager.ts  # 专家内化：技能→内化手册（LLM/确定性压缩）+ refine/rollback + 版本历史
-│   ├── tools/                  # 内置工具集（31 个：28 registry + agent + plan×2，见 §11）
+│   ├── missions/           # 自治专家（Mission）：目标 + 验收合同 → 自动多轮/定时推进（见 §2.5）
+│   │   ├── types.ts        # Mission / 验收合同 / 计划 / 预算 / escalation 类型与归一化
+│   │   ├── store.ts        # ~/.moe-agent/missions 原子写 + 事件流（MOE_MISSIONS_DIR 可覆盖）
+│   │   ├── context.ts      # AsyncLocalStorage 传递当前任务 id 给任务工具
+│   │   ├── gates.ts        # 确定性验收命令（超时杀进程树 / 输出尾部 / 冻结路径 sha256 / 连续失败熔断）
+│   │   ├── judge.ts        # LLM 判定（done/continue/wait/needs_user/blocked，fail-open）+ draftContract
+│   │   ├── prompts.ts      # 启动/续跑/定时/判定提示词 + 自治规则（最小打扰、先自己解决）
+│   │   ├── llm.ts          # 任务级模型解析（config.json activeModelId）+ 预检（缺 key 报错，localhost 豁免）
+│   │   ├── next-run.ts     # nextRunAt 计算（once/interval/cron/self-paced）
+│   │   ├── notify.ts       # webhook 通知（MOE_MISSION_WEBHOOK / config.missionWebhookUrl）
+│   │   ├── runner.ts       # MissionRunner：跑一轮 → gate → judge → 状态/续跑/升级 + 状态控制 API
+│   │   └── scheduler.ts    # 无人值守调度器（tick 扫描到期任务，并发上限 2，任务级 inFlight 防重入）
+│   ├── tools/                  # 内置工具集（registry 注册 40 个：含任务 3 工具，技能工具随目录动态；见 §11）
 │   │   ├── registry.ts         # 工具注册表（registerTool 动态注册 + getAllTools 门控装配）
 │   │   ├── pipeline.ts         # prepare→execute→finalize 管道 + 大输出落盘
 │   │   ├── workspace.ts        # write_file / edit_file（路径校验 + mtime 陈旧拒绝 + diff）
@@ -642,12 +709,14 @@ desktop/
 │   │   ├── screenshot.ts       # 截屏（主屏 / headless url）
 │   │   ├── tasks.ts            # task_create/get/list/update/stop（~/.moe-agent/tasks.json）
 │   │   ├── cron.ts             # cron_create/list/delete + 调度器
+│   │   ├── mission-tools.ts    # mission_create / mission_update / resource_request（自治任务工具）
+│   │   ├── resource-tools.ts   # skill_manage / skill_install / mcp_install（资源自给 + 安装前静态扫描）
 │   │   ├── ask-user.ts         # ask_user（复用权限弹窗通道）
 │   │   ├── agent-tool.ts       # agent（递归子代理 + 后台化）+ agent_get_status / agent_cancel
 │   │   ├── context-tools.ts    # context_view / context_edit（模型自管上下文，实验）+ formatContextMeter 用量计量表
 │   │   ├── plan-mode.ts        # enter/exit_plan_mode
 │   │   ├── diff.ts             # LCS 行级 diff（write_file/edit_file 输出侧）
-│   │   ├── mcp.ts              # MCP 静态工具 + 动态注册 mcp__server__tool
+│   │   ├── mcp.ts              # MCP 静态工具 + 动态注册 mcp-<server>-<tool> + connect/disconnectMcpServer
 │   │   └── mcp-client.ts       # MCP JSON-RPC 2.0 over stdio 客户端
 │   ├── store/
 │   │   ├── io.ts           # 原子 JSON 读写（临时文件 + rename）+ sessionId 净化
@@ -657,19 +726,20 @@ desktop/
 │   ├── hooks/
 │   │   ├── postSamplingHooks.ts  # T1.3 采样后副动作注册表（记忆提取/摘要/审计，失败隔离）
 │   │   └── nota.ts         # Nota 生命周期钩子：三语义执行器（emit 通知 / serial 决策链 / waterfall 值链）
-│   ├── test.ts             # 后端冒烟测试脚本（695 断言，含工作模式、文件夹引用、文件树重命名/删除、专家评测、本地路由、模型自管上下文与主对话重试测试）
-│   ├── verify-tools.ts     # 工具适配验证脚本（286 断言：元数据一致性 + 动态注册 + 落盘 + MCP 端到端）
 │   └── vendor/cbor/        # CBOR 编解码（pi 项目严格 RFC 8949 子集，MIT，零依赖）
 │       ├── encoder.ts
 │       ├── decoder.ts
 │       ├── options.ts
 │       └── LICENSE
-├── dist/                   # 编译产物（gitignore）：dist/backend/ + dist/electron/（tsc -b，含 .js + .d.ts）+ index.html + assets/（vite build，emptyOutDir:false 不清空 tsc 产物）
+├── tests/                  # 后端测试（tsc 编译到 dist/tests/；源码通过 ../backend 导入）
+│   ├── test.ts             # 后端冒烟测试脚本（776 断言，含工作模式、文件夹引用、文件树重命名/删除、专家评测、本地路由、模型自管上下文、主对话重试、自治任务目标内核与后台服务/token 鉴权、资源自给工具、入站 webhook 触发测试）
+│   └── verify-tools.ts     # 工具适配验证脚本（316 断言：元数据一致性 + 动态注册 + 落盘 + MCP 端到端）
+├── dist/                   # 编译产物（gitignore）：dist/backend/ + dist/tests/ + dist/electron/（tsc -b，含 .js + .d.ts）+ index.html + assets/（vite build）
 ├── dist-package/            # 打包产物（gitignore）：MOE-Agent-Setup-<ver>.exe + win-unpacked/（免安装版）
 ├── logs/                    # 本地运行/构建日志归档（gitignore）
-├── scripts/                # generate-providers.mjs + build-launcher.mjs（C# 启动器编译）+ dev-cert.ps1（本地自签名证书）+ electron-sign.cjs（自定义签名钩子）+ dist-win.mjs（Windows 打包入口）+ hooks/pre-commit
+├── scripts/                # generate-providers.mjs + build-launcher.mjs（C# 启动器编译）+ dev-cert.ps1（本地自签名证书）+ electron-sign.cjs（自定义签名钩子）+ dist-win.mjs（Windows 打包入口）+ stop-service.mjs（停止后台常驻服务）+ hooks/pre-commit
 ├── resources/              # 应用资源（icon.png 应用图标，BrowserWindow icon 引用）
-├── skills/                 # 用户技能目录（每个子目录含 SKILL.md）
+├── skills/                 # 内置技能目录（每个子目录含 SKILL.md；用户自建/安装的技能在 ~/.moe-agent/skills）
 ├── eslint.config.mjs       # ESLint 9 flat config
 ├── .prettierrc.json        # Prettier 配置（单引号、无分号、2 空格、行宽 100）
 ├── tsconfig.json           # 前端 TS 配置（lib ES2022，include src）
@@ -700,43 +770,45 @@ desktop/
   - 多会话管理（重命名、删除、导出）
   - 技能市场与插件体系
   - LSP 集成 / Worktree 隔离（暂缓，见 §11.4）
-- **已完成里程碑**：内置工具集扩展（12 → 31 工具 + MCP 动态工具，分 5 阶段，详见 [docs/plan.md](docs/plan.md) 与 §11）；代理环境变量透传（`HTTP_PROXY`/`HTTPS_PROXY` → undici Dispatcher，见 §8.1）；内置浏览器面板（右栏 Globe 按钮触发，Electron 模式用原生 `WebContentsView` 渲染，浏览器模式回退 iframe + 后端 `/api/web/fetch` 纯文本，大模型调用 `web_fetch`/`open_browser` 时经 `tool_start` 事件自动打开网址，见 [BrowserPanel.tsx](desktop/src/components/workspace/BrowserPanel.tsx)；DOM 快照改为事件驱动 + 防抖）；**桌面端打包分发**（`npm run dist:win` 产出 Windows x64 NSIS 安装包 + 免安装版，见 §3.4）；面板拖拽统一为 `useResizablePanel`，聊天流/首向导/权限弹窗/恢复条拆分为独立 hook 与组件。
+- **已完成里程碑**：内置工具集扩展（12 → 31 工具 + MCP 动态工具，分 5 阶段，详见 [docs/plan.md](docs/plan.md) 与 §11）；代理环境变量透传（`HTTP_PROXY`/`HTTPS_PROXY` → undici Dispatcher，见 §8.1）；内置浏览器面板（右栏 Globe 按钮触发，Electron 模式用原生 `WebContentsView` 渲染，浏览器模式回退 iframe + 后端 `/api/web/fetch` 纯文本，大模型调用 `web_fetch`/`open_browser` 时经 `tool_start` 事件自动打开网址，见 [BrowserPanel.tsx](desktop/src/components/workspace/BrowserPanel.tsx)；DOM 快照改为事件驱动 + 防抖）；**桌面端打包分发**（`npm run dist:win` 产出 Windows x64 NSIS 安装包 + 免安装版，见 §3.4）；面板拖拽统一为 `useResizablePanel`，聊天流/首向导/权限弹窗/恢复条拆分为独立 hook 与组件；**自治专家（Mission）M1 + M2 + M3**（目标 + 验收合同 → 自动多轮/定时推进：确定性 gate 冻结防作弊 + LLM judge + 预算/熔断 + escalation 收件箱 + daemon 调度器 + webhook 通知 + 专家页；后台服务脱离桌面端生命周期常驻复用 + `server.json` + HTTP token 鉴权 + 开机自启；资源自给 `skill_manage`/`skill_install`/`mcp_install` + 静态扫描护栏 + 用户技能目录合并加载；入站 webhook 触发任务，见 §2.5）。
 
 ---
 
-## 11. 内置工具集（31 静态 + MCP 动态）
+## 11. 内置工具集（含自治任务 6 工具 + MCP 动态）
 
 > 设计范式对齐 Claude Code：每个工具带 6 项元数据（`validateInput`/`isReadOnly`/`isDestructive`/`getPath`/`isEnabled`/`maxResultSizeChars`）+ 4 项分类标记（`category`/`planSafe`/`needsWorkspace`/`visualInput`），权限与 plan 放行由元数据推导，不再硬编码字符串集合。注册表 [tools/registry.ts](desktop/backend/tools/registry.ts) `getAllTools()` 按 `isEnabled`/`needsWorkspace` 门控装配。
 
 ### 11.1 工具清单
 
-| 类别 | 工具 | 说明 |
-| --- | --- | --- |
-| 文件 | `read_file` `write_file` `edit_file` `notebook_edit` | 多模态读（图片/PDF/ipynb）；写/编辑输出侧行级 diff；edit 必须先 read + mtime 陈旧拒绝 + `replace_all` |
-| 搜索 | `grep` `glob` | rg 驱动 + JS 兜底，全参数透传（`-A/-B/-C/-i/-n/type/glob/output_mode/head_limit/offset`） |
-| Shell | `bash` `powershell` | 共享 `runShell`；只读命令（git status/ls/pwd）自动放行；后台 job（上限 3）+ 大输出落盘；powershell 仅 Windows `isEnabled` |
-| 执行 | `git_status` `git_diff` `git_log` `git_commit` | git 四件套，`git_commit` spawn 参数数组防注入 |
-| Web | `web_fetch` `web_search` | `web_fetch` 的 `prompt` 必填；`web_search` 支持 `allowed_domains`/`blocked_domains` |
+| 类别     | 工具                                                                                          | 说明                                                                                                                                                          |
+| -------- | --------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 文件     | `read_file` `write_file` `edit_file` `notebook_edit`                                          | 多模态读（图片/PDF/ipynb）；写/编辑输出侧行级 diff；edit 必须先 read + mtime 陈旧拒绝 + `replace_all`                                                         |
+| 搜索     | `grep` `glob`                                                                                 | rg 驱动 + JS 兜底，全参数透传（`-A/-B/-C/-i/-n/type/glob/output_mode/head_limit/offset`）                                                                     |
+| Shell    | `bash` `powershell`                                                                           | 共享 `runShell`；只读命令（git status/ls/pwd）自动放行；后台 job（上限 3）+ 大输出落盘；powershell 仅 Windows `isEnabled`                                     |
+| 执行     | `git_status` `git_diff` `git_log` `git_commit`                                                | git 四件套，`git_commit` spawn 参数数组防注入                                                                                                                 |
+| Web      | `web_fetch` `web_search`                                                                      | `web_fetch` 的 `prompt` 必填；`web_search` 支持 `allowed_domains`/`blocked_domains`                                                                           |
 | 网页操作 | `open_browser` `browser_list` `browser_click` `browser_input` `browser_scroll` `browser_exec` | `open_browser` 在内置浏览器打开网页；`browser_*` 通过反向 IPC 通道让模型在网页上操作（列元素/点击/输入/滚动/执行任意 JS），用于"模型直接在网页里写小说"等场景 |
-| 任务 | `task_create` `task_get` `task_list` `task_update` `task_stop` | 落盘 `~/.moe-agent/tasks.json` |
-| 自动化 | `cron_create` `cron_list` `cron_delete` | 5 段 cron 解析 + 调度器，executor 由 `chat.ts` 注入后台 `runTurn` |
-| 编排 | `agent` `agent_get_status` `agent_cancel` | 递归子代理（explore/verification/general-purpose）+ 后台化（并发 3）+ 状态/取消 |
-| 提问 | `ask_user` | 复用权限弹窗 `wait/respond` 通道，questions 1-4 项，60s 超时回退 |
-| Plan | `enter_plan_mode` `exit_plan_mode` | 只读探索 + 计划落盘资产（`<sid>-<n>.md`）；exit 可选 `allowedPrompts: ["Tool:pattern"]` 类级预授权（source:'plan'，会话级自动清空）；exit 须权限链 allow |
-| GUI | `screenshot` | 无 url=主屏 CopyFromScreen PNG；有 url=headless Edge/Chrome；默认 ask |
-| MCP | `mcp_list_resources` `mcp_read_resource` `mcp__*`（动态） | 见 §11.3 |
+| 任务     | `task_create` `task_get` `task_list` `task_update` `task_stop`                                | 落盘 `~/.moe-agent/tasks.json`                                                                                                                                |
+| 自动化   | `cron_create` `cron_list` `cron_delete`                                                       | 5 段 cron 解析 + 调度器，executor 由 `chat.ts` 注入后台 `runTurn`                                                                                             |
+| 自治任务 | `mission_create` `mission_update` `resource_request`                                          | 对话里开任务 / 任务内追加验收项·游标·交付物 / 最小打扰地向用户升级（见 §2.5）                                                                                 |
+| 资源自给 | `skill_manage` `skill_install` `mcp_install`                                                  | 自建/修改/删除用户技能 / 从 Git 或 SKILL.md 直链安装（安装前静态扫描）/ 添加或移除 MCP server 并即时连接（见 §2.5）                                          |
+| 编排     | `agent` `agent_get_status` `agent_cancel`                                                     | 递归子代理（explore/verification/general-purpose）+ 后台化（并发 3）+ 状态/取消                                                                               |
+| 提问     | `ask_user`                                                                                    | 复用权限弹窗 `wait/respond` 通道，questions 1-4 项，60s 超时回退                                                                                              |
+| Plan     | `enter_plan_mode` `exit_plan_mode`                                                            | 只读探索 + 计划落盘资产（`<sid>-<n>.md`）；exit 可选 `allowedPrompts: ["Tool:pattern"]` 类级预授权（source:'plan'，会话级自动清空）；exit 须权限链 allow      |
+| GUI      | `screenshot`                                                                                  | 无 url=主屏 CopyFromScreen PNG；有 url=headless Edge/Chrome；默认 ask                                                                                         |
+| MCP      | `mcp_list_resources` `mcp_read_resource` `mcp__*`（动态）                                     | 见 §11.3                                                                                                                                                      |
 
 ### 11.2 权限矩阵
 
 权限级别由元数据 + [permissions.ts](desktop/backend/permissions.ts) `decide()` 决策链推导（显式覆盖 ∪ 元数据合并）：
 
-| 级别 | 工具 |
-| --- | --- |
-| readonly + planSafe + 子代理可见 | `read_file` `grep` `glob` `web_fetch` `web_search` `open_browser` `browser_list` `browser_click` `browser_input` `browser_scroll` `browser_exec` `git_status` `git_diff` `git_log` `task_get` `task_list` `agent_get_status` |
-| 工作区内 allow（写） | `write_file` `edit_file` `notebook_edit` `task_create` `task_update` |
-| 默认 ask | `git_commit` `task_stop` `agent_cancel` `screenshot` `cron_create` `cron_delete` `exit_plan_mode` 全部 `mcp__*` |
-| 无条件 allow | `enter_plan_mode` `ask_user` |
-| 现有决策链（危险命令硬规则 + ask） | `bash` `powershell` `agent`（含后台） |
+| 级别                               | 工具                                                                                                                                                                                                                         |
+| ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| readonly + planSafe + 子代理可见   | `read_file` `grep` `glob` `web_fetch` `web_search` `open_browser` `browser_list` `browser_click` `browser_input` `browser_scroll` `browser_exec` `git_status` `git_diff` `git_log` `task_get` `task_list` `agent_get_status` |
+| 工作区内 allow（写）               | `write_file` `edit_file` `notebook_edit` `task_create` `task_update`                                                                                                                                                         |
+| 默认 ask                           | `git_commit` `task_stop` `agent_cancel` `screenshot` `cron_create` `cron_delete` `exit_plan_mode` `mission_create` `skill_install` `mcp_install` 全部 `mcp__*` |
+| 无条件 allow                       | `enter_plan_mode` `ask_user` `mission_update` `resource_request` `skill_manage` |
+| 现有决策链（危险命令硬规则 + ask） | `bash` `powershell` `agent`（含后台）                                                                                                                                                                                        |
 
 > `getPath` 元数据提供精确路径判定，取代旧版 `hasPathEscape` 猜参数；`isReadOnly` 命中时权限引擎自动放行（bash 的 git status/ls 等）。plan 模式仅放行 `planSafe` 集，写/执行类一律要求批准。
 

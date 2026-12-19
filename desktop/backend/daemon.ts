@@ -1,19 +1,26 @@
 // daemon 统一入口：--pipe / --port 参数分发到传输层
-// Electron 模式: node daemon.js --pipe \\.\pipe\moe-agent
-// Standalone 模式: node daemon.js --port 8720
+// Electron 模式: node daemon.js --pipe \\.\pipe\moe-agent [--tag <buildTag>]
+// Standalone 模式: node daemon.js --port 8720 [--token <token>] [--tag <buildTag>]
+// 启动后写入 ~/.moe-agent/server.json，Electron 主进程据此复用已常驻的后台服务
 import { configureDispatcher } from './models/llm'
 import { startCronScheduler } from './tools/cron'
 import { startRoutingGateway } from './routing/gateway'
+import { startMissionScheduler } from './missions/scheduler'
+import { removeServiceState, writeServiceState } from './service-state'
 
 // 解析命令行参数
-function parseArgs(argv: string[]): { pipe?: string; port?: number } {
-  const args: { pipe?: string; port?: number } = {}
+function parseArgs(argv: string[]): { pipe?: string; port?: number; token?: string; tag?: string } {
+  const args: { pipe?: string; port?: number; token?: string; tag?: string } = {}
   for (let i = 2; i < argv.length; i++) {
     const arg = argv[i]
     if (arg === '--pipe' && i + 1 < argv.length) {
       args.pipe = argv[++i]
     } else if (arg === '--port' && i + 1 < argv.length) {
       args.port = parseInt(argv[++i], 10)
+    } else if (arg === '--token' && i + 1 < argv.length) {
+      args.token = argv[++i]
+    } else if (arg === '--tag' && i + 1 < argv.length) {
+      args.tag = argv[++i]
     }
   }
   return args
@@ -21,28 +28,63 @@ function parseArgs(argv: string[]): { pipe?: string; port?: number } {
 
 async function main(): Promise<void> {
   const args = parseArgs(process.argv)
+  const token = args.token || process.env.MOE_HTTP_TOKEN || ''
 
   // 配置 undici 全局 Dispatcher（代理/超时）
   // 透传代理环境变量：undici 的 Agent.proxy 只接受单一 URL，
   // https 请求优先 HTTPS_PROXY，缺省回退 HTTP_PROXY（小写变体兼容）
-  const proxyUrl = process.env.HTTPS_PROXY || process.env.https_proxy || process.env.HTTP_PROXY || process.env.http_proxy
+  const proxyUrl =
+    process.env.HTTPS_PROXY ||
+    process.env.https_proxy ||
+    process.env.HTTP_PROXY ||
+    process.env.http_proxy
   configureDispatcher(proxyUrl ? { proxy: proxyUrl } : {})
+
+  // 退出时清理状态文件（SIGKILL/任务管理器强杀留下的陈旧状态由 pid 存活检查兜底）
+  const cleanup = (): void => removeServiceState(process.pid)
+  process.on('exit', cleanup)
+  process.on('SIGINT', () => {
+    cleanup()
+    process.exit(0)
+  })
+  process.on('SIGTERM', () => {
+    cleanup()
+    process.exit(0)
+  })
 
   // cron 调度器：每分钟扫描到期 job（executor 由每次 streamChat 装配时注入，见 chat.ts）
   startCronScheduler()
+  // 自治任务调度器：daemon 启动即运行，不依赖聊天/桌面端窗口
+  startMissionScheduler()
 
   if (args.pipe) {
     // Electron 模式：named pipe + CBOR
     const { startPipeTransport } = await import('./transports/pipe')
     startPipeTransport(args.pipe)
     startRoutingGateway()
-    console.log(`daemon ready on pipe: ${args.pipe}`)
+    writeServiceState({
+      pid: process.pid,
+      mode: 'pipe',
+      pipe: args.pipe,
+      token: token || undefined,
+      tag: args.tag,
+      startedAt: new Date().toISOString(),
+    })
+    console.log(`daemon ready on pipe: ${args.pipe} (pid=${process.pid})`)
   } else if (args.port) {
     // Standalone 模式：HTTP + JSON
     const { startHttpTransport } = await import('./transports/http')
-    startHttpTransport(args.port)
+    startHttpTransport(args.port, { token })
     startRoutingGateway()
-    console.log(`daemon ready on port: ${args.port}`)
+    writeServiceState({
+      pid: process.pid,
+      mode: 'http',
+      port: args.port,
+      token: token || undefined,
+      tag: args.tag,
+      startedAt: new Date().toISOString(),
+    })
+    console.log(`daemon ready on port: ${args.port} (pid=${process.pid})`)
   } else {
     console.error('Usage: node daemon.js --pipe <path> | --port <port>')
     process.exit(1)
