@@ -12,6 +12,7 @@ import type { AgentEvent, AgentLoopConfig, PermissionMode, ToolDef, TurnMessage 
 import { runWithMission } from './context'
 import { formatGateFailures, runGates, type GatesOutcome } from './gates'
 import { judgeMission } from './judge'
+import { detectMilestones } from './milestones'
 import { preflightMission, resolveMissionLLM, type ResolvedLLM } from './llm'
 import { computeNextRun, initialNextRun } from './next-run'
 import { notifyMission } from './notify'
@@ -537,6 +538,13 @@ export async function runMissionTurn(id: string, opts: RunMissionOptions = {}): 
     reply: mission.lastReply.slice(0, 1500),
     tools: toolEvents.length,
   })
+
+  // 里程碑自动打点：扫描工作区字数/收入，跨阈值的写 milestone 事件（去重）；失败不影响主流程
+  try {
+    detectMilestones(mission)
+  } catch (e) {
+    console.warn(`[milestone] detect failed ${id}:`, (e as Error).message)
+  }
 
   // 阻塞型 escalation：工具层已经提出且未解决 → 直接进入 needs_user，跳过验收与 judge
   if (mission.escalation && !mission.escalation.resolvedAt && mission.escalation.blocking) {

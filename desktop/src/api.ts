@@ -1223,6 +1223,15 @@ export interface MissionLLMRequest {
   max_tokens?: number
 }
 
+export interface MilestoneDef {
+  id: string
+  label: string
+  stage?: string
+  kind: 'words' | 'money' | 'manual'
+  target?: number
+  unit?: string
+}
+
 export interface Mission {
   id: string
   expertId?: string
@@ -1237,6 +1246,7 @@ export interface Mission {
   status: MissionStatus
   turnsUsed: number
   subgoals: string[]
+  milestones?: MilestoneDef[]
   artifacts: string[]
   escalation?: MissionEscalation
   notepad: Record<string, string>
@@ -1279,6 +1289,7 @@ export interface CreateMissionRequest {
   workspace?: string
   llm?: MissionLLMRequest
   subgoals?: string[]
+  milestones?: MilestoneDef[]
   draft?: boolean
 }
 

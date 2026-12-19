@@ -1023,6 +1023,7 @@ async function dispatch(req: DispatchRequest): Promise<DispatchResult> {
         workspace: b.workspace ? String(b.workspace) : undefined,
         llm: (b.llm as MissionLLM | undefined) || undefined,
         subgoals: Array.isArray(b.subgoals) ? b.subgoals.map(String) : undefined,
+        milestones: b.milestones,
         draft: b.draft === true,
       })
       return { status: 200, data: { ok: true, mission: m } }
@@ -1105,6 +1106,7 @@ async function dispatch(req: DispatchRequest): Promise<DispatchResult> {
       if (b.workspace !== undefined) patch.workspace = b.workspace ? String(b.workspace) : null
       if (b.llm !== undefined) patch.llm = (b.llm as MissionLLM) || null
       if (Array.isArray(b.subgoals)) patch.subgoals = b.subgoals.map(String)
+      if (b.milestones !== undefined) patch.milestones = b.milestones
       const updated = updateMission(mid, patch)
       return { status: 200, data: { ok: true, mission: updated } }
     }

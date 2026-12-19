@@ -4,6 +4,7 @@ import { randomUUID } from 'crypto'
 import type { ToolDef } from './workspace'
 import { getCurrentMissionId } from '../missions/context'
 import { appendEvent, createMission, loadMission, saveMission } from '../missions/store'
+import { recordManualMilestone } from '../missions/milestones'
 import { MAX_NOTEPAD_TOTAL_CHARS, MAX_NOTEPAD_VALUE_CHARS, type Escalation } from '../missions/types'
 
 function requireMissionId(): string {
@@ -78,15 +79,21 @@ export const missionUpdateTool: ToolDef = {
   name: 'mission_update',
   description:
     '更新当前任务：action=add_subgoal（追加验收项，text 必填）、set_notepad（写跨轮游标/状态，key+value）、' +
-    'add_artifact（登记交付物绝对路径，path 必填）、update_acceptance（改验收说明，verification/constraints/boundaries/stop_when）。',
+    'add_artifact（登记交付物绝对路径，path 必填）、update_acceptance（改验收说明，verification/constraints/boundaries/stop_when）、' +
+    'add_milestone（记录关键里程碑到时间线，label 必填，stage 可选，如「第一个读者」「第一次赚到钱」「开始发布」）。',
   parameters: {
     type: 'object',
     properties: {
-      action: { type: 'string', enum: ['add_subgoal', 'set_notepad', 'add_artifact', 'update_acceptance'] },
+      action: {
+        type: 'string',
+        enum: ['add_subgoal', 'set_notepad', 'add_artifact', 'update_acceptance', 'add_milestone'],
+      },
       text: { type: 'string' },
       key: { type: 'string' },
       value: { type: 'string' },
       path: { type: 'string' },
+      label: { type: 'string', description: 'add_milestone 时的里程碑名称' },
+      stage: { type: 'string', description: 'add_milestone 时的阶段（如 创作/发布/收入）' },
       verification: { type: 'string' },
       constraints: { type: 'string' },
       boundaries: { type: 'string' },
@@ -128,6 +135,13 @@ export const missionUpdateTool: ToolDef = {
       saveMission(m)
       appendEvent(id, { type: 'artifact', path: p })
       return `已登记交付物（共 ${m.artifacts.length} 个）`
+    }
+    if (action === 'add_milestone') {
+      const label = String(args.label || '').trim()
+      if (!label) return 'Error: label 必填'
+      const stage = String(args.stage || '').trim() || undefined
+      const added = recordManualMilestone(m, label, stage)
+      return added ? `已记录里程碑：${label}` : `里程碑「${label}」已存在，未重复记录`
     }
     if (action === 'update_acceptance') {
       const a = m.acceptance

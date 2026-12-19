@@ -140,6 +140,8 @@ export interface Mission {
   turnsUsed: number
   /** 运行中追加的验收项（mission_update add_subgoal / API） */
   subgoals: string[]
+  /** 关键里程碑定义；时间线只展示这些节点 + 关键状态（缺省按通用默认集） */
+  milestones?: MilestoneDef[]
   /** 交付物绝对路径（回复中识别 + mission_update 登记） */
   artifacts: string[]
   escalation?: Escalation
@@ -169,10 +171,28 @@ export type MissionEventType =
   | 'verdict'
   | 'escalation'
   | 'artifact'
+  | 'milestone'
   | 'notify'
   | 'permission'
   | 'trigger'
   | 'error'
+
+/**
+ * 里程碑定义：时间线只展示这些关键节点（创建/开写/发布/字数阶梯/收入阶梯/第一读者…）。
+ * kind=auto 由 runner 每轮扫描工作区自动打点；kind=manual 由专家调用 mission_update(add_milestone) 主动打点。
+ */
+export interface MilestoneDef {
+  id: string
+  label: string
+  /** 阶段分组（如 创作/发布/收入），前端按此归类展示 */
+  stage?: string
+  /** 自动打点来源：words=工作区字数；money=收入；manual=专家主动 */
+  kind: 'words' | 'money' | 'manual'
+  /** 触发阈值（words/money 用；manual 可省略） */
+  target?: number
+  /** 单位（字/元），仅展示用 */
+  unit?: string
+}
 
 export interface MissionEvent {
   at?: string
@@ -281,6 +301,29 @@ export function normalizeTier(input: unknown): MissionPermissionTier {
   return VALID_TIERS.includes(input as MissionPermissionTier)
     ? (input as MissionPermissionTier)
     : 'workspace'
+}
+
+/** 归一化里程碑清单：去掉无效项，id 去重，target 取正数 */
+export function normalizeMilestones(input: unknown): MilestoneDef[] | undefined {
+  if (!Array.isArray(input)) return undefined
+  const out: MilestoneDef[] = []
+  const seen = new Set<string>()
+  for (const raw of input) {
+    if (!raw || typeof raw !== 'object') continue
+    const o = raw as Record<string, unknown>
+    const id = str(o.id).trim()
+    const label = str(o.label).trim()
+    if (!id || !label || seen.has(id)) continue
+    const kind = (['words', 'money', 'manual'].includes(str(o.kind)) ? str(o.kind) : 'manual') as MilestoneDef['kind']
+    const def: MilestoneDef = { id, label, kind }
+    if (typeof o.stage === 'string' && o.stage.trim()) def.stage = o.stage.trim()
+    if (typeof o.unit === 'string' && o.unit.trim()) def.unit = o.unit.trim()
+    const target = num(o.target)
+    if (target && target > 0) def.target = target
+    seen.add(id)
+    out.push(def)
+  }
+  return out
 }
 
 export function normalizeNotepad(input: unknown): Record<string, string> {

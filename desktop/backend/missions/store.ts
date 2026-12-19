@@ -8,6 +8,7 @@ import { readJson, writeJson, sanitizeSessionId } from '../store/io'
 import {
   normalizeAcceptance,
   normalizeBudget,
+  normalizeMilestones,
   normalizeNotepad,
   normalizeSchedule,
   normalizeTier,
@@ -132,6 +133,7 @@ export interface CreateMissionInput {
   workspace?: string
   llm?: MissionLLM
   subgoals?: string[]
+  milestones?: unknown
   /** 创建后直接激活（默认 true；draft=true 时仅保存为草稿） */
   draft?: boolean
 }
@@ -156,6 +158,7 @@ export function createMission(input: CreateMissionInput): Mission {
     status: input.draft ? 'draft' : 'active',
     turnsUsed: 0,
     subgoals: Array.isArray(input.subgoals) ? input.subgoals.map(String) : [],
+    milestones: normalizeMilestones(input.milestones),
     artifacts: [],
     notepad: {},
     createdAt: now,
@@ -166,6 +169,14 @@ export function createMission(input: CreateMissionInput): Mission {
   }
   saveMission(m)
   appendEvent(m.id, { type: 'status', status: m.status, reason: input.draft ? 'draft' : 'created' })
+  appendEvent(m.id, {
+    type: 'milestone',
+    id: 'created',
+    label: input.draft ? '创建任务草稿' : '创建专家任务',
+    stage: '起点',
+    kind: 'manual',
+    unit: '',
+  })
   return m
 }
 
@@ -180,6 +191,7 @@ export interface UpdateMissionPatch {
   workspace?: string | null
   llm?: MissionLLM | null
   subgoals?: string[]
+  milestones?: unknown
   notepad?: Record<string, string>
   artifacts?: string[]
 }
@@ -213,6 +225,7 @@ export function updateMission(id: string, patch: UpdateMissionPatch): Mission | 
   if (patch.workspace !== undefined) m.workspace = patch.workspace || undefined
   if (patch.llm !== undefined) m.llm = patch.llm || undefined
   if (patch.subgoals !== undefined) m.subgoals = patch.subgoals.map(String)
+  if (patch.milestones !== undefined) m.milestones = normalizeMilestones(patch.milestones)
   if (patch.notepad !== undefined) m.notepad = normalizeNotepad(patch.notepad)
   if (patch.artifacts !== undefined) m.artifacts = patch.artifacts.map(String)
   saveMission(m)

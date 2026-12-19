@@ -112,6 +112,17 @@ interface EventView {
 function summarizeEvent(e: MissionEvent): EventView {
   const s = (k: string): string => (e[k] === undefined || e[k] === null ? '' : String(e[k]))
   switch (e.type) {
+    case 'milestone': {
+      const stage = s('stage')
+      const value = Number(e.value ?? 0)
+      const unit = s('unit')
+      const val = Number.isFinite(value) && value > 0 ? ` · ${value.toLocaleString()}${unit}` : ''
+      return {
+        label: stage ? `★ ${stage}` : '★ 里程碑',
+        text: `${s('label')}${val}`,
+        tone: 'ok',
+      }
+    }
     case 'status': {
       const st = s('status')
       return {
@@ -1104,6 +1115,22 @@ function MissionDetail({
   onDelete,
 }: DetailProps) {
   const meta = STATUS_META[m.status] || STATUS_META.draft
+  const [showAllEvents, setShowAllEvents] = useState(false)
+  // 里程碑视图：默认只显示里程碑 + 关键状态流转（创建/受阻/等待/完成），技术事件折叠
+  const highlightEvents = useMemo(
+    () =>
+      timeline.filter((e) => {
+        if (e.type === 'milestone') return true
+        if (e.type === 'status') {
+          const r = String(e.reason || '')
+          return ['created', 'blocked', 'needs_user', 'done', 'paused', 'resumed'].includes(r)
+        }
+        if (e.type === 'escalation') return e.action !== 'resolved'
+        return false
+      }),
+    [timeline]
+  )
+  const technicalCount = timeline.length - highlightEvents.length
   const esc = m.escalation && !m.escalation.resolvedAt ? m.escalation : null
   const gates = m.acceptance.gates || []
   const sectionCls = 'rounded-xl p-3.5'
@@ -1482,23 +1509,51 @@ function MissionDetail({
         </div>
       )}
 
-      {/* 时间线 */}
+      {/* 时间线：默认只显示关键里程碑，技术事件折叠 */}
       <div className={sectionCls} style={sectionStyle}>
-        <div className="text-xs font-medium mb-2">执行时间线（{timeline.length}）</div>
-        {timeline.length === 0 ? (
+        <div className="flex items-center justify-between mb-2">
+          <div className="text-xs font-medium">关键里程碑（{highlightEvents.length}）</div>
+          {technicalCount > 0 && (
+            <button
+              onClick={() => setShowAllEvents((v) => !v)}
+              className="text-[10px] px-2 py-0.5 rounded-md transition-colors hover:opacity-70"
+              style={{ color: 'var(--text-tertiary)', background: 'var(--bg-secondary)' }}
+            >
+              {showAllEvents ? '仅看里程碑' : `显示全部 ${timeline.length} 条`}
+            </button>
+          )}
+        </div>
+        {(showAllEvents ? timeline : highlightEvents).length === 0 ? (
           <div className="text-xs" style={{ color: 'var(--text-tertiary)' }}>
-            还没有运行记录
+            还没有里程碑记录
           </div>
         ) : (
           <div className="space-y-1.5">
-            {timeline.map((e, i) => {
+            {(showAllEvents ? timeline : highlightEvents).map((e, i) => {
               const v = summarizeEvent(e)
+              const isMilestone = e.type === 'milestone'
               return (
-                <div key={i} className="flex items-start gap-2 text-[11px]">
+                <div
+                  key={i}
+                  className="flex items-start gap-2 text-[11px]"
+                  style={
+                    isMilestone
+                      ? {
+                          padding: '4px 6px',
+                          margin: '0 -6px',
+                          borderRadius: 6,
+                          background: 'var(--bg-secondary)',
+                        }
+                      : undefined
+                  }
+                >
                   <span className="shrink-0 font-mono" style={{ color: 'var(--text-tertiary)' }}>
                     {e.at ? fmtTime(String(e.at)) : '--'}
                   </span>
-                  <span className="shrink-0 w-9" style={{ color: toneColor(v.tone) }}>
+                  <span
+                    className="shrink-0 w-14"
+                    style={{ color: toneColor(v.tone), fontWeight: isMilestone ? 600 : 400 }}
+                  >
                     {v.label}
                   </span>
                   <span className="flex-1 break-all" style={{ color: 'var(--text-secondary)' }}>
