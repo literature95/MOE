@@ -11,6 +11,8 @@ export interface ServiceState {
   mode: 'pipe' | 'http'
   pipe?: string
   port?: number
+  /** HTTP 监听地址（缺省 127.0.0.1；远程部署时可为 0.0.0.0） */
+  host?: string
   /** HTTP 鉴权 token（可选；设置后除 /api/health 外请求必须携带 x-moe-token 或 Authorization: Bearer） */
   token?: string
   /** 构建标签（版本 + daemon.js mtime）：Electron 启动时不一致则替换旧 daemon */

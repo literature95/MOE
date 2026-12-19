@@ -151,7 +151,8 @@ Layer 9  store/session.ts    JSONL append-only 会话存储 + turn 级 save poin
 - **无人值守调度**（`backend/missions/scheduler.ts`）：daemon 启动即 `startMissionScheduler()`，每 `MOE_MISSION_TICK_MS`（默认 5000ms）扫描到期 `active` 任务，并发上限 2，任务级 `inFlight` 防重入；重启后按 `nextRunAt` 恢复。
 - **关键里程碑时间线**（`backend/missions/milestones.ts`）：任务可定义 `milestones`（`{ id, label, stage, kind: words|money|manual, target?, unit? }`）；轮末扫描工作区统计字数（读写作计划 `02-写作计划.json` 的 `wordCount` 或扫 `*.md`）、收入（读 `收入证据.md` 的「累计/总收入」），跨阈值自动写 `milestone` 事件并去重；无法自动推断的节点（第一个读者、第一次赚钱、开始发布等）由专家用 `mission_update(action=add_milestone, label, stage)` 主动打点；创建任务自动记「创建专家任务」。前端时间线默认只显示里程碑 + 关键状态，技术事件可展开。
 - **后台服务常驻 + 开机自启**（M2 服务化）：daemon 启动写入 `~/.moe-agent/server.json`（`pid/mode/pipe|port/token/tag/startedAt`，`MOE_SERVICE_STATE_PATH` 可覆盖），Electron 以 `detached` 方式拉起 daemon 且退出时**不再结束它**——关闭桌面端后任务继续自动运行；再次打开桌面端时若 `server.json` 中 pid 存活且构建标签一致（`版本:daemon.js mtime`）则直接复用（等待管道就绪），否则结束旧进程并启动新 daemon；看门狗在应用运行期间异常退出 1s 后拉起；日志写 `~/.moe-agent/logs/daemon.log`（>5MB 轮转）。`--hidden` 模式（开机自启调用）只确保后台服务就绪后退出、不创建窗口。专家页左下角显示后台服务状态并可切换「开机自启后台服务」：Windows 写 `HKCU\...\Run`（打包态指向 `MOE.exe --hidden` 包装器）、macOS 写 `~/Library/LaunchAgents/com.moe.agent.service.plist`、Linux 写 `~/.config/autostart/moe-agent.desktop`。自动更新安装前先停后台服务（`before-quit-for-update`），避免 Windows 下运行中的 exe 锁文件；手动停止用 `npm run service:stop`。
-- **HTTP token 鉴权**：`daemon --port 8720 --token <t>` 或 `MOE_HTTP_TOKEN=<t>` 开启后，除 `/api/health` 与 CORS 预检外的所有请求必须携带 `x-moe-token: <t>` 或 `Authorization: Bearer <t>`，否则 401（token 同时记入 `server.json`）；默认未设置 token 时保持本地开发零配置。
+- **HTTP token 鉴权**：`daemon --port 8720 --token <t>` 或 `MOE_HTTP_TOKEN=<t>` 开启后，除 `/api/health`、CORS 预检与静态页面外的所有 `/api/*` 请求必须携带 `x-moe-token: <t>` 或 `Authorization: Bearer <t>`，否则 401（token 同时记入 `server.json`）；默认未设置 token 时保持本地开发零配置。
+- **M4 跨端**（daemon 托管 Web 面板 + 消息网关）：`backend/web-static.ts` 由 daemon 直接托管 Vite 构建产物（`dist/`），`GET /` 与 SPA 路由返回页面、`/assets/*` 长缓存，路径穿越防护；前端 `api.ts` 的 API 基址在 daemon 托管下自动走同源（Vite dev 仍打 127.0.0.1:8720），`?token=<t>` 首次访问写入 localStorage 并自动注入后续请求 header。远程访问用 `daemon --port 8720 --host 0.0.0.0 --token <t>`（非回环监听强制要求 token，否则拒绝启动），浏览器打开 `http://<服务器>:8720/?token=<t>` 即与桌面端看到同一批任务。`gateway/`：`webhook.ts` 按 URL 识别企微/钉钉/飞书/ntfy 并适配 payload（`missionWebhookUrl` 或 `missionWebhooks` 数组 / `MOE_MISSION_WEBHOOK`），`telegram.ts` 走 Bot API 长轮询，入站命令 `/goal` `/list` `/status` `/pause` `/resume` `/run` `/respond` `/help` 复用 router.dispatch，任务通知广播到 Telegram（配置 `telegramBotToken`/`telegramChatId` 或 `MOE_TELEGRAM_TOKEN`/`MOE_TELEGRAM_CHAT_ID`）。按用户决定不做 Docker。
 - **权限**：`readonly` 走 `plan` 只读集；`workspace`/`full` 走 `bypass` + 自动响应（`full` 放行全部 ask，`workspace` 仅额外放行资源自给类 `skill_install`/`mcp_install`，其余 ask 拒绝），硬规则（危险命令/路径越界/免疫目录）任何模式不可绕过；每次自动决策写 `permission` 事件。
 - **UI**：对话/工作/专家三模式（[ChatPage.tsx](desktop/src/pages/ChatPage.tsx) 顶部切换），[ExpertPage.tsx](desktop/src/pages/ExpertPage.tsx)：左栏任务列表 + 待回复收件箱；右栏详情（状态/立即运行/暂停/继续/删除、escalation 回复卡片、验收合同与 gate 结果输出、追加验收项、最近一轮判定与回复、交付物、notepad、**关键里程碑时间线**（默认只显示创建/立项/开写/发布/字数与收入阶梯等里程碑，技术事件可展开）；新建向导只需写一句话目标，可点「AI 补全验收标准」由 `draft-contract` 扩成完整合同，再选推进方式/预算/权限档位。
 
@@ -291,6 +292,9 @@ npm run dev:electron        # 自动 build:backend + build:electron → spawn da
 | `MOE_HTTP_TOKEN`             | HTTP 独立模式鉴权 token（也可用 `--token` 传入）               | 环境变量 / daemon 参数                 | 未设置（不鉴权）                 |
 | `MOE_SERVICE_STATE_PATH`     | 后台服务状态文件路径覆盖（测试隔离）                           | 环境变量                               | `~/.moe-agent/server.json`       |
 | `MOE_USER_SKILLS_DIR`        | 用户技能目录覆盖（`skill_manage`/`skill_install` 写入位置）    | 环境变量                               | `~/.moe-agent/skills`            |
+| `MOE_WEB_DIST`               | Web 面板构建产物目录覆盖（默认 daemon 旁的 `dist/`）          | 环境变量                               | `desktop/dist`                   |
+| `MOE_TELEGRAM_TOKEN`         | Telegram Bot token（或配置 `telegramBotToken`；两者都设才启用网关） | 环境变量 / 配置                       | 未设置                           |
+| `MOE_TELEGRAM_CHAT_ID`       | Telegram 允许控制的 chat id（或配置 `telegramChatId`）        | 环境变量 / 配置                       | 未设置                           |
 
 ### 4.2 强制配置项（应用内「设置」面板）
 
@@ -533,7 +537,7 @@ function configureDispatcher(config?: {
 - **供应链硬化**（对齐 Pi 工程纪律）：直接依赖全部精确锁定（`.npmrc` `save-exact=true`，无 `^`/`~`）；`package-lock.json` 是依赖事实基准；`.npmrc` 另设 `min-release-age=2` 拒绝解析"同日发布"的依赖（npm 11 会提示 Unknown config 属正常，行为仍生效）
 - **lockfile 闸门**：暂存 `package-lock.json` 提交时若无 `MOE_ALLOW_LOCKFILE_CHANGE=1` 环境变量则直接拒绝，依赖变更必须有意识提交
 - **hooks 换行**：`.gitattributes` 强制钩子脚本 LF（`eol=lf`），防止 Windows 检出 CRLF 破坏 `/bin/sh`
-- 仓库已配置版本化 pre-commit 钩子（`desktop/scripts/hooks/pre-commit`），提交前自动执行 `check:lockfile` + `check:providers`（seed 与生成产物一致性）+ `build:backend` + 全量测试套件（`test.js` 776 断言 + `verify-tools.js` 316 断言，共 1092）+ `check-readme-numbers`（文档断言数门禁，P1-5）
+- 仓库已配置版本化 pre-commit 钩子（`desktop/scripts/hooks/pre-commit`），提交前自动执行 `check:lockfile` + `check:providers`（seed 与生成产物一致性）+ `build:backend` + 全量测试套件（`test.js` 795 断言 + `verify-tools.js` 316 断言，共 1111）+ `check-readme-numbers`（文档断言数门禁，P1-5）
 - 启用方式（克隆后、仓库根目录执行一次）：`git config core.hooksPath desktop/scripts/hooks`
 - 目的：杜绝修订记录"全绿"声明与实际测试结果脱节（历史教训见 TURN-BASED-LOOP.md §20 "修复"行）
 
@@ -659,8 +663,13 @@ desktop/
 │       └── FileEditor.tsx
 ├── backend/                # Node.js 后端（全部 TypeScript，tsc in-place 编译）
 │   ├── tsconfig.json       # 后端 TS 编译配置（include backend/**/*.ts，含 vendor/cbor/）
-│   ├── daemon.ts           # 统一入口：--pipe / --port / --token / --tag；启动自治任务调度器；写/清 server.json
+│   ├── daemon.ts           # 统一入口：--pipe / --port / --token / --tag / --host；启动任务调度器与消息网关；写/清 server.json
 │   ├── service-state.ts    # 后台服务状态文件（~/.moe-agent/server.json）读写 + pid 存活判断
+│   ├── web-static.ts       # M4：daemon 托管 Vite 构建产物（SPA fallback / assets 长缓存 / 路径穿越防护）
+│   ├── gateway/            # M4 消息网关：webhook 出站（企微/钉钉/飞书/ntfy）+ Telegram 双向命令
+│   │   ├── types.ts        # GatewayMessage / InboundMessage / MessageGateway 接口
+│   │   ├── webhook.ts      # URL 平台识别 + payload 适配 + 多目标广播
+│   │   └── telegram.ts     # Bot API 长轮询入站 + 命令解析（复用 router.dispatch）+ 出站发送
 │   ├── protocol.ts         # 协议 v2 帧编解码 + CBOR + 消息工厂
 │   ├── router.ts           # 共享 dispatcher（非流式路由，pipe/http 共用；含 /api/work/* 历史、保存与图片资产）
 │   ├── chat.ts             # streamChat 流式核心（上下文解析 + 工具调用 + 记忆 + cron executor 装配）
@@ -733,7 +742,7 @@ desktop/
 │       ├── options.ts
 │       └── LICENSE
 ├── tests/                  # 后端测试（tsc 编译到 dist/tests/；源码通过 ../backend 导入）
-│   ├── test.ts             # 后端冒烟测试脚本（776 断言，含工作模式、文件夹引用、文件树重命名/删除、专家评测、本地路由、模型自管上下文、主对话重试、自治任务目标内核与后台服务/token 鉴权、资源自给工具、入站 webhook 触发测试）
+│   ├── test.ts             # 后端冒烟测试脚本（795 断言，含工作模式、文件夹引用、文件树重命名/删除、专家评测、本地路由、模型自管上下文、主对话重试、自治任务目标内核与后台服务/token 鉴权、资源自给工具、入站 webhook 触发、Web 面板静态托管、消息网关测试）
 │   └── verify-tools.ts     # 工具适配验证脚本（316 断言：元数据一致性 + 动态注册 + 落盘 + MCP 端到端）
 ├── dist/                   # 编译产物（gitignore）：dist/backend/ + dist/tests/ + dist/electron/（tsc -b，含 .js + .d.ts）+ index.html + assets/（vite build）
 ├── dist-package/            # 打包产物（gitignore）：MOE-Agent-Setup-<ver>.exe + win-unpacked/（免安装版）
@@ -771,7 +780,7 @@ desktop/
   - 多会话管理（重命名、删除、导出）
   - 技能市场与插件体系
   - LSP 集成 / Worktree 隔离（暂缓，见 §11.4）
-- **已完成里程碑**：内置工具集扩展（12 → 31 工具 + MCP 动态工具，分 5 阶段，详见 [docs/plan.md](docs/plan.md) 与 §11）；代理环境变量透传（`HTTP_PROXY`/`HTTPS_PROXY` → undici Dispatcher，见 §8.1）；内置浏览器面板（右栏 Globe 按钮触发，Electron 模式用原生 `WebContentsView` 渲染，浏览器模式回退 iframe + 后端 `/api/web/fetch` 纯文本，大模型调用 `web_fetch`/`open_browser` 时经 `tool_start` 事件自动打开网址，见 [BrowserPanel.tsx](desktop/src/components/workspace/BrowserPanel.tsx)；DOM 快照改为事件驱动 + 防抖）；**桌面端打包分发**（`npm run dist:win` 产出 Windows x64 NSIS 安装包 + 免安装版，见 §3.4）；面板拖拽统一为 `useResizablePanel`，聊天流/首向导/权限弹窗/恢复条拆分为独立 hook 与组件；**自治专家（Mission）M1 + M2 + M3**（目标 + 验收合同 → 自动多轮/定时推进：确定性 gate 冻结防作弊 + LLM judge + 预算/熔断 + escalation 收件箱 + daemon 调度器 + webhook 通知 + 专家页；后台服务脱离桌面端生命周期常驻复用 + `server.json` + HTTP token 鉴权 + 开机自启；资源自给 `skill_manage`/`skill_install`/`mcp_install` + 静态扫描护栏 + 用户技能目录合并加载；入站 webhook 触发任务，见 §2.5）。
+- **已完成里程碑**：内置工具集扩展（12 → 31 工具 + MCP 动态工具，分 5 阶段，详见 [docs/plan.md](docs/plan.md) 与 §11）；代理环境变量透传（`HTTP_PROXY`/`HTTPS_PROXY` → undici Dispatcher，见 §8.1）；内置浏览器面板（右栏 Globe 按钮触发，Electron 模式用原生 `WebContentsView` 渲染，浏览器模式回退 iframe + 后端 `/api/web/fetch` 纯文本，大模型调用 `web_fetch`/`open_browser` 时经 `tool_start` 事件自动打开网址，见 [BrowserPanel.tsx](desktop/src/components/workspace/BrowserPanel.tsx)；DOM 快照改为事件驱动 + 防抖）；**桌面端打包分发**（`npm run dist:win` 产出 Windows x64 NSIS 安装包 + 免安装版，见 §3.4）；面板拖拽统一为 `useResizablePanel`，聊天流/首向导/权限弹窗/恢复条拆分为独立 hook 与组件；**自治专家（Mission）M1 + M2 + M3 + M4**（目标 + 验收合同 → 自动多轮/定时推进：确定性 gate 冻结防作弊 + LLM judge + 预算/熔断 + escalation 收件箱 + daemon 调度器 + webhook 通知 + 专家页；后台服务脱离桌面端生命周期常驻复用 + `server.json` + HTTP token 鉴权 + 开机自启；资源自给 `skill_manage`/`skill_install`/`mcp_install` + 静态扫描护栏 + 用户技能目录合并加载；入站 webhook 触发任务、关键里程碑时间线、M4 跨端（daemon 托管 Web 面板 + 手机同源访问 + 企微/钉钉/飞书/ntfy 出站 + Telegram 双向命令），见 §2.5）。
 
 ---
 

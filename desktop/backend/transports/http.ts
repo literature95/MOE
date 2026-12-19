@@ -9,6 +9,7 @@ import type { ChatConfig } from '../chat'
 import { buildChatConfig } from '../chat-config'
 import { streamWork } from '../work'
 import type { WorkRunBody } from '../work'
+import { resolveStatic } from '../web-static'
 
 // P2-1 steer 流式插话：活跃 chat 会话注册表（sessionId → config，经 __steerChat 转发）
 const activeChats = new Map<string, ChatConfig>()
@@ -83,8 +84,12 @@ function readBody(req: IncomingMessage): Promise<unknown> {
   })
 }
 
-function startHttpTransport(port = 8720, opts: { token?: string } = {}): http.Server {
+function startHttpTransport(
+  port = 8720,
+  opts: { token?: string; host?: string } = {}
+): http.Server {
   const token = opts.token || ''
+  const host = opts.host || '127.0.0.1'
   const server = http.createServer(
     async (req: IncomingMessage, res: ServerResponse) => {
       const parsed = new URL(req.url || '/', `http://${req.headers.host}`)
@@ -99,6 +104,28 @@ function startHttpTransport(port = 8720, opts: { token?: string } = {}): http.Se
       if (method === 'OPTIONS') {
         res.writeHead(204, CORS_HEADERS)
         res.end()
+        return
+      }
+
+      // Web 面板静态托管：GET 且非 /api/ 路径由构建产物提供（手机/远程浏览器可访问）
+      // 静态文件本身不含敏感数据，放行；同源 API 请求仍受下面的 token 鉴权保护
+      if (method === 'GET' && !p.startsWith('/api/')) {
+        const asset = resolveStatic(p)
+        if (asset) {
+          res.writeHead(asset.status, {
+            'Content-Type': asset.contentType,
+            ...(asset.cacheControl ? { 'Cache-Control': asset.cacheControl } : {}),
+          })
+          res.end(asset.body)
+          return
+        }
+        // 构建产物不存在：给一个明确提示，避免返回 JSON 让前端白屏
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+        res.end(
+          '<!doctype html><meta charset="utf-8"><title>MOE Agent</title>' +
+            '<div style="font-family:sans-serif;padding:40px;color:#71717a">' +
+            '<h2>Web 面板未构建</h2><p>请在 desktop 目录运行 <code>npm run build</code> 生成 dist/ 后重启服务。</p></div>'
+        )
         return
       }
 
@@ -213,7 +240,7 @@ function startHttpTransport(port = 8720, opts: { token?: string } = {}): http.Se
     }
   )
 
-  server.listen(port, '127.0.0.1')
+  server.listen(port, host)
   return server
 }
 

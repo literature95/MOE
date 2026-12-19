@@ -219,6 +219,9 @@ import {
   isPidAlive,
 } from '../backend/service-state'
 import { startHttpTransport, isHttpRequestAuthorized } from '../backend/transports/http'
+import { resolveStatic } from '../backend/web-static'
+import { detectPlatform, buildPayload } from '../backend/gateway/webhook'
+import { handleCommand } from '../backend/gateway/telegram'
 
 let pass = 0
 let fail = 0
@@ -7415,6 +7418,94 @@ async function main(): Promise<void> {
     deleteMission(m.id)
     if (prevMissionsDir61 === undefined) delete process.env.MOE_MISSIONS_DIR
     else process.env.MOE_MISSIONS_DIR = prevMissionsDir61
+  }
+
+  // [62] Web 面板静态托管（M4 跨端）
+  console.log('\n[62] Web 面板静态托管')
+  {
+    const webTmp = path.join(tmpDir, 'web-dist')
+    fs.mkdirSync(path.join(webTmp, 'assets'), { recursive: true })
+    fs.writeFileSync(path.join(webTmp, 'index.html'), '<!doctype html><title>MOE</title>')
+    fs.writeFileSync(path.join(webTmp, 'assets', 'app.js'), 'console.log(1)')
+    fs.mkdirSync(path.join(webTmp, 'secret'), { recursive: true })
+    fs.writeFileSync(path.join(webTmp, 'secret', 'key.txt'), 'SHOULD_NOT_LEAK')
+
+    // 根路径 → index.html
+    const root = resolveStatic('/', webTmp)
+    assert(
+      !!root && root.status === 200 && root.body.toString().includes('MOE'),
+      '静态托管：/ 返回 index.html'
+    )
+    assert(!!root && /text\/html/.test(root.contentType), '静态托管：HTML content-type')
+
+    // 真实资源 → js，assets 长缓存
+    const js = resolveStatic('/assets/app.js', webTmp)
+    assert(!!js && js.body.toString().includes('console.log'), '静态托管：assets 资源可读')
+    assert(!!js && /immutable/.test(js.cacheControl || ''), '静态托管：assets 设置长缓存')
+
+    // SPA fallback：未知路径回 index.html
+    const spa = resolveStatic('/some/route', webTmp)
+    assert(!!spa && spa.body.toString().includes('MOE'), '静态托管：SPA fallback 到 index.html')
+
+    // 路径穿越防护：../ 不能读到 dist 外
+    const escape = resolveStatic('/../secret/key.txt', webTmp)
+    assert(
+      escape === null || !escape.body.toString().includes('SHOULD_NOT_LEAK'),
+      '静态托管：路径穿越被拦截'
+    )
+
+    // API 路径不交给静态服务
+    assert(resolveStatic('/api/missions', webTmp) === null, '静态托管：/api/ 路径不处理')
+
+    // token 鉴权（静态资源本身放行仍由 http 层控制，这里只验证鉴权函数不变）
+    assert(isHttpRequestAuthorized({ 'x-moe-token': 'abc' }, 'abc'), '静态托管：token 校验仍有效')
+  }
+
+  // [63] 消息网关（M4 跨端）
+  console.log('\n[63] 消息网关')
+  {
+    assert(
+      detectPlatform('https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=x') === 'wecom',
+      '网关：识别企微'
+    )
+    assert(
+      detectPlatform('https://oapi.dingtalk.com/robot/send?access_token=x') === 'dingtalk',
+      '网关：识别钉钉'
+    )
+    assert(
+      detectPlatform('https://open.feishu.cn/open-apis/bot/v2/hook/x') === 'feishu',
+      '网关：识别飞书'
+    )
+    assert(detectPlatform('https://ntfy.sh/moe') === 'ntfy', '网关：识别 ntfy')
+    assert(detectPlatform('https://example.com/hook') === 'generic', '网关：未知走通用')
+
+    const wecom = buildPayload('wecom', { text: '你好' })
+    assert(
+      (JSON.parse(wecom.body) as { msgtype: string }).msgtype === 'text',
+      '网关：企微 payload 格式'
+    )
+    const feishu = buildPayload('feishu', { text: '你好' })
+    assert(
+      (JSON.parse(feishu.body) as { msg_type: string }).msg_type === 'text',
+      '网关：飞书 payload 格式'
+    )
+    const ntfy = buildPayload('ntfy', { text: '你好' })
+    assert(
+      ntfy.body === '你好' && /text\/plain/.test(ntfy.headers['Content-Type']),
+      '网关：ntfy 纯文本'
+    )
+    const generic = buildPayload('generic', { text: '你好', meta: { kind: 'done' } })
+    assert(
+      (JSON.parse(generic.body) as { source: string; kind: string }).kind === 'done',
+      '网关：通用 payload 带 meta'
+    )
+
+    // Telegram 命令解析（不触发真实网络：/help、/list 空列表、未识别命令）
+    const cfg = { token: '', chatId: '0' }
+    const help = await handleCommand('/help', cfg)
+    assert(help.includes('/goal') && help.includes('/respond'), '网关：Telegram /help 列出指令')
+    const unknown = await handleCommand('/nope', cfg)
+    assert(unknown.includes('未识别'), '网关：Telegram 未识别命令提示')
   }
 
   // 清理

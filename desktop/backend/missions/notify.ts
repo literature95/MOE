@@ -1,6 +1,7 @@
 // 任务通知：事件流记录 + 可选 webhook 出站（通用 JSON；兼容企微/飞书/钉钉群机器人的自定义机器人网关）
 // 配置：config.json 的 missionWebhookUrl 或环境变量 MOE_MISSION_WEBHOOK
 import { loadConfig } from '../store/config'
+import { broadcastGateway } from '../gateway'
 import { appendEvent } from './store'
 import type { Mission } from './types'
 
@@ -53,4 +54,19 @@ export async function notifyMission(mission: Mission, n: MissionNotification): P
   } catch (e) {
     appendEvent(mission.id, { type: 'notify', kind: 'webhook', ok: false, error: (e as Error).message })
   }
+
+  // 消息网关（Telegram 等入站类）：发人类可读摘要 + 交付物；网关未装载时此处为 0，零开销
+  const kindLabel: Record<string, string> = {
+    done: '✅ 完成',
+    needs_user: '🙋 需要你处理',
+    blocked: '⛔ 受阻',
+    paused: '⏸ 已暂停',
+    run_done: '▶️ 跑完一轮',
+    error: '❌ 出错',
+  }
+  await broadcastGateway({
+    text: `[${kindLabel[n.kind] || n.kind}] ${mission.title}\n${n.summary}\n任务ID：${mission.id}`,
+    attachments: n.artifacts || mission.artifacts,
+    meta: { mission_id: mission.id, kind: n.kind, status: mission.status },
+  })
 }

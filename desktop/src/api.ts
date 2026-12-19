@@ -1,6 +1,47 @@
 import { type Choice, type Message } from './store'
 
-const BASE = 'http://127.0.0.1:8720'
+/**
+ * API 基址：
+ * - Vite dev（:5173）走独立后端 127.0.0.1:8720
+ * - daemon 托管的 Web 面板（含手机/远程）走同源相对路径，避免把 API 打到访问者自己的 localhost
+ * - Electron 走 IPC，不经过这里
+ */
+const DEV_BACKEND = 'http://127.0.0.1:8720'
+const TOKEN_KEY = 'moe_token'
+
+function apiBase(): string {
+  if (typeof window === 'undefined') return DEV_BACKEND
+  const isDev = window.location.port === '5173' || window.location.port === '5174'
+  return isDev ? DEV_BACKEND : ''
+}
+
+/** 从 URL ?token= 读取并持久化 token（远程面板首次访问用），后续请求自动带上 */
+function initTokenFromUrl(): void {
+  if (typeof window === 'undefined') return
+  try {
+    const t = new URLSearchParams(window.location.search).get('token')
+    if (t) {
+      localStorage.setItem(TOKEN_KEY, t)
+      // 用掉后从地址栏移除，避免 token 留在 URL/历史记录里
+      const url = new URL(window.location.href)
+      url.searchParams.delete('token')
+      window.history.replaceState({}, '', url.pathname + url.search + url.hash)
+    }
+  } catch (_e) {
+    /* localStorage/URL 不可用时忽略 */
+  }
+}
+initTokenFromUrl()
+
+function authHeaders(): Record<string, string> {
+  if (typeof window === 'undefined') return {}
+  try {
+    const t = localStorage.getItem(TOKEN_KEY)
+    return t ? { 'x-moe-token': t } : {}
+  } catch (_e) {
+    return {}
+  }
+}
 
 // ============ 通道选择 ============
 // 部署形态决定通道：Electron 模式（preload 注入了 electronAPI.api）走 named pipe + CBOR，
@@ -233,10 +274,10 @@ async function request<T>(
           .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`)
           .join('&')
       : ''
-  const url = `${BASE}${urlPath}${qs}`
-  const init: RequestInit = { method }
+  const url = `${apiBase()}${urlPath}${qs}`
+  const init: RequestInit = { method, headers: { ...authHeaders() } }
   if (opts.body !== undefined) {
-    init.headers = { 'Content-Type': 'application/json' }
+    init.headers = { ...init.headers, 'Content-Type': 'application/json' }
     init.body = JSON.stringify(opts.body)
     if (opts.keepalive) (init as RequestInit & { keepalive?: boolean }).keepalive = true
   }
@@ -957,7 +998,7 @@ async function* sseStream(
     url,
     {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...authHeaders() },
       body: JSON.stringify(body),
       signal,
     },
@@ -989,7 +1030,7 @@ async function* chatStreamHTTP(
   body: { message: string; session_id: string; config: Record<string, unknown> },
   signal?: AbortSignal
 ): AsyncGenerator<ChatStreamEvent> {
-  yield* sseStream(`${BASE}/api/chat`, body, signal) as AsyncGenerator<ChatStreamEvent>
+  yield* sseStream(`${apiBase()}/api/chat`, body, signal) as AsyncGenerator<ChatStreamEvent>
 }
 
 export async function* chatStream(
@@ -1045,7 +1086,7 @@ export async function* workStream(
     ) as AsyncGenerator<WorkStreamEvent>
   } else {
     yield* sseStream(
-      `${BASE}/api/work/run`,
+      `${apiBase()}/api/work/run`,
       body as unknown as Record<string, unknown>,
       signal
     ) as AsyncGenerator<WorkStreamEvent>

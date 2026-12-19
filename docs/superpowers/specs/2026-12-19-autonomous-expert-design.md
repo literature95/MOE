@@ -1,7 +1,7 @@
 # 自治专家（Autonomous Expert）设计：目标 + 验收 → 持续自动完成
 
 日期：2026-12-19
-状态：实施中 —— M1 完成（`tests/test.ts` [58] 段）；M2 完成（调度器 / notepad / escalation 收件箱 / webhook 出站 / 专家页 / daemon 常驻复用 + `server.json` + HTTP token 鉴权 + 开机自启 + 入站 webhook 触发任务，[59] / [61] 段）；M3 完成（`resource_request` / `mission_update` / 任务权限档位 / 交付物识别 / `skill_manage` / `skill_install` / `mcp_install` + 安装前静态扫描 + 用户技能目录合并加载，[60] 段）；M4–M5 待做
+状态：实施中 —— M1 完成（`tests/test.ts` [58] 段）；M2 完成（调度器 / notepad / escalation 收件箱 / webhook 出站 / 专家页 / daemon 常驻复用 + `server.json` + HTTP token 鉴权 + 开机自启 + 入站 webhook 触发任务，[59] / [61] 段）；M3 完成（`resource_request` / `mission_update` / 任务权限档位 / 交付物识别 / `skill_manage` / `skill_install` / `mcp_install` + 安装前静态扫描 + 用户技能目录合并加载，[60] 段）；M4 完成（daemon 托管 Web 面板 + 前端同源 API/token 注入 + `gateway/` 消息网关（企微/钉钉/飞书/ntfy 出站 + Telegram 双向命令），[62] / [63] 段；按用户决定不做 Docker）；M5 待做
 参考项目：`hermes-agent`（主蓝本）、`FreeHand`（服务化形态）、`chinese-novelist-skill`（长任务断点与自校验）、`fangxin-skills` / `odoo-20.0`（领域技能包）、`cc-switch`（模型路由，已借鉴）
 
 ---
@@ -339,7 +339,7 @@ GET    /api/skills/installed          技能来源与状态（可选）
 未做（下一步）：
 
 - M3 尾巴：任务统计/成本报表；技能安装的可选配置 auto 放行与来源白名单。
-- M4 消息网关（Telegram/企业微信等双向）、daemon 托管 Web 面板、Docker/远程部署。
+- M4 已完成：daemon 托管 Web 面板（`web-static.ts`，手机/浏览器同源访问）、前端同源 API + `?token=` 注入、消息网关（`gateway/`：企微/钉钉/飞书/ntfy 出站 + Telegram 双向 `/goal` `/pause` `/resume` `/list` `/respond`）。按用户决定不做 Docker。
 - M5 复盘沉淀技能与评测门禁更新专家手册。
 
 ---
