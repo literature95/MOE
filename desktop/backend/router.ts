@@ -1057,6 +1057,7 @@ async function dispatch(req: DispatchRequest): Promise<DispatchResult> {
       .map((m) => ({
         mission_id: m.id,
         title: m.title,
+        objective: m.objective,
         status: m.status,
         escalation: m.escalation,
       }))

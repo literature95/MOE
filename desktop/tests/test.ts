@@ -6782,10 +6782,13 @@ async function main(): Promise<void> {
     )
     assert(mockCounts.judge === 0, 'MissionRunner：阻塞型 escalation 跳过 judge')
     const inboxRes = await dispatch({ method: 'GET', path: '/api/inbox', query: {}, body: null })
-    const inboxData = inboxRes.data as { inbox: Array<{ mission_id: string }> }
+    const inboxData = inboxRes.data as {
+      inbox: Array<{ mission_id: string; title: string; objective?: string }>
+    }
+    const inboxItem = inboxData.inbox.find((i) => i.mission_id === mEsc.id)
     assert(
-      inboxData.inbox.some((i) => i.mission_id === mEsc.id),
-      'API /api/inbox 列出待处理的 escalation'
+      !!inboxItem && inboxItem.objective === mEsc.objective,
+      'API /api/inbox 列出待处理的 escalation（含任务目标 objective）'
     )
     const respRes = await dispatch({
       method: 'POST',

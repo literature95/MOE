@@ -1261,6 +1261,7 @@ export interface MissionEvent {
 export interface MissionInboxItem {
   mission_id: string
   title: string
+  objective?: string
   status: MissionStatus
   escalation: MissionEscalation
 }

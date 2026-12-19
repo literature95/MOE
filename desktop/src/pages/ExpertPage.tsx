@@ -537,7 +537,17 @@ export default function ExpertPage({ config, visible }: Props) {
                       border: '1px solid var(--border)',
                     }}
                   >
-                    <div className="truncate font-medium">{it.title}</div>
+                    <div
+                      className="font-medium"
+                      style={{
+                        display: '-webkit-box',
+                        WebkitLineClamp: 2,
+                        WebkitBoxOrient: 'vertical',
+                        overflow: 'hidden',
+                      }}
+                    >
+                      {it.objective || it.title}
+                    </div>
                     <div className="truncate mt-0.5" style={{ color: 'var(--text-tertiary)' }}>
                       {it.escalation.question}
                     </div>
@@ -577,25 +587,47 @@ export default function ExpertPage({ config, visible }: Props) {
                         className="w-1.5 h-1.5 rounded-full shrink-0"
                         style={{ background: meta.color }}
                       />
-                      <span className="text-xs font-medium truncate flex-1">{m.title}</span>
-                      <span className="text-[10px] shrink-0" style={{ color: meta.color }}>
+                      <span className="text-[11px] shrink-0" style={{ color: meta.color }}>
                         {meta.label}
                       </span>
+                      <span
+                        className="text-[10px] shrink-0 ml-auto"
+                        style={{ color: 'var(--text-tertiary)' }}
+                      >
+                        {scheduleText(m.schedule)}
+                      </span>
                     </div>
+                    {/* 目标优先展示：列表里直接看到要达成什么 */}
+                    <div
+                      className="text-xs mt-1.5 leading-relaxed"
+                      style={{
+                        color: 'var(--text)',
+                        display: '-webkit-box',
+                        WebkitLineClamp: 3,
+                        WebkitBoxOrient: 'vertical',
+                        overflow: 'hidden',
+                      }}
+                      title={m.objective}
+                    >
+                      {m.objective}
+                    </div>
+                    {m.title && m.title !== m.objective && (
+                      <div
+                        className="text-[10px] mt-1 truncate"
+                        style={{ color: 'var(--text-tertiary)' }}
+                      >
+                        {m.title}
+                      </div>
+                    )}
                     <div
                       className="text-[10px] mt-1 truncate"
                       style={{ color: 'var(--text-tertiary)' }}
                     >
-                      {scheduleText(m.schedule)} · 已跑 {m.turnsUsed}/{m.budget.maxTurns} 轮
+                      已跑 {m.turnsUsed}/{m.budget.maxTurns} 轮
+                      {m.nextRunAt && m.status === 'active'
+                        ? ` · 下次 ${fmtTime(m.nextRunAt)}`
+                        : ''}
                     </div>
-                    {m.nextRunAt && m.status === 'active' && (
-                      <div
-                        className="text-[10px] mt-0.5 truncate"
-                        style={{ color: 'var(--text-tertiary)' }}
-                      >
-                        下次：{fmtTime(m.nextRunAt)}
-                      </div>
-                    )}
                   </button>
                 )
               })}
@@ -1091,12 +1123,6 @@ function MissionDetail({
               {meta.label}
             </span>
           </div>
-          <div
-            className="text-xs mt-1 whitespace-pre-wrap"
-            style={{ color: 'var(--text-secondary)' }}
-          >
-            {m.objective}
-          </div>
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
           {(m.status === 'active' ||
@@ -1152,6 +1178,27 @@ function MissionDetail({
             <Trash2 size={14} />
           </button>
         </div>
+      </div>
+
+      {/* 目标：任务的核心，放在最前面最显眼的位置 */}
+      <div
+        className="rounded-xl p-3.5"
+        style={{
+          background: 'var(--bg-secondary)',
+          borderLeft: '3px solid var(--accent)',
+        }}
+      >
+        <div className="text-[11px] font-medium mb-1" style={{ color: 'var(--accent)' }}>
+          目标
+        </div>
+        <div className="text-sm font-medium leading-relaxed whitespace-pre-wrap break-words">
+          {m.objective}
+        </div>
+        {m.title && m.title !== m.objective && (
+          <div className="text-[11px] mt-1.5" style={{ color: 'var(--text-tertiary)' }}>
+            任务名：{m.title}
+          </div>
+        )}
       </div>
 
       {/* 状态提示 */}
