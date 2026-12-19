@@ -6,6 +6,7 @@ import {
   fetchWorkAsset,
   formatCost,
   formatTokens,
+  ensureWorkInputDoc,
   saveWorkAsset,
   type Skill,
 } from '../api'
@@ -374,6 +375,38 @@ export default function ChatPage() {
   const openLeftPanel = useCallback(() => setLeftOpen(true), [])
   const openRightPanel = useCallback(() => setRightOpen(true), [])
   const openBrowserPanel = useCallback(() => setWorkOpen(true), [])
+  // 「选择工作空间」按钮：直接弹文件夹选择框并设为工作区（不打开左侧资源管理器）
+  const pickWorkspace = useCallback(async () => {
+    const ea = window.electronAPI
+    if (ea) {
+      const dir = await ea.openDir()
+      if (!dir) return
+      const r = await ensureWorkInputDoc(dir)
+      setConfig({ workspace: dir, folderWorkspace: dir, workInputPath: r.ok ? r.inputPath : '' })
+      return
+    }
+    const inp = document.createElement('input')
+    inp.type = 'file'
+    inp.webkitdirectory = true
+    inp.onchange = async () => {
+      const files = inp.files ? Array.from(inp.files) : []
+      if (!files.length) return
+      const first = files[0]
+      const fp = (first as File & { path?: string }).path || ''
+      const fullPath = fp
+        ? fp.substring(0, fp.length - first.name.length).replace(/[/\\]$/, '')
+        : (first.webkitRelativePath || first.name).split('/')[0]
+      if (!fullPath) return
+      const r = await ensureWorkInputDoc(fullPath)
+      setConfig({
+        workspace: fullPath,
+        folderWorkspace: fullPath,
+        workspaceFiles: files.map((f) => f.webkitRelativePath || f.name),
+        workInputPath: r.ok ? r.inputPath : '',
+      })
+    }
+    inp.click()
+  }, [setConfig])
   const closeActiveFile = useCallback(
     () => handleCloseFile(activeFileIndex),
     [handleCloseFile, activeFileIndex]
@@ -564,6 +597,7 @@ export default function ChatPage() {
                   onOpenEnvironment={openLeftPanel}
                   onOpenSettings={openRightPanel}
                   onStop={handleStop}
+                  onPickWorkspace={() => void pickWorkspace()}
                 />
               </div>
             </div>
@@ -627,6 +661,7 @@ export default function ChatPage() {
                       onOpenEnvironment={openLeftPanel}
                       onOpenSettings={openRightPanel}
                       onStop={handleStop}
+                      onPickWorkspace={() => void pickWorkspace()}
                     />
                   </div>
                 </div>

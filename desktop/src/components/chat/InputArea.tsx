@@ -1,4 +1,11 @@
-import { useEffect, useRef, useState, type Dispatch, type SetStateAction, type RefObject } from 'react'
+import {
+  useEffect,
+  useRef,
+  useState,
+  type Dispatch,
+  type SetStateAction,
+  type RefObject,
+} from 'react'
 import { Check, Folder, RotateCw, Send, Square } from 'lucide-react'
 import { MemoryRing } from './MemoryRing'
 import { ProviderLogo } from './ProviderLogo'
@@ -46,6 +53,8 @@ export interface InputAreaProps {
   onOpenEnvironment: () => void
   onOpenSettings: () => void
   onStop: () => void
+  /** 直接弹出文件夹选择框并设为工作空间（不依赖左侧资源管理器面板） */
+  onPickWorkspace?: () => void
 }
 
 export function InputArea({
@@ -65,8 +74,10 @@ export function InputArea({
   onOpenEnvironment,
   onOpenSettings,
   onStop,
+  onPickWorkspace,
 }: InputAreaProps) {
   const modelPickerRef = useRef<HTMLDivElement>(null)
+  const attachInputRef = useRef<HTMLInputElement>(null)
   const pickerSeq = useRef(0)
   const [pickerLoading, setPickerLoading] = useState(false)
   const [pickerGroups, setPickerGroups] = useState<PickerGroup[]>([])
@@ -257,21 +268,32 @@ export function InputArea({
                 minHeight: '60px',
                 maxHeight: '160px',
               }}
-              placeholderClassName="absolute left-0 top-0 right-0 text-sm pointer-events-none"
+              placeholderClassName="absolute left-0 top-0 right-0 text-sm text-left pointer-events-none"
             />
           </div>
 
           {/* 工具栏 */}
           <div className="flex items-center justify-between px-3 py-2">
-            {/* 添加按钮 */}
+            {/* 添加按钮：上传图片/文件（与下方「选择工作空间」区分，不再重复打开资源管理器） */}
             <button
-              onClick={onOpenEnvironment}
+              onClick={() => attachInputRef.current?.click()}
               className="shrink-0 w-8 h-8 rounded-xl transition-all hover:opacity-70 flex items-center justify-center"
               style={{ background: 'var(--bg-secondary)', color: 'var(--text-tertiary)' }}
-              title="打开工作区文件"
+              title="添加图片或文件"
             >
               <span className="text-lg font-medium">+</span>
             </button>
+            <input
+              ref={attachInputRef}
+              type="file"
+              multiple
+              className="hidden"
+              onChange={(e) => {
+                const files = Array.from(e.target.files || [])
+                if (files.length) onInsertImages(files)
+                e.target.value = ''
+              }}
+            />
 
             <div className="flex items-center gap-2">
               {/* 发送 / 停止按钮 */}
@@ -303,7 +325,7 @@ export function InputArea({
       <div className="flex items-center justify-between px-3 py-2 mt-2">
         <div className="flex items-center gap-2">
           <button
-            onClick={onOpenEnvironment}
+            onClick={onPickWorkspace ?? onOpenEnvironment}
             className="shrink-0 px-3 py-1.5 rounded-lg text-xs transition-all hover:opacity-70 flex items-center gap-1.5 max-w-[200px]"
             style={{ background: 'var(--bg-secondary)', color: 'var(--text-tertiary)' }}
             title={config.folderWorkspace || '选择工作空间'}
@@ -340,74 +362,80 @@ export function InputArea({
                   : '未选择'}
               </span>
             </button>
-          {showModelPicker && (
-            <div
-              className="absolute bottom-full right-0 mb-2 w-64 rounded-2xl border shadow-xl overflow-hidden max-h-80 overflow-y-auto"
-              style={{ background: 'var(--card-bg)', borderColor: 'var(--border)', zIndex: 50 }}
-              onClick={(e) => e.stopPropagation()}
-            >
-              {pickerLoading && pickerGroups.length === 0 ? (
-                <div
-                  className="flex items-center gap-1.5 px-3 py-2.5 text-xs"
-                  style={{ color: 'var(--text-tertiary)' }}
-                >
-                  <RotateCw size={12} className="animate-spin" />
-                  获取模型列表中…
-                </div>
-              ) : pickerGroups.length === 0 ? (
-                <div className="px-3 py-2.5 text-xs" style={{ color: 'var(--text-tertiary)' }}>
-                  暂无模型
-                </div>
-              ) : (
-                pickerGroups.map((g) => (
-                  <div key={g.key}>
-                    <div
-                      className="px-3 pt-2 pb-1 text-left text-[11px]"
-                      style={{ color: 'var(--text-tertiary)' }}
-                    >
-                      {g.header}
-                    </div>
-                    {g.models.map((m) => {
-                      const isActive =
-                        !!activeModel &&
-                        activeModel.provider === g.provider &&
-                        activeModel.baseUrl === g.baseUrl &&
-                        activeModel.model === m.id
-                      return (
-                        <button
-                          key={m.id}
-                          title={m.id}
-                          onClick={() => selectPickerModel(g, m.id)}
-                          className="w-full text-left px-3 py-2 text-xs flex items-center gap-2 transition-colors hover:bg-[var(--bg-secondary)]"
-                          style={{ color: 'var(--text)' }}
-                        >
-                          <span className={`flex-1 min-w-0 truncate ${isActive ? 'font-medium' : ''}`}>
-                            {m.name || formatModelName(m.id)}
-                          </span>
-                          {isActive && (
-                            <Check size={14} className="shrink-0" style={{ color: 'var(--text)' }} />
-                          )}
-                        </button>
-                      )
-                    })}
+            {showModelPicker && (
+              <div
+                className="absolute bottom-full right-0 mb-2 w-64 rounded-2xl border shadow-xl overflow-hidden max-h-80 overflow-y-auto"
+                style={{ background: 'var(--card-bg)', borderColor: 'var(--border)', zIndex: 50 }}
+                onClick={(e) => e.stopPropagation()}
+              >
+                {pickerLoading && pickerGroups.length === 0 ? (
+                  <div
+                    className="flex items-center gap-1.5 px-3 py-2.5 text-xs"
+                    style={{ color: 'var(--text-tertiary)' }}
+                  >
+                    <RotateCw size={12} className="animate-spin" />
+                    获取模型列表中…
                   </div>
-                ))
-              )}
-              <div className="border-t" style={{ borderColor: 'var(--border)' }}>
-                <button
-                  onClick={() => {
-                    setShowModelPicker(false)
-                    onOpenSettings?.()
-                  }}
-                  className="w-full text-left px-3 py-2.5 text-xs flex items-center gap-2 transition-colors hover:bg-[var(--bg-secondary)]"
-                  style={{ color: 'var(--text-tertiary)' }}
-                >
-                  <span>⚙️</span>
-                  <span>配置自定义模型</span>
-                </button>
+                ) : pickerGroups.length === 0 ? (
+                  <div className="px-3 py-2.5 text-xs" style={{ color: 'var(--text-tertiary)' }}>
+                    暂无模型
+                  </div>
+                ) : (
+                  pickerGroups.map((g) => (
+                    <div key={g.key}>
+                      <div
+                        className="px-3 pt-2 pb-1 text-left text-[11px]"
+                        style={{ color: 'var(--text-tertiary)' }}
+                      >
+                        {g.header}
+                      </div>
+                      {g.models.map((m) => {
+                        const isActive =
+                          !!activeModel &&
+                          activeModel.provider === g.provider &&
+                          activeModel.baseUrl === g.baseUrl &&
+                          activeModel.model === m.id
+                        return (
+                          <button
+                            key={m.id}
+                            title={m.id}
+                            onClick={() => selectPickerModel(g, m.id)}
+                            className="w-full text-left px-3 py-2 text-xs flex items-center gap-2 transition-colors hover:bg-[var(--bg-secondary)]"
+                            style={{ color: 'var(--text)' }}
+                          >
+                            <span
+                              className={`flex-1 min-w-0 truncate ${isActive ? 'font-medium' : ''}`}
+                            >
+                              {m.name || formatModelName(m.id)}
+                            </span>
+                            {isActive && (
+                              <Check
+                                size={14}
+                                className="shrink-0"
+                                style={{ color: 'var(--text)' }}
+                              />
+                            )}
+                          </button>
+                        )
+                      })}
+                    </div>
+                  ))
+                )}
+                <div className="border-t" style={{ borderColor: 'var(--border)' }}>
+                  <button
+                    onClick={() => {
+                      setShowModelPicker(false)
+                      onOpenSettings?.()
+                    }}
+                    className="w-full text-left px-3 py-2.5 text-xs flex items-center gap-2 transition-colors hover:bg-[var(--bg-secondary)]"
+                    style={{ color: 'var(--text-tertiary)' }}
+                  >
+                    <span>⚙️</span>
+                    <span>配置自定义模型</span>
+                  </button>
+                </div>
               </div>
-            </div>
-          )}
+            )}
           </div>
         </div>
       </div>
