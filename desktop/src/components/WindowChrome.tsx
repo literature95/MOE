@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Minus, Square, X, Copy } from 'lucide-react'
 import type { CSSProperties, MouseEvent } from 'react'
+import { MoeLogo } from './MoeLogo'
 
 const MENUS = ['MOE Agent', '编辑(E)', '窗口(W)', '帮助(H)'] as const
 
@@ -42,18 +43,7 @@ export default function WindowChrome() {
     >
       {/* Logo */}
       <div className="flex items-center px-2" style={noDragStyle}>
-        <svg width="18" height="18" viewBox="0 0 24 24" className="shrink-0">
-          <defs>
-            <linearGradient id="moe-logo-grad" x1="0" y1="0" x2="1" y2="1">
-              <stop offset="0%" stopColor="#3b82f6" />
-              <stop offset="100%" stopColor="#8b5cf6" />
-            </linearGradient>
-          </defs>
-          <rect width="24" height="24" rx="5" fill="url(#moe-logo-grad)" />
-          <text x="12" y="17" textAnchor="middle" fontSize="14" fontWeight="700" fill="#fff">
-            M
-          </text>
-        </svg>
+        <MoeLogo size={18} />
       </div>
 
       {/* 菜单按钮组 */}

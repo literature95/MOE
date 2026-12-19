@@ -117,7 +117,10 @@ export function useChatStream({ config, actions, onBrowserUrl }: Options) {
     setSessionUsage(null)
   }, [config.sessionId])
 
-  const sendMessage = async (text: string, opts?: { resume?: boolean }) => {
+  const sendMessage = async (
+    text: string,
+    opts?: { resume?: boolean; extraSystemPrompt?: string }
+  ) => {
     if (!text.trim() || actions.streaming) return
     const activeModel = getActiveModel(config)
     const resume = opts?.resume === true
@@ -155,7 +158,9 @@ export function useChatStream({ config, actions, onBrowserUrl }: Options) {
             active_skills: config.activeSkills,
             expert_id: config.expertId,
             expert_auto_evolve: config.expertAutoEvolve,
-            system_prompt: config.systemPrompt,
+            system_prompt: [config.systemPrompt, opts?.extraSystemPrompt]
+              .filter(Boolean)
+              .join('\n'),
             memory_mode: config.memoryMode,
             memory_turns: config.memoryTurns,
             contextWindow: config.contextWindow,

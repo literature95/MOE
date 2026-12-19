@@ -14,7 +14,8 @@ import {
 import { Zap, Settings, Globe } from 'lucide-react'
 import WindowChrome from '../components/WindowChrome'
 import FileEditor from '../components/FileEditor'
-import { InputArea } from '../components/chat/InputArea'
+import { InputArea, type QuickModes } from '../components/chat/InputArea'
+import { MoeLogo } from '../components/MoeLogo'
 import { type RichRefInputHandle } from '../components/work/RichRefInput'
 import { MessageBubble } from '../components/chat/MessageBubble'
 import { EnvironmentPanel } from '../components/workspace/EnvironmentPanel'
@@ -235,12 +236,22 @@ export default function ChatPage() {
     [config.workspace, appendSnippets]
   )
 
-  const handleSend = () => {
+  const handleSend = (modes?: QuickModes) => {
     // 生成中按 Enter 不发送、也不清空输入框（避免用户输入被静默丢弃）
     if (streaming) return
     if (inputText.trim()) {
       stickToBottomRef.current = true
-      sendMessage(inputText.trim())
+      // 快捷能力开关作为额外系统指令随本次请求下发，不污染用户消息文本
+      const hints: string[] = []
+      if (modes?.deepThink) {
+        hints.push('请进行逐步、深入的分析：先拆解问题，再逐项推理，最后给出结论；不要只给结论。')
+      }
+      if (modes?.webSearch) {
+        hints.push(
+          '回答涉及事实、时效或外部信息时，优先使用 web_search 工具联网检索，基于结果作答并标注来源；搜不到就如实说明。'
+        )
+      }
+      sendMessage(inputText.trim(), { extraSystemPrompt: hints.join('\n') || undefined })
       setInputText('')
     }
   }
@@ -576,10 +587,11 @@ export default function ChatPage() {
           )}
           {!hasMessages ? (
             <div className="flex-1 flex items-center justify-center px-4">
-              <div className="w-full max-w-2xl mx-auto text-center space-y-6">
-                <p className="text-lg" style={{ color: 'var(--text-tertiary)' }}>
-                  今天有什么想做的？
-                </p>
+              <div className="w-full max-w-2xl mx-auto space-y-6">
+                <div className="flex items-center justify-center gap-2.5">
+                  <MoeLogo size={30} />
+                  <h1 className="text-xl font-semibold">欢迎回来，想从哪里开始？</h1>
+                </div>
                 <InputArea
                   inputText={inputText}
                   setInputText={setInputText}

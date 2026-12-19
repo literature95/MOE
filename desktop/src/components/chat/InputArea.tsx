@@ -6,7 +6,7 @@ import {
   type SetStateAction,
   type RefObject,
 } from 'react'
-import { Check, Folder, RotateCw, Send, Square } from 'lucide-react'
+import { ArrowUp, Brain, Check, Folder, Globe, RotateCw, Square } from 'lucide-react'
 import { MemoryRing } from './MemoryRing'
 import { ProviderLogo } from './ProviderLogo'
 import RichRefInput, { type RichRefInputHandle } from '../work/RichRefInput'
@@ -36,10 +36,18 @@ function modelNameKey(provider: string, baseUrl: string, apiKey: string, id: str
   return `${provider || ''}|${baseUrl || ''}|${apiKey || ''}|${id}`
 }
 
+/** 输入框快捷能力开关：发送时随请求带上，影响模型行为（见 useChatStream 的 systemPrompt 拼装） */
+export interface QuickModes {
+  deepThink: boolean
+  webSearch: boolean
+}
+
+export const QUICK_MODES_DEFAULT: QuickModes = { deepThink: false, webSearch: false }
+
 export interface InputAreaProps {
   inputText: string
   setInputText: Dispatch<SetStateAction<string>>
-  handleSend: () => void
+  handleSend: (modes?: QuickModes) => void
   streaming: boolean
   inputRef: RefObject<RichRefInputHandle>
   onInsertImages: (files: File[]) => void
@@ -78,6 +86,7 @@ export function InputArea({
 }: InputAreaProps) {
   const modelPickerRef = useRef<HTMLDivElement>(null)
   const pickerSeq = useRef(0)
+  const [quickModes, setQuickModes] = useState<QuickModes>(QUICK_MODES_DEFAULT)
   const [pickerLoading, setPickerLoading] = useState(false)
   const [pickerGroups, setPickerGroups] = useState<PickerGroup[]>([])
   const [modelNames, setModelNames] = useState<Record<string, string>>({})
@@ -255,8 +264,8 @@ export function InputArea({
               onInsertImages={onInsertImages}
               onInsertRef={onInsertRef}
               onInsertRefs={onInsertRefs}
-              onEnter={handleSend}
-              placeholder="输入消息，Enter 发送，Shift+Enter 换行"
+              onEnter={() => handleSend(quickModes)}
+              placeholder="给 MOE 发送消息"
               wsPath={config.workspace || ''}
               imagePreviews={imagePreviews}
               className="relative min-w-0"
@@ -271,27 +280,56 @@ export function InputArea({
             />
           </div>
 
-          {/* 工具栏 */}
-          <div className="flex items-center justify-end px-3 py-2">
+          {/* 工具栏：左侧能力开关 + 右侧发送 */}
+          <div className="flex items-center justify-between px-3 py-2">
             <div className="flex items-center gap-2">
-              {/* 发送 / 停止按钮 */}
+              <button
+                type="button"
+                onClick={() => setQuickModes((m) => ({ ...m, deepThink: !m.deepThink }))}
+                className="flex items-center gap-1 px-2 py-1 rounded-full text-xs transition-all border"
+                style={{
+                  background: quickModes.deepThink ? 'var(--accent)' : 'var(--bg-secondary)',
+                  color: quickModes.deepThink ? '#fff' : 'var(--text-secondary)',
+                  borderColor: quickModes.deepThink ? 'var(--accent)' : 'var(--border)',
+                }}
+                title="开启后要求模型逐步深入分析（作为额外系统指令随本次发送）"
+              >
+                <Brain size={13} /> 深度思考
+              </button>
+              <button
+                type="button"
+                onClick={() => setQuickModes((m) => ({ ...m, webSearch: !m.webSearch }))}
+                className="flex items-center gap-1 px-2 py-1 rounded-full text-xs transition-all border"
+                style={{
+                  background: quickModes.webSearch ? 'var(--accent)' : 'var(--bg-secondary)',
+                  color: quickModes.webSearch ? '#fff' : 'var(--text-secondary)',
+                  borderColor: quickModes.webSearch ? 'var(--accent)' : 'var(--border)',
+                }}
+                title="开启后提示模型优先联网检索（web_search）并标注来源"
+              >
+                <Globe size={13} /> 智能搜索
+              </button>
+            </div>
+            <div className="flex items-center gap-2">
+              {/* 发送 / 停止按钮（参考图：圆形上箭头） */}
               {streaming ? (
                 <button
                   onClick={onStop}
-                  className="shrink-0 w-8 h-8 rounded-xl transition-all hover:opacity-80 flex items-center justify-center"
+                  className="shrink-0 w-8 h-8 rounded-full transition-all hover:opacity-80 flex items-center justify-center"
                   style={{ background: 'var(--accent)', color: '#fff' }}
                   title="停止生成"
                 >
-                  <Square size={14} fill="#fff" />
+                  <Square size={13} fill="#fff" />
                 </button>
               ) : (
                 <button
-                  onClick={handleSend}
+                  onClick={() => handleSend(quickModes)}
                   disabled={!inputText.trim()}
-                  className="shrink-0 w-8 h-8 rounded-xl transition-all disabled:opacity-30 flex items-center justify-center"
+                  className="shrink-0 w-8 h-8 rounded-full transition-all disabled:opacity-30 flex items-center justify-center"
                   style={{ background: 'var(--accent)', color: '#fff' }}
+                  title="发送"
                 >
-                  <Send size={16} />
+                  <ArrowUp size={17} />
                 </button>
               )}
             </div>
