@@ -2,6 +2,8 @@
 
 > 一句话定义：MOE Agent 是一款**零框架、本地优先**的桌面 AI 助手，把「聊天、工作区理解、文件操作、技能扩展」整合成一个可直接运行的 Electron 应用，后端为独立 daemon 子进程，按部署形态在 **named pipe + CBOR**（Electron）与 **HTTP + JSON**（浏览器/standalone）双通道间自动切换。
 
+> **目录结构（2026-12-19 起，对齐 FreeHand 的子目录布局）**：仓库根目录只保留 `desktop/`、`docs/`、`README.md` 与隐藏的 `.git` / `.gitignore` / `.gitattributes`；应用源码、`package.json`、依赖和构建产物全部在 `desktop/` 下。**所有 npm 命令请先 `cd desktop`**；下文行内源码路径（`backend/...`、`electron/...`、`src/...`、`scripts/...` 等）默认相对 `desktop/`，Markdown 链接已带 `desktop/` 前缀。
+
 ---
 
 ## 1. 项目名称与一句话定义
@@ -78,7 +80,7 @@ Layer 9  store/session.ts    JSONL append-only 会话存储 + turn 级 save poin
 
 - 循环引擎：`streamChat`（HTTP/IPC 共用）与 `runTurn`（子 agent / continue / SDK 复用）双入口
 - 事件协议：`turn_start/end`、`permission_request`（弹窗）、`tool_start/update/end`、`compact`（T2.2 含 `tier?: 'micro' | 'auto'` 字段）、`agent_start/end`
-- 工具注册表：[tools/registry.ts](backend/tools/registry.ts) `registerTool()` 动态注册（内置/MCP 共用）+ `getAllTools()` 按 `isEnabled`/`needsWorkspace` 门控装配；元数据（`isReadOnly`/`planSafe`/`category`/`getPath`）驱动权限放行与 plan 模式只读集，`getReadonlyTools()`/`getPlanSafeTools()` 派生
+- 工具注册表：[tools/registry.ts](desktop/backend/tools/registry.ts) `registerTool()` 动态注册（内置/MCP 共用）+ `getAllTools()` 按 `isEnabled`/`needsWorkspace` 门控装配；元数据（`isReadOnly`/`planSafe`/`category`/`getPath`）驱动权限放行与 plan 模式只读集，`getReadonlyTools()`/`getPlanSafeTools()` 派生
 - 权限：`permission_mode = default / auto / bypass / plan`，危险命令任何模式不可绕过；`POST /api/permission` 响应弹窗
 - 持久化：turn 级 save point 独立于 memoryMode 始终写入；T2.5 起 JSONL append-only 事件流（`meta`/`active`/`turn`/`summary`/`usage`/`permission`），工具痕迹（`tool_calls`/`tool_result`）随 turn 事件落盘不再被收尾 `saveMessages` 原子重写覆盖（T1.4 已知限制根源修复），`system` 每次重建不进 turn 事件；`GET /api/sessions/resume` 暴露崩溃现场，`resume=true` 续跑不走 LLM 重放，并联动恢复 usage + permissionMode（保持原会话权限模式，不依赖前端状态）
 - T2.6 plan 资产化：plan 写盘到 `~/.moe-agent/plans/<sessionId>-<n>.md`，`PlanModeState.planFile/planContent` 同步回写；`resume=true` 时 `getSessionPlanState` 调 `loadPlanFile` 恢复路径与内容（`active` 不恢复，避免误入只读模式）；`exit_plan_mode` 可选 `allowedPrompts: string[]`（格式 `"Tool:pattern"`，如 `"Bash:npm install*"` / `"write_file:src/*"`），通过后批量写 allow 规则 `source:'plan'`，会话结束（DELETE `/api/sessions`）或下次 `exit_plan_mode` 自动清空（不跨会话残留）；压缩器 `maybeCompact` 输出末尾追加 `## Active plan (re-injected after compaction)` 段，长实现任务上下文不飘移
@@ -92,9 +94,9 @@ Layer 9  store/session.ts    JSONL append-only 会话存储 + turn 级 save poin
 
 ### 2.3 模型兼容性
 
-内置 **62 个提供商**（数据源 [backend/models/providers.seed.json](backend/models/providers.seed.json)），按 `api_format` 分两种调用协议：
+内置 **62 个提供商**（数据源 [backend/models/providers.seed.json](desktop/backend/models/providers.seed.json)），按 `api_format` 分两种调用协议：
 
-> **提供商目录生成化**（对齐 Pi 的 `generate-models.ts` 模式）：运行时数据唯一来源是 [providers.generated.ts](backend/models/providers.generated.ts)（**禁止手改**），由 [scripts/generate-providers.mjs](scripts/generate-providers.mjs) 生成。改提供商编辑 seed JSON 后运行 `npm run generate:providers`；联网刷新易漂移字段（default_model / context_window / capabilities，从 models.dev 实时目录合并，支持 `HTTP_PROXY`/`HTTPS_PROXY` 透传）用 `npm run refresh:providers`；pre-commit 内置 `npm run check:providers` 校验 seed 与生成产物一致性，杜绝手写漂移。
+> **提供商目录生成化**（对齐 Pi 的 `generate-models.ts` 模式）：运行时数据唯一来源是 [providers.generated.ts](desktop/backend/models/providers.generated.ts)（**禁止手改**），由 [scripts/generate-providers.mjs](desktop/scripts/generate-providers.mjs) 生成。改提供商编辑 seed JSON 后运行 `npm run generate:providers`；联网刷新易漂移字段（default_model / context_window / capabilities，从 models.dev 实时目录合并，支持 `HTTP_PROXY`/`HTTPS_PROXY` 透传）用 `npm run refresh:providers`；pre-commit 内置 `npm run check:providers` 校验 seed 与生成产物一致性，杜绝手写漂移。
 
 | `api_format`  | 协议                                                           | 代表提供商                                                                |
 | ------------- | -------------------------------------------------------------- | ------------------------------------------------------------------------- |
@@ -109,7 +111,7 @@ Layer 9  store/session.ts    JSONL append-only 会话存储 + turn 级 save poin
 - `third_party` / `cloud_provider`：xAI / Azure / AWS Bedrock 等
 - `local`：Ollama（`http://localhost:11434/v1`）
 
-**能力标记** `capabilities`：`vision`（图像输入）、`tool_calling`（函数调用）、`streaming`。Anthropic 格式由 [backend/models/llm.ts](backend/models/llm.ts) 的 `_streamAnthropic` 自动完成 OpenAI ↔ Anthropic 消息/tool 结果格式互转。
+**能力标记** `capabilities`：`vision`（图像输入）、`tool_calling`（函数调用）、`streaming`。Anthropic 格式由 [backend/models/llm.ts](desktop/backend/models/llm.ts) 的 `_streamAnthropic` 自动完成 OpenAI ↔ Anthropic 消息/tool 结果格式互转。
 
 **视觉能力判定**：工作模式按 `supportsVision = config.vision === true || 提供商 capabilities 包含 vision` 判断；`deepseek` 提供商已标记 `vision`（其 `deepseek-flash` / DeepSeek-V4.1-Flash 官方原生支持图像输入，兼容 OpenAI 的 `image_url` base64 data URL 多模态消息）。支持视觉时输入文档中的本地截图（`@file:` 图片引用）会作为多模态内容附带（最多 6 张、单张 ≤5MB），否则只推送 warning 提示且不附带图片。
 
@@ -132,7 +134,7 @@ Layer 9  store/session.ts    JSONL append-only 会话存储 + turn 级 save poin
   - 请求工具集过滤掉全部 `skill_*` 路由工具（避免“什么都要找 skills”与每技能一个工具 schema 的上下文膨胀），其余通用工具照常可用；
   - 专家手册属于 system 消息，上下文压缩（保留 messages[0]）后依旧生效。
 - **回退兼容**：`expert_id` 为空或专家不存在时回到旧的多技能模式（`active_skills` + triggers + `skill_*` 工具）；找不到专家会打印 `[expert] 未找到专家（回退旧技能模式）`。
-- **UI**：设置面板「技能」页改为「专家」page（[SkillTab.tsx](src/components/settings/SkillTab.tsx)）：逐个技能「内化为专家 / 重新内化」、「设为当前专家」、「用对话进化」（可选 notes）、查看手册、回滚历史版本；原启动向导组件仍保留在 `src/components/setup/`，但不再在启动时自动弹出（模型/角色/记忆/专家统一在设置面板配置）。
+- **UI**：设置面板「技能」页改为「专家」page（[SkillTab.tsx](desktop/src/components/settings/SkillTab.tsx)）：逐个技能「内化为专家 / 重新内化」、「设为当前专家」、「用对话进化」（可选 notes）、查看手册、回滚历史版本；原启动向导组件仍保留在 `src/components/setup/`，但不再在启动时自动弹出（模型/角色/记忆/专家统一在设置面板配置）。
 
 ---
 
@@ -146,12 +148,14 @@ Layer 9  store/session.ts    JSONL append-only 会话存储 + turn 级 save poin
 ### 3.2 安装
 
 ```bash
+cd desktop
 npm install
 ```
 
 ### 3.3 三种启动路径（按用途选其一）
 
 ```bash
+cd desktop
 # ① 桌面应用（推荐）：named pipe + CBOR，无需手动起后端
 npm run dev:electron
 
@@ -165,6 +169,7 @@ npm run dev
 ### 3.4 打包分发（Windows x64）
 
 ```bash
+cd desktop
 npm install
 npm run dist:win        # = npm run build && build-launcher.mjs && scripts/dist-win.mjs
 ```
@@ -173,9 +178,9 @@ npm run dist:win        # = npm run build && build-launcher.mjs && scripts/dist-
 - `MOE-Agent-Setup-0.1.0.exe` —— NSIS 安装包（可选安装目录、创建桌面/开始菜单快捷方式）
 - `win-unpacked/MOE.exe` —— 免安装版，双击直接运行
 
-> **免安装版启动说明**：真正的 Electron 可执行文件名为 `MOE-Agent-Core.exe`，同目录的 `MOE.exe` 是启动包装器（[resources/launcher/MoeLauncher.cs](resources/launcher/MoeLauncher.cs)，由 `npm run dist:win` 自动编译）。直接双击 `MOE.exe`：包装器会清空 `ELECTRON_RUN_AS_NODE`、把 `TEMP/TMP/APPDATA/LOCALAPPDATA/userData` 隔离到 `win-unpacked/data`，然后**优先尝试正常沙箱启动**；若核心在 4 秒内以非 0 码退出（本机 Chromium 沙箱初始化失败的典型 `0xC0000005` 立即崩溃），会写 `data/launcher.log` 并自动用 `--no-sandbox` 重试一次（`MOE_FORCE_NO_SANDBOX=1` 可强制跳过首次尝试）。`Start-MOE-Agent.cmd` 作为备用启动脚本保留（不再硬编码 `--no-sandbox`）。
+> **免安装版启动说明**：真正的 Electron 可执行文件名为 `MOE-Agent-Core.exe`，同目录的 `MOE.exe` 是启动包装器（[resources/launcher/MoeLauncher.cs](desktop/resources/launcher/MoeLauncher.cs)，由 `npm run dist:win` 自动编译）。直接双击 `MOE.exe`：包装器会清空 `ELECTRON_RUN_AS_NODE`、把 `TEMP/TMP/APPDATA/LOCALAPPDATA/userData` 隔离到 `win-unpacked/data`，然后**优先尝试正常沙箱启动**；若核心在 4 秒内以非 0 码退出（本机 Chromium 沙箱初始化失败的典型 `0xC0000005` 立即崩溃），会写 `data/launcher.log` 并自动用 `--no-sandbox` 重试一次（`MOE_FORCE_NO_SANDBOX=1` 可强制跳过首次尝试）。`Start-MOE-Agent.cmd` 作为备用启动脚本保留（不再硬编码 `--no-sandbox`）。
 
-> **代码签名**：`npm run dist:win` 默认生成/复用本地开发自签名证书（`~/.moe-agent/certs/moe-dev-signing.pfx`，口令在同目录 `.pass` 文件，公钥证书自动加入当前用户 Root，供本机验证签名），并通过自定义签名钩子 [scripts/electron-sign.cjs](scripts/electron-sign.cjs)（本机用 PowerShell `Set-AuthenticodeSignature`，规避部分环境 signtool 导入 PFX 失败）自动签 `MOE-Agent-Core.exe`、`MOE.exe`、`elevate.exe`、卸载器与 NSIS 安装包；构建结束会打印每个产物的 Authenticode 状态。正式分发请设置标准 electron-builder 环境变量 `CSC_LINK`（pfx 路径或 base64）与 `CSC_KEY_PASSWORD` 使用可信 CA/EV 证书（此时签名钩子回退 signtool）；`MOE_SKIP_DEV_SIGN=1` 可跳过本地签名做未签名构建。注意：自签名证书可让本机 Authenticode 校验通过，但 SmartScreen 仍可能基于云端信誉提示“Windows 已保护你的电脑”（可信 EV 证书或足够下载量才可消除），此时点「更多信息」→「仍要运行」，或用 `Start-MOE-Agent.cmd` 启动。
+> **代码签名**：`npm run dist:win` 默认生成/复用本地开发自签名证书（`~/.moe-agent/certs/moe-dev-signing.pfx`，口令在同目录 `.pass` 文件，公钥证书自动加入当前用户 Root，供本机验证签名），并通过自定义签名钩子 [scripts/electron-sign.cjs](desktop/scripts/electron-sign.cjs)（本机用 PowerShell `Set-AuthenticodeSignature`，规避部分环境 signtool 导入 PFX 失败）自动签 `MOE-Agent-Core.exe`、`MOE.exe`、`elevate.exe`、卸载器与 NSIS 安装包；构建结束会打印每个产物的 Authenticode 状态。正式分发请设置标准 electron-builder 环境变量 `CSC_LINK`（pfx 路径或 base64）与 `CSC_KEY_PASSWORD` 使用可信 CA/EV 证书（此时签名钩子回退 signtool）；`MOE_SKIP_DEV_SIGN=1` 可跳过本地签名做未签名构建。注意：自签名证书可让本机 Authenticode 校验通过，但 SmartScreen 仍可能基于云端信誉提示“Windows 已保护你的电脑”（可信 EV 证书或足够下载量才可消除），此时点「更多信息」→「仍要运行」，或用 `Start-MOE-Agent.cmd` 启动。
 
 > **自动更新**：集成 `electron-updater`（`src/components/UpdateBanner.tsx` 显示下载进度与「重启并安装」；程序菜单帮助 →「检查更新」可手动触发，手动无更新/失败会短暂提示，自动检查失败仅写日志不打扰）。打包版启动 8 秒后检查一次、之后每 6 小时检查 GitHub Releases；下载完成后右下角提示，点击即 `quitAndInstall()`。`electron-builder.yml` 已配置 `publish: github (literature95/MOE)`，构建会生成 `latest.yml` 与 `resources/app-update.yml`；`latest.yml` 的 sha512/文件大小由 electron-builder 在签名后的安装包上计算（签名钩子先于更新元数据生成）。发布新版本流程：改 `package.json` 版本号 → `npm run dist:win` → 把 `dist-package/MOE-Agent-Setup-<ver>.exe`、`latest.yml`、`.blockmap` 上传到 GitHub Releases。
 
@@ -204,6 +209,7 @@ npm run dist:win        # = npm run build && build-launcher.mjs && scripts/dist-
 **最小化执行路径**（首次跑通）：
 
 ```bash
+cd desktop
 npm install
 npm run dev:electron        # 自动 build:backend + build:electron → spawn daemon → 开窗
 # 启动直接进入主界面；模型/角色/记忆/专家在设置面板中配置（启动不再自动弹首次向导）
@@ -286,7 +292,7 @@ npm run dev:electron        # 自动 build:backend + build:electron → spawn da
 └── work-runs/<sha1>.json         # 工作模式运行状态（输入文档上次内容/摘要/修改文件/分析模式，用于自动判断全量或增量）
 ```
 
-所有 JSON 写入采用**原子写**（临时文件 + `fs.renameSync`），见 [backend/store/io.ts](backend/store/io.ts)。
+所有 JSON 写入采用**原子写**（临时文件 + `fs.renameSync`），见 [backend/store/io.ts](desktop/backend/store/io.ts)。
 
 ---
 
@@ -294,7 +300,7 @@ npm run dev:electron        # 自动 build:backend + build:electron → spawn da
 
 ### 5.1 HTTP 端点（standalone 模式）
 
-daemon 在两种传输层下暴露**同一套路由**（[backend/router.ts](backend/router.ts) 单一数据源，31 个非流式 + 1 个流式）：
+daemon 在两种传输层下暴露**同一套路由**（[backend/router.ts](desktop/backend/router.ts) 单一数据源，31 个非流式 + 1 个流式）：
 
 | 方法  | 路径                            | 入参                                                           | 出参                                                   |
 | ----- | ------------------------------- | -------------------------------------------------------------- | ------------------------------------------------------ |
@@ -396,7 +402,7 @@ function configureDispatcher(config?: { proxy?; connectTimeout?; headersTimeout?
 
 ### 5.3 流式事件（前端 `ChatStreamEvent`）
 
-前端 [src/api.ts](src/api.ts) 把后端 `ChatEvent` 透传为判别式联合，消费端按 `event.type` 收窄：
+前端 [src/api.ts](desktop/src/api.ts) 把后端 `ChatEvent` 透传为判别式联合，消费端按 `event.type` 收窄：
 
 | `type`       | 字段           | 含义                              |
 | ------------ | -------------- | --------------------------------- |
@@ -442,9 +448,9 @@ function configureDispatcher(config?: { proxy?; connectTimeout?; headersTimeout?
 ### 6.2 并发与写入
 
 - **配置写入**：`setConfig` 累积脏字段，防抖 600ms 批量 `PATCH /api/config`，避免高频写打满请求
-- **PATCH 字段级合并**（[backend/store/config.ts](backend/store/config.ts)）：标量覆盖、`models` 按 `id` upsert（编辑单个模型不冲掉其他模型）、其余数组整表替换，避免并发覆盖丢字段
+- **PATCH 字段级合并**（[backend/store/config.ts](desktop/backend/store/config.ts)）：标量覆盖、`models` 按 `id` upsert（编辑单个模型不冲掉其他模型）、其余数组整表替换，避免并发覆盖丢字段
 - **页面隐藏/关闭**：强制 flush 防抖队列，`keepalive` 保证卸载时请求仍能发出
-- **磁盘写入**：config / roles / sessions 全部原子写（临时文件 + `fs.renameSync`），共享 [backend/store/io.ts](backend/store/io.ts)
+- **磁盘写入**：config / roles / sessions 全部原子写（临时文件 + `fs.renameSync`），共享 [backend/store/io.ts](desktop/backend/store/io.ts)
 
 ### 6.3 安全与隐私
 
@@ -474,8 +480,8 @@ function configureDispatcher(config?: { proxy?; connectTimeout?; headersTimeout?
 - **供应链硬化**（对齐 Pi 工程纪律）：直接依赖全部精确锁定（`.npmrc` `save-exact=true`，无 `^`/`~`）；`package-lock.json` 是依赖事实基准；`.npmrc` 另设 `min-release-age=2` 拒绝解析"同日发布"的依赖（npm 11 会提示 Unknown config 属正常，行为仍生效）
 - **lockfile 闸门**：暂存 `package-lock.json` 提交时若无 `MOE_ALLOW_LOCKFILE_CHANGE=1` 环境变量则直接拒绝，依赖变更必须有意识提交
 - **hooks 换行**：`.gitattributes` 强制钩子脚本 LF（`eol=lf`），防止 Windows 检出 CRLF 破坏 `/bin/sh`
-- 仓库已配置版本化 pre-commit 钩子（`scripts/hooks/pre-commit`），提交前自动执行 `check:lockfile` + `check:providers`（seed 与生成产物一致性）+ `build:backend` + 全量测试套件（`test.js` 695 断言 + `verify-tools.js` 286 断言，共 981）+ `check-readme-numbers`（文档断言数门禁，P1-5）
-- 启用方式（克隆后执行一次）：`git config core.hooksPath scripts/hooks`
+- 仓库已配置版本化 pre-commit 钩子（`desktop/scripts/hooks/pre-commit`），提交前自动执行 `check:lockfile` + `check:providers`（seed 与生成产物一致性）+ `build:backend` + 全量测试套件（`test.js` 695 断言 + `verify-tools.js` 286 断言，共 981）+ `check-readme-numbers`（文档断言数门禁，P1-5）
+- 启用方式（克隆后、仓库根目录执行一次）：`git config core.hooksPath desktop/scripts/hooks`
 - 目的：杜绝修订记录"全绿"声明与实际测试结果脱节（历史教训见 TURN-BASED-LOOP.md §20 "修复"行）
 
 ---
@@ -559,17 +565,17 @@ curl 'http://127.0.0.1:8720/api/workspace/read?ws_path=/proj&file_path=../../etc
 6. **Electron 模式不见 HTTP 请求是正常的**：Electron 模式走 named pipe，DevTools Network 面板**不应**出现 `127.0.0.1:8720`；若出现说明 `isIPCMode()` 失败（preload 未注入 `electronAPI.api`），检查 preload 路径与 contextIsolation。
 7. **Anthropic 格式 tool 转换**：`_streamAnthropic` 自动把 OpenAI 的 `tool`/`tool_calls` 互转；`max_tokens` 默认 8192，可在 `config.max_tokens` 覆盖（`/api/chat` 的 config 或 `~/.moe-agent/config.json` 均可），长输出场景按需调大。
 8. **流式请求不重试**：`/api/chat` 网络抖动失败不会自动重试（避免重复消费/重复扣费），由前端 UI 提示用户重发。
-9. **skills 目录路径漂移（Scheme B 遗留）**：`/api/skills` 与 `streamChat` 读取技能目录时，**不能**用 `path.join(__dirname, '..', 'skills')`——Scheme B 后编译产物在 `dist/backend/`，该路径会解析到不存在的 `dist/skills`，导致前端显示「暂无能力」。必须用 [backend/paths.ts](backend/paths.ts) 的 `getSkillsDir()`：向上查找 `package.json` 定位项目根再拼 `skills/`，与编译输出深度解耦。`router.ts` 与 `chat.ts` 共用此函数。
+9. **skills 目录路径漂移（Scheme B 遗留）**：`/api/skills` 与 `streamChat` 读取技能目录时，**不能**用 `path.join(__dirname, '..', 'skills')`——Scheme B 后编译产物在 `dist/backend/`，该路径会解析到不存在的 `dist/skills`，导致前端显示「暂无能力」。必须用 [backend/paths.ts](desktop/backend/paths.ts) 的 `getSkillsDir()`：向上查找 `package.json` 定位项目根再拼 `skills/`，与编译输出深度解耦。`router.ts` 与 `chat.ts` 共用此函数。
 10. **API 响应禁用缓存**：`http.ts` 的 `json()` 统一设 `Cache-Control: no-store`。动态数据（config/skills/models/roles/messages）绝不缓存，否则修复后端后浏览器仍命中旧空响应（如 `/api/skills` 旧的 `{"skills":[]}`），前端恒显「暂无能力」。改后端需重启 daemon + 浏览器硬刷新（Ctrl+Shift+R）清旧缓存。
 
 ---
 
-## 9. 文件树结构（核心文件说明）
+## 9. 文件树结构（desktop/ 核心文件说明）
 
-> **根目录约定**：根目录只保留源码、配置和标准入口文档；迭代记录在 [docs/plan.md](docs/plan.md)，设计与实施文档在 `docs/superpowers/`。运行/构建日志统一归档到 `logs/`（gitignore）；`logs/`、`.tmp-run/`、`.tmp-build/`、`.moe-agent/`、`dist/`、`dist-package/`、`node_modules/` 都是本地生成或运行时目录，不进入版本库。
+> **仓库根目录约定（2026-12-19 起）**：只保留 `desktop/`（完整应用工程）、`docs/`（[plan.md](docs/plan.md) + `superpowers/` 设计/实施文档）、`README.md` 与隐藏的 `.git/`、`.gitignore`、`.gitattributes`。下面是 `desktop/` 内的结构（相对 `desktop/`）；`dist/`、`dist-package/`、`node_modules/`、`logs/`、`.tmp-run/`、`.tmp-build/` 都被 `.gitignore` 忽略。
 
 ```text
-MOE/
+desktop/
 ├── electron/               # Electron 主进程与 preload（TypeScript 源码，tsc -b 编译到 dist/electron/）
 │   ├── tsconfig.json       # electron TS 编译配置（include electron/**/*.ts，lib ES2022+DOM）
 │   ├── main.ts             # 主进程入口：spawn daemon + watchdog + IPC handlers + 窗口管理 + electron-updater 自动更新
@@ -660,7 +666,6 @@ MOE/
 │       └── LICENSE
 ├── dist/                   # 编译产物（gitignore）：dist/backend/ + dist/electron/（tsc -b，含 .js + .d.ts）+ index.html + assets/（vite build，emptyOutDir:false 不清空 tsc 产物）
 ├── dist-package/            # 打包产物（gitignore）：MOE-Agent-Setup-<ver>.exe + win-unpacked/（免安装版）
-├── docs/                    # plan.md（里程碑与迭代记录）+ superpowers/（设计 specs + 实施 plans）
 ├── logs/                    # 本地运行/构建日志归档（gitignore）
 ├── scripts/                # generate-providers.mjs + build-launcher.mjs（C# 启动器编译）+ dev-cert.ps1（本地自签名证书）+ electron-sign.cjs（自定义签名钩子）+ dist-win.mjs（Windows 打包入口）+ hooks/pre-commit
 ├── resources/              # 应用资源（icon.png 应用图标，BrowserWindow icon 引用）
@@ -668,8 +673,6 @@ MOE/
 ├── eslint.config.mjs       # ESLint 9 flat config
 ├── .prettierrc.json        # Prettier 配置（单引号、无分号、2 空格、行宽 100）
 ├── tsconfig.json           # 前端 TS 配置（lib ES2022，include src）
-├── .gitignore             # 忽略 node_modules/dist/tsbuildinfo 等
-├── .gitattributes         # 钩子脚本强制 LF（防 CRLF 破坏 /bin/sh）
 ├── .npmrc                 # save-exact=true + min-release-age=2（供应链硬化）
 ├── package.json            # 脚本：dev / dev:electron / build:backend / build:electron / start-backend / build / generate:providers / refresh:providers / check:providers / lint / format
 ├── start-backend.js        # 独立启动后端（spawn daemon --port，HTTP 模式）
@@ -697,13 +700,13 @@ MOE/
   - 多会话管理（重命名、删除、导出）
   - 技能市场与插件体系
   - LSP 集成 / Worktree 隔离（暂缓，见 §11.4）
-- **已完成里程碑**：内置工具集扩展（12 → 31 工具 + MCP 动态工具，分 5 阶段，详见 [docs/plan.md](docs/plan.md) 与 §11）；代理环境变量透传（`HTTP_PROXY`/`HTTPS_PROXY` → undici Dispatcher，见 §8.1）；内置浏览器面板（右栏 Globe 按钮触发，Electron 模式用原生 `WebContentsView` 渲染，浏览器模式回退 iframe + 后端 `/api/web/fetch` 纯文本，大模型调用 `web_fetch`/`open_browser` 时经 `tool_start` 事件自动打开网址，见 [BrowserPanel.tsx](src/components/workspace/BrowserPanel.tsx)；DOM 快照改为事件驱动 + 防抖）；**桌面端打包分发**（`npm run dist:win` 产出 Windows x64 NSIS 安装包 + 免安装版，见 §3.4）；面板拖拽统一为 `useResizablePanel`，聊天流/首向导/权限弹窗/恢复条拆分为独立 hook 与组件。
+- **已完成里程碑**：内置工具集扩展（12 → 31 工具 + MCP 动态工具，分 5 阶段，详见 [docs/plan.md](docs/plan.md) 与 §11）；代理环境变量透传（`HTTP_PROXY`/`HTTPS_PROXY` → undici Dispatcher，见 §8.1）；内置浏览器面板（右栏 Globe 按钮触发，Electron 模式用原生 `WebContentsView` 渲染，浏览器模式回退 iframe + 后端 `/api/web/fetch` 纯文本，大模型调用 `web_fetch`/`open_browser` 时经 `tool_start` 事件自动打开网址，见 [BrowserPanel.tsx](desktop/src/components/workspace/BrowserPanel.tsx)；DOM 快照改为事件驱动 + 防抖）；**桌面端打包分发**（`npm run dist:win` 产出 Windows x64 NSIS 安装包 + 免安装版，见 §3.4）；面板拖拽统一为 `useResizablePanel`，聊天流/首向导/权限弹窗/恢复条拆分为独立 hook 与组件。
 
 ---
 
 ## 11. 内置工具集（31 静态 + MCP 动态）
 
-> 设计范式对齐 Claude Code：每个工具带 6 项元数据（`validateInput`/`isReadOnly`/`isDestructive`/`getPath`/`isEnabled`/`maxResultSizeChars`）+ 4 项分类标记（`category`/`planSafe`/`needsWorkspace`/`visualInput`），权限与 plan 放行由元数据推导，不再硬编码字符串集合。注册表 [tools/registry.ts](backend/tools/registry.ts) `getAllTools()` 按 `isEnabled`/`needsWorkspace` 门控装配。
+> 设计范式对齐 Claude Code：每个工具带 6 项元数据（`validateInput`/`isReadOnly`/`isDestructive`/`getPath`/`isEnabled`/`maxResultSizeChars`）+ 4 项分类标记（`category`/`planSafe`/`needsWorkspace`/`visualInput`），权限与 plan 放行由元数据推导，不再硬编码字符串集合。注册表 [tools/registry.ts](desktop/backend/tools/registry.ts) `getAllTools()` 按 `isEnabled`/`needsWorkspace` 门控装配。
 
 ### 11.1 工具清单
 
@@ -725,7 +728,7 @@ MOE/
 
 ### 11.2 权限矩阵
 
-权限级别由元数据 + [permissions.ts](backend/permissions.ts) `decide()` 决策链推导（显式覆盖 ∪ 元数据合并）：
+权限级别由元数据 + [permissions.ts](desktop/backend/permissions.ts) `decide()` 决策链推导（显式覆盖 ∪ 元数据合并）：
 
 | 级别 | 工具 |
 | --- | --- |
@@ -739,11 +742,11 @@ MOE/
 
 ### 11.3 MCP 动态工具（stdio）
 
-- **协议**：[mcp-client.ts](backend/tools/mcp-client.ts) 实现 JSON-RPC 2.0 over stdio（newline 帧），完成 `initialize` 握手 + 请求超时 + stderr 尾巴 + 断连 `rejectAll`
+- **协议**：[mcp-client.ts](desktop/backend/tools/mcp-client.ts) 实现 JSON-RPC 2.0 over stdio（newline 帧），完成 `initialize` 握手 + 请求超时 + stderr 尾巴 + 断连 `rejectAll`
 - **配置**：优先 `.moe/mcp.json`（项目级），回退 `~/.moe-agent/mcp.json`（用户级）；参考 `.moe/mcp.json.example`
-- **动态注册**：[mcp.ts](backend/tools/mcp.ts) `ensureMcp()` 幂等异步装配，`registerServerTools()` 把服务器 `listTools` 结果注册为 `mcp__<服务器>__<工具>`（inputSchema → parameters 直映射）；MCP 工具**一律默认 ask**（不入安全集），**子代理不可见**（`category:'mcp'` 过滤）
-- **管理 UI**：设置面板 MCP tab（[McpTab.tsx](src/components/settings/McpTab.tsx)）显示配置路径 / 连接状态 / 动态工具；后端 `GET /api/mcp/status` 快照
-- **端到端测试**：[scripts/mock-mcp-server.js](backend/scripts/mock-mcp-server.js) 提供 echo/add 工具 + resources，`verify-tools.js` [18] 段覆盖
+- **动态注册**：[mcp.ts](desktop/backend/tools/mcp.ts) `ensureMcp()` 幂等异步装配，`registerServerTools()` 把服务器 `listTools` 结果注册为 `mcp__<服务器>__<工具>`（inputSchema → parameters 直映射）；MCP 工具**一律默认 ask**（不入安全集），**子代理不可见**（`category:'mcp'` 过滤）
+- **管理 UI**：设置面板 MCP tab（[McpTab.tsx](desktop/src/components/settings/McpTab.tsx)）显示配置路径 / 连接状态 / 动态工具；后端 `GET /api/mcp/status` 快照
+- **端到端测试**：[scripts/mock-mcp-server.js](desktop/backend/scripts/mock-mcp-server.js) 提供 echo/add 工具 + resources，`verify-tools.js` [18] 段覆盖
 
 ### 11.4 明确不做（暂缓）
 

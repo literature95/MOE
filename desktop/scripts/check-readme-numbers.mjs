@@ -8,7 +8,8 @@ import fs from 'fs'
 import path from 'path'
 import { fileURLToPath } from 'url'
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+// 脚本位于 desktop/scripts/，README 在仓库根目录
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 const [testOut, verifyOut] = process.argv.slice(2)
 
 function parsePassCount(file, label) {

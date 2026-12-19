@@ -3,6 +3,7 @@
 > 定位：个人日常桌面 AI 助手；约束：保持零框架、零依赖（不引入 Express/LangChain/SQLite）。
 > 分三阶段：**阶段 0 兑现承诺（修死功能）→ 阶段 1 桌面助手体验 → 阶段 2 架构升级**。
 > 每步完成后须同步更新 README（沿用项目文档同步策略）。
+> **目录迁移说明（2026-12-19）**：应用源码、npm 工程与构建产物已迁入 `desktop/`。本文历史条目里的 `backend/...`、`electron/...`、`src/...`、`scripts/...`、`package.json` 等路径为迁移前相对仓库根的路径，现在请加 `desktop/` 前缀（如 `desktop/backend/chat.ts`）。
 
 ## 阶段 0：兑现承诺（修复死功能与虚报）
 
@@ -384,3 +385,12 @@
 - 根目录 4 个日志归档到 `logs/`：`dist-win.log`、`npm-ci.log`、`npm-install.log`、`debug.log`；清理空 `.tmp-run/` 与测试残留 `.moe-agent/tool-results/p1.txt`（整个 `.moe-agent/` 为 gitignore 的运行时目录，删除后 0 文件）。
 - `.gitignore` 增加 `logs/`、`.tmp-run/`、`.tmp-build/`，避免本地日志和构建临时目录反复污染根目录；根目录仅保留源码/配置/标准入口 + `docs/` + `scripts/` + `resources/` + `skills/` + 运行时生成目录（`dist/`、`dist-package/`、`node_modules/`、`logs/`）。
 - README 已同步当前功能与测试数字（695 + 286 = 981）；文档移动与目录整理不改变功能，保持不变更的测试基线。
+
+### 应用工程迁入 desktop/（对齐 FreeHand 子目录布局，2026-12-19）
+
+- 用户要求向 FreeHand 学习，把应用相关目录/配置收进子目录：原根目录的 `backend/`、`electron/`、`src/`、`resources/`、`scripts/`、`skills/`、`.moe/`、`.npmrc`、`.prettierignore`、`.prettierrc.json`、`electron-builder.yml`、`eslint.config.mjs`、`index.html`、`package.json`、`package-lock.json`、`postcss.config.js`、`start-backend.js`、`tailwind.config.js`、`tsconfig.json`、`vite.config.ts` 以及本地目录 `node_modules/`、`dist/`、`dist-package/`、`logs/` 全部迁到 `desktop/`。
+- 迁后仓库根只保留：`.git/`（隐藏）、`.gitignore`、`.gitattributes`、`README.md`、`docs/`、`desktop/`。`desktop/` 内部保持原有相对结构（`backend/tsconfig` 的 `outDir: ../dist/backend`、`electron/main.ts` 的 dev 资源根 `__dirname/../..`、`scripts/*` 的 `root = scripts/..` 均仍成立，无需改源码相对路径）。
+- 路径相关脚本更新：`desktop/scripts/hooks/pre-commit` 先 `cd "$(git rev-parse --show-toplevel)/desktop"`，lockfile 检查匹配 `^desktop/package-lock\.json$`；启用命令改为 `git config core.hooksPath desktop/scripts/hooks`。`desktop/scripts/check-readme-numbers.mjs` 的 README 路径改到仓库根（脚本上两级），`desktop/scripts/*`、`desktop/backend/paths.ts` 仍以 `desktop/` 为项目根，无需改。
+- `.gitignore` 重写为以 `desktop/` 为前缀（`desktop/node_modules/`、`desktop/dist/`、`desktop/dist-package/`、`desktop/logs/`、`desktop/.tmp-*`、`desktop/resources/MOE-Agent-Launcher.exe` 等）；`.gitattributes` 的钩子 LF 规则更新为 `desktop/scripts/hooks/pre-commit`。
+- README 更新：顶部新增迁移说明与「npm 命令先 cd desktop」；Quick Start/打包/最小执行路径代码块加 `cd desktop`；21 个源码 Markdown 链接加 `desktop/` 前缀；§6.5 钩子路径与启用命令更新；§9 标题/根目录约定/文件树改为 `desktop/` 内结构（移除已不在 desktop 的 `docs/`、`.gitignore`、`.gitattributes` 行）。`docs/plan.md` 顶部加历史路径说明。
+- 验证：在 `desktop/` 下运行 `npm run build:backend`、`node dist/backend/test.js`、`node dist/backend/verify-tools.js`、`npm run lint`、`npm run build`；pre-commit 钩子从仓库根触发时能正确 `cd desktop` 并检查 `desktop/package-lock.json`；`npm run dist:win` 重新生成 `desktop/dist-package/`（之后清理本地生成物）。

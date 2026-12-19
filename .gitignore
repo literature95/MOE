@@ -1,12 +1,14 @@
-node_modules/
-dist/
+# 应用工程（package.json / 依赖 / 构建产物）全部位于 desktop/
+desktop/node_modules/
+desktop/dist/
+desktop/dist-package/
 
 # 运行时产物 / 调试文件
 *.log
 .dbg/
-logs/
-.tmp-run/
-.tmp-build/
+desktop/logs/
+desktop/.tmp-run/
+desktop/.tmp-build/
 
 # verify-tools 测试夹具（运行后由 cleanPath 自动清理，此处兜底防崩溃残留入 git）
 _verify_*
@@ -14,13 +16,10 @@ _verify_*
 
 # 工作区内运行时产物（工具大输出落盘 .moe-agent/tool-results/）
 .moe-agent/
+desktop/.moe-agent/
 
-# TS 编译产物（统一输出到 dist/，源码目录只有 .ts）
-dist/
+# TS 编译产物（统一输出到 desktop/dist/，源码目录只有 .ts）
 *.tsbuildinfo
 
-# electron-builder 打包产物
-dist-package/
-
 # 打包时由 scripts/build-launcher.mjs 生成的 C# 启动包装器
-resources/MOE-Agent-Launcher.exe
+desktop/resources/MOE-Agent-Launcher.exe
