@@ -59,7 +59,7 @@ interface ServiceStatus {
 
 const STATUS_META: Record<MissionStatus, { label: string; color: string }> = {
   draft: { label: '草稿', color: '#71717a' },
-  active: { label: '运行中', color: '#6366f1' },
+  active: { label: '运行中', color: '#4d6bfe' },
   running: { label: '正在执行', color: '#f59e0b' },
   waiting: { label: '等待', color: '#0ea5e9' },
   needs_user: { label: '等你回复', color: '#f97316' },

@@ -19,8 +19,8 @@ export function MoeLogo({ size = 24, className }: MoeLogoProps) {
     >
       <defs>
         <linearGradient id={gradId} x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0%" stopColor="#3b82f6" />
-          <stop offset="100%" stopColor="#8b5cf6" />
+          <stop offset="0%" stopColor="#6b83ff" />
+          <stop offset="100%" stopColor="#4d6bfe" />
         </linearGradient>
       </defs>
       <rect width="24" height="24" rx="5" fill={`url(#${gradId})`} />
