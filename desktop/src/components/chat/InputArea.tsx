@@ -77,7 +77,6 @@ export function InputArea({
   onPickWorkspace,
 }: InputAreaProps) {
   const modelPickerRef = useRef<HTMLDivElement>(null)
-  const attachInputRef = useRef<HTMLInputElement>(null)
   const pickerSeq = useRef(0)
   const [pickerLoading, setPickerLoading] = useState(false)
   const [pickerGroups, setPickerGroups] = useState<PickerGroup[]>([])
@@ -273,28 +272,7 @@ export function InputArea({
           </div>
 
           {/* 工具栏 */}
-          <div className="flex items-center justify-between px-3 py-2">
-            {/* 添加按钮：上传图片/文件（与下方「选择工作空间」区分，不再重复打开资源管理器） */}
-            <button
-              onClick={() => attachInputRef.current?.click()}
-              className="shrink-0 w-8 h-8 rounded-xl transition-all hover:opacity-70 flex items-center justify-center"
-              style={{ background: 'var(--bg-secondary)', color: 'var(--text-tertiary)' }}
-              title="添加图片或文件"
-            >
-              <span className="text-lg font-medium">+</span>
-            </button>
-            <input
-              ref={attachInputRef}
-              type="file"
-              multiple
-              className="hidden"
-              onChange={(e) => {
-                const files = Array.from(e.target.files || [])
-                if (files.length) onInsertImages(files)
-                e.target.value = ''
-              }}
-            />
-
+          <div className="flex items-center justify-end px-3 py-2">
             <div className="flex items-center gap-2">
               {/* 发送 / 停止按钮 */}
               {streaming ? (
