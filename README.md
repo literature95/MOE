@@ -144,12 +144,13 @@ Layer 9  store/session.ts    JSONL append-only 会话存储 + turn 级 save poin
 - **闭环**（`backend/missions/runner.ts`）：一轮 = 独立会话 `runTurn`（不污染聊天）→ 工具事件落盘 → **阻塞型 escalation 短路** → 确定性 Gate 先于 Judge（`gates.ts`：shell 退出码 0 通过；`frozenPaths` 首次建 sha256 快照，之后每次执行前后校验，改验收物直接判失败；输出尾部 ≤3KB 回灌下一轮；连续失败达 `retries` 默认 3 次自动暂停）→ `judge.ts` LLM 判定（`done/continue/wait/needs_user/blocked`，不可用/不可解析 fail-open 为 continue）→ 按判定写状态与 `nextRunAt` → webhook 通知（`MOE_MISSION_WEBHOOK` 或配置 `missionWebhookUrl`）。
 - **状态机**：`draft → active → running → active/done/needs_user/paused/blocked`；`once` 任务判定 `done` 即完成，周期任务 `done` 后按计划等下一次；预算/截止时间/连续 gate 失败自动 `paused`；模型/工作区预检失败 `blocked`。
 - **最小打扰的升级**（`resource_request` 工具 + `/api/inbox`）：只有账号密钥、付费、真人操作或必须二选一才发起请求，带 `question/tried/steps/kind/blocking`；阻塞型进入 `needs_user` 等用户回复（`POST /api/missions/:id/respond`，回答注入下一轮提示），非阻塞型记入收件箱并继续走别的路径。
-- **任务内自管理工具**（`tools/mission-tools.ts`）：`mission_create`（对话里开任务，任务运行中过滤防嵌套）、`mission_update`（追加验收项 `add_subgoal` / 写跨轮游标 `set_notepad` / 登记交付物 `add_artifact` / 改验收说明）、`resource_request`。任务运行时 `ask_user`/`cron_*`/plan/`mission_create` 不可用；工具对任务的改动在轮末重新读取合并，不会被运行态回写覆盖。
+- **任务内自管理工具**（`tools/mission-tools.ts`）：`mission_create`（对话里开任务，任务运行中过滤防嵌套）、`mission_update`（追加验收项 `add_subgoal` / 写跨轮游标 `set_notepad` / 登记交付物 `add_artifact` / 改验收说明）、`mission_spawn`（把目标拆成多个并行子 Agent，见下）、`resource_request`。任务运行时 `ask_user`/`cron_*`/plan/`mission_create` 不可用；工具对任务的改动在轮末重新读取合并，不会被运行态回写覆盖。
 - **资源自给（M3）**（`tools/resource-tools.ts`）：专家在任务/对话里可自己补齐能力，不必事事问用户——`skill_manage`（`list/create/update/delete` 管理用户技能，写 `~/.moe-agent/skills/<name>/SKILL.md`，`MOE_USER_SKILLS_DIR` 可覆盖；创建/修改后自动注册 `skill_<name>` 工具）；`skill_install`（从 Git 仓库浅克隆或直接抓取 `SKILL.md` 直链安装到用户技能目录，仅允许 `http(s)://`/`git@`/`ssh://`；安装前静态扫描：可执行文件/符号链接/`curl|sh`/`iex`/PowerShell 编码命令/base64 管道执行/`rm -rf /` 判高风险直接拒绝，`child_process`/读取凭据环境变量判中风险提示；上限 300 文件 / 5MB，默认不覆盖同名技能，`overwrite=true` 才替换）；`mcp_install`（`add/remove/list` 把 MCP server 写入 `~/.moe-agent/mcp.json` 或 `<工作区>/.moe/mcp.json` 并立即连接注册 `mcp-<name>-*` 工具，启动命令限 `npx/uvx/node/python/python3/uv/bunx/deno`）。用户技能目录与内置 `skills/` 合并加载（同名用户覆盖内置），聊天触发、专家内化、`/api/skills` 与 `skill_*` 工具均生效。
 - **入站 webhook 触发任务**（M2 尾巴）：`POST /api/missions/:id/trigger`（body `{ event?, payload?, source? }`）与通用 `POST /api/webhook`（body `{ mission_id, event?, payload?, source? }`）——记录 `trigger` 事件、把事件写入 `notepad.pending_trigger` 并把 `nextRunAt` 拉到当前时间，由调度器下一 tick 立即跑一轮；本轮提示词自动附带「外部事件触发」块（事件名/来源/时间/载荷），消费后清除避免重复。仅 `active`（或正在 `running`）任务可触发，`paused/draft/blocked/needs_user/done` 返回 `ok:false` 并提示先 `activate/resume`。
-- **存储**（`backend/missions/store.ts`）：`~/.moe-agent/missions/<id>.json`（原子写）+ `<id>.jsonl`（append-only 事件流：`status/turn_start/tool/turn_end/gate/verdict/escalation/artifact/milestone/notify/permission/error`）；`MOE_MISSIONS_DIR` 可覆盖目录。
-- **无人值守调度**（`backend/missions/scheduler.ts`）：daemon 启动即 `startMissionScheduler()`，每 `MOE_MISSION_TICK_MS`（默认 5000ms）扫描到期 `active` 任务，并发上限 2，任务级 `inFlight` 防重入；重启后按 `nextRunAt` 恢复。
+- **存储**（`backend/missions/store.ts`）：`~/.moe-agent/missions/<id>.json`（原子写）+ `<id>.jsonl`（append-only 事件流：`status/turn_start/tool/turn_end/gate/verdict/escalation/artifact/spawn/milestone/notify/permission/error`）；`MOE_MISSIONS_DIR` 可覆盖目录。
+- **无人值守调度**（`backend/missions/scheduler.ts`）：daemon 启动即 `startMissionScheduler()`，每 `MOE_MISSION_TICK_MS`（默认 5000ms）扫描到期 `active` 任务，并发上限默认 4（`MOE_MISSION_MAX_CONCURRENT` 可调），任务级 `inFlight` 防重入；重启后按 `nextRunAt` 恢复。
 - **关键里程碑时间线**（`backend/missions/milestones.ts`）：任务可定义 `milestones`（`{ id, label, stage, kind: words|money|manual, target?, unit? }`）；轮末扫描工作区统计字数（读写作计划 `02-写作计划.json` 的 `wordCount` 或扫 `*.md`）、收入（读 `收入证据.md` 的「累计/总收入」），跨阈值自动写 `milestone` 事件并去重；无法自动推断的节点（第一个读者、第一次赚钱、开始发布等）由专家用 `mission_update(action=add_milestone, label, stage)` 主动打点；创建任务自动记「创建专家任务」。前端时间线默认只显示里程碑 + 关键状态，技术事件可展开。
+- **多 Agent 并行编排**（`backend/missions/subtasks.ts` + `mission_spawn` 工具）：仿 Orca 的并行模式——父任务把目标拆成多个子任务（独立 Mission，`parentId` 指向父任务），每个子任务自动获得独立工作区（父工作区是 git 仓库时用 `git worktree add -b moe/<child>` 建独立 worktree 与分支，位于 `~/.moe-agent/worktrees/<parent>/<child>`，`MOE_WORKTREES_DIR` 可覆盖；非 git 回退共享目录）；子任务由调度器并行推进（并发默认 4），父任务派发后进入 `waiting` 并跳过 gate/judge；全部子任务落定后自动唤醒父任务（`nextRunAt` 拉到现在，子任务结果摘要写入 `notepad.children_summary` 并注入下一轮提示）由父任务汇总/合并。子任务禁止继续派生（最多两层）。
 - **后台服务常驻 + 开机自启**（M2 服务化）：daemon 启动写入 `~/.moe-agent/server.json`（`pid/mode/pipe|port/token/tag/startedAt`，`MOE_SERVICE_STATE_PATH` 可覆盖），Electron 以 `detached` 方式拉起 daemon 且退出时**不再结束它**——关闭桌面端后任务继续自动运行；再次打开桌面端时若 `server.json` 中 pid 存活且构建标签一致（`版本:daemon.js mtime`）则直接复用（等待管道就绪），否则结束旧进程并启动新 daemon；看门狗在应用运行期间异常退出 1s 后拉起；日志写 `~/.moe-agent/logs/daemon.log`（>5MB 轮转）。`--hidden` 模式（开机自启调用）只确保后台服务就绪后退出、不创建窗口。专家页左下角显示后台服务状态并可切换「开机自启后台服务」：Windows 写 `HKCU\...\Run`（打包态指向 `MOE.exe --hidden` 包装器）、macOS 写 `~/Library/LaunchAgents/com.moe.agent.service.plist`、Linux 写 `~/.config/autostart/moe-agent.desktop`。自动更新安装前先停后台服务（`before-quit-for-update`），避免 Windows 下运行中的 exe 锁文件；手动停止用 `npm run service:stop`。
 - **HTTP token 鉴权**：`daemon --port 8720 --token <t>` 或 `MOE_HTTP_TOKEN=<t>` 开启后，除 `/api/health`、CORS 预检与静态页面外的所有 `/api/*` 请求必须携带 `x-moe-token: <t>` 或 `Authorization: Bearer <t>`，否则 401（token 同时记入 `server.json`）；默认未设置 token 时保持本地开发零配置。
 - **M4 跨端**（daemon 托管 Web 面板 + 消息网关）：`backend/web-static.ts` 由 daemon 直接托管 Vite 构建产物（`dist/`），`GET /` 与 SPA 路由返回页面、`/assets/*` 长缓存，路径穿越防护；前端 `api.ts` 的 API 基址在 daemon 托管下自动走同源（Vite dev 仍打 127.0.0.1:8720），`?token=<t>` 首次访问写入 localStorage 并自动注入后续请求 header。远程访问用 `daemon --port 8720 --host 0.0.0.0 --token <t>`（非回环监听强制要求 token，否则拒绝启动），浏览器打开 `http://<服务器>:8720/?token=<t>` 即与桌面端看到同一批任务。`gateway/`：`webhook.ts` 按 URL 识别企微/钉钉/飞书/ntfy 并适配 payload（`missionWebhookUrl` 或 `missionWebhooks` 数组 / `MOE_MISSION_WEBHOOK`），`telegram.ts` 走 Bot API 长轮询，入站命令 `/goal` `/list` `/status` `/pause` `/resume` `/run` `/respond` `/help` 复用 router.dispatch，任务通知广播到 Telegram（配置 `telegramBotToken`/`telegramChatId` 或 `MOE_TELEGRAM_TOKEN`/`MOE_TELEGRAM_CHAT_ID`）。按用户决定不做 Docker。
@@ -288,6 +289,8 @@ npm run dev:electron        # 自动 build:backend + build:electron → spawn da
 | `HTTP_PROXY` / `HTTPS_PROXY` | —                                                              | —                                      | **当前未自动读取**（见 §8 避坑） |
 | `MOE_MISSIONS_DIR`           | 自治任务定义与事件流目录覆盖（测试隔离）                       | 环境变量                               | `~/.moe-agent/missions`          |
 | `MOE_MISSION_TICK_MS`        | 任务调度器扫描间隔（毫秒）                                     | 环境变量                               | `5000`                           |
+| `MOE_MISSION_MAX_CONCURRENT` | 调度器并行执行任务上限（并行子 Agent 用）                      | 环境变量                               | `4`                              |
+| `MOE_WORKTREES_DIR`          | 子 Agent 并行编排的 git worktree 存放目录                      | 环境变量                               | `~/.moe-agent/worktrees`         |
 | `MOE_MISSION_WEBHOOK`        | 任务状态变化通知 webhook（出站 POST JSON）                     | 环境变量（或配置 `missionWebhookUrl`） | 未设置（只写事件流）             |
 | `MOE_HTTP_TOKEN`             | HTTP 独立模式鉴权 token（也可用 `--token` 传入）               | 环境变量 / daemon 参数                 | 未设置（不鉴权）                 |
 | `MOE_SERVICE_STATE_PATH`     | 后台服务状态文件路径覆盖（测试隔离）                           | 环境变量                               | `~/.moe-agent/server.json`       |
@@ -537,7 +540,7 @@ function configureDispatcher(config?: {
 - **供应链硬化**（对齐 Pi 工程纪律）：直接依赖全部精确锁定（`.npmrc` `save-exact=true`，无 `^`/`~`）；`package-lock.json` 是依赖事实基准；`.npmrc` 另设 `min-release-age=2` 拒绝解析"同日发布"的依赖（npm 11 会提示 Unknown config 属正常，行为仍生效）
 - **lockfile 闸门**：暂存 `package-lock.json` 提交时若无 `MOE_ALLOW_LOCKFILE_CHANGE=1` 环境变量则直接拒绝，依赖变更必须有意识提交
 - **hooks 换行**：`.gitattributes` 强制钩子脚本 LF（`eol=lf`），防止 Windows 检出 CRLF 破坏 `/bin/sh`
-- 仓库已配置版本化 pre-commit 钩子（`desktop/scripts/hooks/pre-commit`），提交前自动执行 `check:lockfile` + `check:providers`（seed 与生成产物一致性）+ `build:backend` + 全量测试套件（`test.js` 795 断言 + `verify-tools.js` 316 断言，共 1111）+ `check-readme-numbers`（文档断言数门禁，P1-5）
+- 仓库已配置版本化 pre-commit 钩子（`desktop/scripts/hooks/pre-commit`），提交前自动执行 `check:lockfile` + `check:providers`（seed 与生成产物一致性）+ `build:backend` + 全量测试套件（`test.js` 814 断言 + `verify-tools.js` 321 断言，共 1135）+ `check-readme-numbers`（文档断言数门禁，P1-5）
 - 启用方式（克隆后、仓库根目录执行一次）：`git config core.hooksPath desktop/scripts/hooks`
 - 目的：杜绝修订记录"全绿"声明与实际测试结果脱节（历史教训见 TURN-BASED-LOOP.md §20 "修复"行）
 
@@ -698,10 +701,11 @@ desktop/
 │   │   ├── prompts.ts      # 启动/续跑/定时/判定提示词 + 自治规则（最小打扰、先自己解决）
 │   │   ├── llm.ts          # 任务级模型解析（config.json activeModelId）+ 预检（缺 key 报错，localhost 豁免）
 │   │   ├── next-run.ts     # nextRunAt 计算（once/interval/cron/self-paced）
+│   │   ├── subtasks.ts     # 并行子 Agent 编排：git worktree 隔离 / 子任务汇总 / 唤醒父任务
 │   │   ├── notify.ts       # webhook 通知（MOE_MISSION_WEBHOOK / config.missionWebhookUrl）
 │   │   ├── runner.ts       # MissionRunner：跑一轮 → gate → judge → 状态/续跑/升级 + 状态控制 API
-│   │   └── scheduler.ts    # 无人值守调度器（tick 扫描到期任务，并发上限 2，任务级 inFlight 防重入）
-│   ├── tools/                  # 内置工具集（registry 注册 40 个：含任务 3 工具，技能工具随目录动态；见 §11）
+│   │   └── scheduler.ts    # 无人值守调度器（tick 扫描到期任务，并发上限默认 4 可配，任务级 inFlight 防重入）
+│   ├── tools/                  # 内置工具集（registry 注册 44 个：含任务 4 工具，技能工具随目录动态；见 §11）
 │   │   ├── registry.ts         # 工具注册表（registerTool 动态注册 + getAllTools 门控装配）
 │   │   ├── pipeline.ts         # prepare→execute→finalize 管道 + 大输出落盘
 │   │   ├── workspace.ts        # write_file / edit_file（路径校验 + mtime 陈旧拒绝 + diff）
@@ -719,7 +723,7 @@ desktop/
 │   │   ├── screenshot.ts       # 截屏（主屏 / headless url）
 │   │   ├── tasks.ts            # task_create/get/list/update/stop（~/.moe-agent/tasks.json）
 │   │   ├── cron.ts             # cron_create/list/delete + 调度器
-│   │   ├── mission-tools.ts    # mission_create / mission_update / resource_request（自治任务工具）
+│   │   ├── mission-tools.ts    # mission_create / mission_update / mission_spawn / resource_request（自治任务工具）
 │   │   ├── resource-tools.ts   # skill_manage / skill_install / mcp_install（资源自给 + 安装前静态扫描）
 │   │   ├── ask-user.ts         # ask_user（复用权限弹窗通道）
 │   │   ├── agent-tool.ts       # agent（递归子代理 + 后台化）+ agent_get_status / agent_cancel
@@ -742,8 +746,8 @@ desktop/
 │       ├── options.ts
 │       └── LICENSE
 ├── tests/                  # 后端测试（tsc 编译到 dist/tests/；源码通过 ../backend 导入）
-│   ├── test.ts             # 后端冒烟测试脚本（795 断言，含工作模式、文件夹引用、文件树重命名/删除、专家评测、本地路由、模型自管上下文、主对话重试、自治任务目标内核与后台服务/token 鉴权、资源自给工具、入站 webhook 触发、Web 面板静态托管、消息网关测试）
-│   └── verify-tools.ts     # 工具适配验证脚本（316 断言：元数据一致性 + 动态注册 + 落盘 + MCP 端到端）
+│   ├── test.ts             # 后端冒烟测试脚本（814 断言，含多 Agent 并行编排、工作模式、文件夹引用、文件树重命名/删除、专家评测、本地路由、模型自管上下文、主对话重试、自治任务目标内核与后台服务/token 鉴权、资源自给工具、入站 webhook 触发、Web 面板静态托管、消息网关测试）
+│   └── verify-tools.ts     # 工具适配验证脚本（321 断言：元数据一致性 + 动态注册 + 落盘 + MCP 端到端）
 ├── dist/                   # 编译产物（gitignore）：dist/backend/ + dist/tests/ + dist/electron/（tsc -b，含 .js + .d.ts）+ index.html + assets/（vite build）
 ├── dist-package/            # 打包产物（gitignore）：MOE-Agent-Setup-<ver>.exe + win-unpacked/（免安装版）
 ├── logs/                    # 本地运行/构建日志归档（gitignore）
@@ -800,7 +804,7 @@ desktop/
 | 网页操作 | `open_browser` `browser_list` `browser_click` `browser_input` `browser_scroll` `browser_exec` | `open_browser` 在内置浏览器打开网页；`browser_*` 通过反向 IPC 通道让模型在网页上操作（列元素/点击/输入/滚动/执行任意 JS），用于"模型直接在网页里写小说"等场景 |
 | 任务     | `task_create` `task_get` `task_list` `task_update` `task_stop`                                | 落盘 `~/.moe-agent/tasks.json`                                                                                                                                |
 | 自动化   | `cron_create` `cron_list` `cron_delete`                                                       | 5 段 cron 解析 + 调度器，executor 由 `chat.ts` 注入后台 `runTurn`                                                                                             |
-| 自治任务 | `mission_create` `mission_update` `resource_request`                                          | 对话里开任务 / 任务内追加验收项·游标·交付物 / 最小打扰地向用户升级（见 §2.5）                                                                                 |
+| 自治任务 | `mission_create` `mission_update` `mission_spawn` `resource_request`                         | 对话里开任务 / 任务内追加验收项·游标·交付物 / 派发并行子 Agent / 最小打扰地向用户升级（见 §2.5）                                                               |
 | 资源自给 | `skill_manage` `skill_install` `mcp_install`                                                  | 自建/修改/删除用户技能 / 从 Git 或 SKILL.md 直链安装（安装前静态扫描）/ 添加或移除 MCP server 并即时连接（见 §2.5）                                          |
 | 编排     | `agent` `agent_get_status` `agent_cancel`                                                     | 递归子代理（explore/verification/general-purpose）+ 后台化（并发 3）+ 状态/取消                                                                               |
 | 提问     | `ask_user`                                                                                    | 复用权限弹窗 `wait/respond` 通道，questions 1-4 项，60s 超时回退                                                                                              |
@@ -817,7 +821,7 @@ desktop/
 | readonly + planSafe + 子代理可见   | `read_file` `grep` `glob` `web_fetch` `web_search` `open_browser` `browser_list` `browser_click` `browser_input` `browser_scroll` `browser_exec` `git_status` `git_diff` `git_log` `task_get` `task_list` `agent_get_status` |
 | 工作区内 allow（写）               | `write_file` `edit_file` `notebook_edit` `task_create` `task_update`                                                                                                                                                         |
 | 默认 ask                           | `git_commit` `task_stop` `agent_cancel` `screenshot` `cron_create` `cron_delete` `exit_plan_mode` `mission_create` `skill_install` `mcp_install` 全部 `mcp__*` |
-| 无条件 allow                       | `enter_plan_mode` `ask_user` `mission_update` `resource_request` `skill_manage` |
+| 无条件 allow                       | `enter_plan_mode` `ask_user` `mission_update` `mission_spawn` `resource_request` `skill_manage` |
 | 现有决策链（危险命令硬规则 + ask） | `bash` `powershell` `agent`（含后台）                                                                                                                                                                                        |
 
 > `getPath` 元数据提供精确路径判定，取代旧版 `hasPathEscape` 猜参数；`isReadOnly` 命中时权限引擎自动放行（bash 的 git status/ls 等）。plan 模式仅放行 `planSafe` 集，写/执行类一律要求批准。

@@ -85,6 +85,14 @@ function summarize(e: MissionEvent, idx: number): EventLine | null {
   const s = (k: string) => (e[k] == null ? '' : String(e[k]))
   const at = s('at') || undefined
   switch (e.type) {
+    case 'spawn':
+      return {
+        key: `sp-${idx}`,
+        icon: '⑂',
+        text: `派生 ${s('title') || s('childId')}${s('workspace') ? ` · ${s('workspace')}` : ''}`,
+        color: 'var(--accent)',
+        at,
+      }
     case 'milestone': {
       const val = e.value == null || e.value === '' ? '' : Number(e.value)
       const vn =
@@ -297,6 +305,14 @@ export default function CollabPage({ visible }: Props) {
     }
   }, [missions])
 
+  const childrenByParent = useMemo(() => {
+    const map: Record<string, Mission[]> = {}
+    for (const m of missions) {
+      if (m.parentId) (map[m.parentId] ||= []).push(m)
+    }
+    return map
+  }, [missions])
+
   return (
     <div className="h-full flex flex-col" style={{ display: visible ? 'flex' : 'none' }}>
       <div className="flex-1 flex min-h-0">
@@ -376,6 +392,17 @@ export default function CollabPage({ visible }: Props) {
                               color: isActive ? 'rgba(255,255,255,.75)' : 'var(--text-tertiary)',
                             }}
                           >
+                            {m.parentId && (
+                              <span
+                                className="shrink-0 px-1 rounded"
+                                style={{
+                                  background: isActive ? 'rgba(255,255,255,.2)' : 'var(--bg)',
+                                  color: 'inherit',
+                                }}
+                              >
+                                子
+                              </span>
+                            )}
                             <span className="truncate">{expertName(m.expertId)}</span>
                             <span>·</span>
                             <span>{meta.label}</span>
@@ -470,6 +497,19 @@ export default function CollabPage({ visible }: Props) {
                           <span className="text-[10px]" style={{ color: 'var(--text-tertiary)' }}>
                             {expertName(m.expertId)}
                           </span>
+                          {m.parentId && (
+                            <span
+                              className="text-[10px] px-1 rounded"
+                              style={{ background: 'var(--bg)', color: 'var(--text-tertiary)' }}
+                            >
+                              子 Agent
+                            </span>
+                          )}
+                          {(childrenByParent[m.id]?.length || 0) > 0 && (
+                            <span className="text-[10px]" style={{ color: 'var(--accent)' }}>
+                              {childrenByParent[m.id].length} 子任务
+                            </span>
+                          )}
                           <span
                             className="text-[10px] ml-auto flex items-center gap-1"
                             style={{ color: 'var(--text-tertiary)' }}
@@ -593,6 +633,57 @@ export default function CollabPage({ visible }: Props) {
                                 {ok ? '★ ' : ''}
                                 {ms.label}
                               </span>
+                            )
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* 并行子 Agent（mission_spawn 派生） */}
+                    {(childrenByParent[m.id]?.length || 0) > 0 && (
+                      <div
+                        className="rounded-lg p-2.5"
+                        style={{ background: 'var(--bg)', border: '1px solid var(--border)' }}
+                      >
+                        <div
+                          className="flex items-center justify-between text-[10px] mb-1.5"
+                          style={{ color: 'var(--text-tertiary)' }}
+                        >
+                          <span className="flex items-center gap-1">
+                            <Bot size={11} /> 子 Agent（并行）
+                          </span>
+                          <span>
+                            {childrenByParent[m.id].filter((c) => c.status === 'done').length} /{' '}
+                            {childrenByParent[m.id].length}
+                          </span>
+                        </div>
+                        <div className="space-y-1">
+                          {childrenByParent[m.id].map((c) => {
+                            const cm = STATUS_META[c.status] || STATUS_META.draft
+                            return (
+                              <button
+                                key={c.id}
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  openPanel(c.id)
+                                }}
+                                className="w-full flex items-center gap-1.5 px-1.5 py-1 rounded text-[10px] text-left hover:opacity-70"
+                                style={{ background: 'var(--bg-secondary)' }}
+                              >
+                                <span
+                                  className="w-1.5 h-1.5 rounded-full shrink-0"
+                                  style={{ background: cm.color }}
+                                />
+                                <span
+                                  className="flex-1 truncate"
+                                  style={{ color: 'var(--text-secondary)' }}
+                                >
+                                  {c.title}
+                                </span>
+                                <span className="shrink-0" style={{ color: cm.color }}>
+                                  {cm.label}
+                                </span>
+                              </button>
                             )
                           })}
                         </div>

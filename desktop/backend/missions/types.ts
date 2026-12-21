@@ -125,6 +125,8 @@ export interface MissionVerdict {
 
 export interface Mission {
   id: string
+  /** 父任务 id：由父任务经 mission_spawn 派生的并行子 Agent */
+  parentId?: string
   /** 专家 id（experts/manager.ts）；缺省用默认助手提示 */
   expertId?: string
   title: string
@@ -171,6 +173,7 @@ export type MissionEventType =
   | 'verdict'
   | 'escalation'
   | 'artifact'
+  | 'spawn'
   | 'milestone'
   | 'notify'
   | 'permission'

@@ -112,6 +112,12 @@ interface EventView {
 function summarizeEvent(e: MissionEvent): EventView {
   const s = (k: string): string => (e[k] === undefined || e[k] === null ? '' : String(e[k]))
   switch (e.type) {
+    case 'spawn':
+      return {
+        label: '子任务',
+        text: `派生 ${s('title') || s('childId')}${s('workspace') ? ` · ${s('workspace')}` : ''}`,
+        tone: 'info',
+      }
     case 'milestone': {
       const stage = s('stage')
       const value = Number(e.value ?? 0)

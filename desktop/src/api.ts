@@ -1275,6 +1275,8 @@ export interface MilestoneDef {
 
 export interface Mission {
   id: string
+  /** 父任务 id：由父任务经 mission_spawn 派生的并行子 Agent */
+  parentId?: string
   expertId?: string
   title: string
   objective: string

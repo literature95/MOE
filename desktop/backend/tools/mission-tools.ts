@@ -3,8 +3,9 @@
 import { randomUUID } from 'crypto'
 import type { ToolDef } from './workspace'
 import { getCurrentMissionId } from '../missions/context'
-import { appendEvent, createMission, loadMission, saveMission } from '../missions/store'
+import { appendEvent, createMission, loadMission, missionId, saveMission } from '../missions/store'
 import { recordManualMilestone } from '../missions/milestones'
+import { createSubtaskWorkspace } from '../missions/subtasks'
 import { MAX_NOTEPAD_TOTAL_CHARS, MAX_NOTEPAD_VALUE_CHARS, type Escalation } from '../missions/types'
 
 function requireMissionId(): string {
@@ -156,6 +157,96 @@ export const missionUpdateTool: ToolDef = {
   },
 }
 
+export const missionSpawnTool: ToolDef = {
+  name: 'mission_spawn',
+  description:
+    '把当前目标拆成多个可并行的子任务，交给子 Agent 执行：每个子任务是一个独立任务（有自己的验收/轮次/工作区，' +
+    '父工作区为 git 仓库时自动建独立 git worktree 与分支），会与其他子任务并行推进；全部完成后父任务会被唤醒汇总。' +
+    '参数：subtasks（数组，每项 { objective（必填）, title?, verification?, gates?（验收命令数组）}）、expert_id（可选，默认继承父任务专家）。',
+  parameters: {
+    type: 'object',
+    properties: {
+      subtasks: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            objective: { type: 'string', description: '子任务目标' },
+            title: { type: 'string', description: '子任务标题' },
+            verification: { type: 'string', description: '验收方式' },
+            gates: { type: 'array', items: { type: 'string' }, description: '验收命令（退出码 0 通过）' },
+          },
+          required: ['objective'],
+        },
+      },
+      expert_id: { type: 'string', description: '子任务专家 id（可选，默认继承父任务）' },
+    },
+    required: ['subtasks'],
+  },
+  category: 'mission',
+  checkPermissions: () => 'allow',
+  async invoke(args) {
+    const parentId = requireMissionId()
+    const parent = loadMission(parentId)
+    if (!parent) return 'Error: 当前任务不存在'
+    if (parent.parentId) return 'Error: 子任务不能再派生（最多两层）'
+    const raw = Array.isArray(args.subtasks) ? args.subtasks : []
+    const items = raw
+      .map((x) =>
+        x && typeof x === 'object' ? (x as Record<string, unknown>) : { objective: String(x ?? '') }
+      )
+      .map((o) => ({
+        objective: String(o.objective || '').trim(),
+        title: String(o.title || '').trim(),
+        verification: String(o.verification || '').trim(),
+        gates: Array.isArray(o.gates)
+          ? o.gates.map((g) => String(g)).filter((g) => g.trim())
+          : [],
+      }))
+      .filter((o) => o.objective)
+    if (!items.length) return 'Error: subtasks 至少需要一个带 objective 的子任务'
+    if (items.length > 8) return 'Error: 单次最多派生 8 个子任务'
+    const lines: string[] = []
+    for (const it of items) {
+      const childId = missionId()
+      const ws = createSubtaskWorkspace(parent.workspace, parent.id, childId)
+      const child = createMission({
+        id: childId,
+        objective: it.objective,
+        title: it.title || it.objective.slice(0, 40),
+        expertId: args.expert_id ? String(args.expert_id) : parent.expertId,
+        acceptance: {
+          outcome: it.objective,
+          verification: it.verification || '由判定器确认子目标达成',
+          gates: it.gates.map((g, i) => ({ id: `g${i + 1}`, command: g })),
+        },
+        schedule: { kind: 'once' },
+        budget: parent.budget,
+        workspace: ws.workspace || undefined,
+        llm: parent.llm,
+        permissionTier: parent.permissionTier,
+        parentId: parent.id,
+      })
+      if (ws.branch) {
+        child.notepad = { ...child.notepad, worktree_branch: ws.branch }
+        saveMission(child)
+      }
+      appendEvent(parent.id, {
+        type: 'spawn',
+        childId: child.id,
+        title: child.title,
+        workspace: child.workspace || '',
+        branch: ws.branch || '',
+        isolated: ws.isolated,
+      })
+      lines.push(
+        `- ${child.title}（${child.id}）· 工作区 ${child.workspace || '（共享）'}${ws.branch ? ` · 分支 ${ws.branch}` : ''}${ws.isolated ? '' : '（非 git 工作区，共享父目录）'}`
+      )
+    }
+    return `已派生 ${lines.length} 个并行子 Agent（各自独立任务，完成后会自动唤醒你汇总）：\n${lines.join('\n')}`
+  },
+}
+
 export const resourceRequestTool: ToolDef = {
   name: 'resource_request',
   description:
@@ -201,4 +292,9 @@ export const resourceRequestTool: ToolDef = {
   },
 }
 
-export const MISSION_TOOLS: ToolDef[] = [missionCreateTool, missionUpdateTool, resourceRequestTool]
+export const MISSION_TOOLS: ToolDef[] = [
+  missionCreateTool,
+  missionUpdateTool,
+  missionSpawnTool,
+  resourceRequestTool,
+]

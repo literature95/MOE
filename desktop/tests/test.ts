@@ -3,6 +3,7 @@
 import fs from 'fs'
 import path from 'path'
 import os from 'os'
+import { execFileSync } from 'child_process'
 import { readJson, writeJson, sanitizeSessionId } from '../backend/store/io'
 import { dispatch } from '../backend/router'
 import { mergeConfig, saveConfig } from '../backend/store/config'
@@ -199,6 +200,7 @@ import {
   readEvents,
   deleteMission,
   updateMission,
+  saveMission,
 } from '../backend/missions/store'
 import { runGates } from '../backend/missions/gates'
 import { parseVerdict, extractJsonObject, draftContract } from '../backend/missions/judge'
@@ -210,8 +212,21 @@ import {
   formatPendingTrigger,
 } from '../backend/missions/runner'
 import { computeNextRun } from '../backend/missions/next-run'
-import { tickMissions, findDueMissions } from '../backend/missions/scheduler'
+import {
+  tickMissions,
+  findDueMissions,
+  getMissionMaxConcurrent,
+} from '../backend/missions/scheduler'
 import { normalizeAcceptance, normalizeSchedule, normalizeBudget } from '../backend/missions/types'
+import {
+  createSubtaskWorkspace,
+  listChildMissions,
+  pendingChildren,
+  formatChildrenSummary,
+  maybeWakeParent,
+} from '../backend/missions/subtasks'
+import { runWithMission } from '../backend/missions/context'
+import { missionSpawnTool } from '../backend/tools/mission-tools'
 import {
   readServiceState,
   writeServiceState,
@@ -7506,6 +7521,285 @@ async function main(): Promise<void> {
     assert(help.includes('/goal') && help.includes('/respond'), '网关：Telegram /help 列出指令')
     const unknown = await handleCommand('/nope', cfg)
     assert(unknown.includes('未识别'), '网关：Telegram 未识别命令提示')
+  }
+
+  // [64] 多 Agent 并行编排：mission_spawn + git worktree 隔离 + 父子等待/唤醒
+  console.log('\n[64] 多 Agent 并行编排（mission_spawn + worktree）')
+  {
+    const prevMissionsDir = process.env.MOE_MISSIONS_DIR
+    const prevWorktreesDir = process.env.MOE_WORKTREES_DIR
+    process.env.MOE_MISSIONS_DIR = path.join(tmpDir, 'missions-orch')
+    process.env.MOE_WORKTREES_DIR = path.join(tmpDir, 'worktrees-orch')
+
+    // 建一个临时 git 仓库作为父工作区
+    const repo = path.join(tmpDir, 'orch-repo')
+    fs.mkdirSync(repo, { recursive: true })
+    fs.writeFileSync(path.join(repo, 'README.md'), '# demo\n')
+    // 清掉 GIT_*：git hook 里跑测试时会注入 GIT_DIR/GIT_INDEX_FILE，子 git 命令会跑错仓库
+    const gitEnv2 = { ...process.env }
+    for (const k of Object.keys(gitEnv2)) {
+      if (k.startsWith('GIT_')) delete gitEnv2[k]
+    }
+    const gitExec = (args: string[], cwd: string) =>
+      execFileSync('git', args, { cwd, stdio: 'pipe', env: gitEnv2 })
+    gitExec(['init'], repo)
+    gitExec(['config', 'user.email', 'moe@test.local'], repo)
+    gitExec(['config', 'user.name', 'MOE Test'], repo)
+    gitExec(['add', '.'], repo)
+    gitExec(['commit', '-m', 'init'], repo)
+
+    // 64.1 worktree 隔离
+    const parent = createMission({
+      id: 'm-orch-parent',
+      objective: '把功能拆成两个子任务并行完成',
+      workspace: repo,
+      acceptance: { gates: [], judge: true },
+      budget: { maxTurns: 5 },
+    })
+    const ws1 = createSubtaskWorkspace(parent.workspace, parent.id, 'm-orch-child1')
+    assert(
+      ws1.isolated && ws1.mode === 'worktree' && fs.existsSync(ws1.workspace),
+      '编排：git 仓库为子任务建独立 worktree'
+    )
+    const branchOut = execFileSync(
+      'git',
+      ['-C', ws1.workspace, 'rev-parse', '--abbrev-ref', 'HEAD'],
+      { encoding: 'utf-8', env: gitEnv2 }
+    ).trim()
+    assert(!!ws1.branch && branchOut === ws1.branch, '编排：子任务 worktree 在独立分支上')
+    const nonGit = path.join(tmpDir, 'orch-nogit')
+    fs.mkdirSync(nonGit, { recursive: true })
+    const ws2 = createSubtaskWorkspace(nonGit, parent.id, 'm-orch-child2')
+    assert(!ws2.isolated && ws2.workspace === nonGit, '编排：非 git 工作区回退共享父目录')
+
+    // 64.2 mission_spawn 工具：派生子任务
+    const spawnOut = await runWithMission(parent.id, () =>
+      missionSpawnTool.invoke({
+        subtasks: [
+          { objective: '实现模块 A', title: '模块 A', gates: ['node -e "process.exit(0)"'] },
+          { objective: '实现模块 B', title: '模块 B' },
+        ],
+      })
+    )
+    const children = listChildMissions(parent.id)
+    assert(
+      spawnOut.includes('2 个并行子 Agent') &&
+        children.length === 2 &&
+        children.every((c) => c.parentId === parent.id && c.status === 'active'),
+      '编排：mission_spawn 派生子任务并自动激活'
+    )
+    assert(
+      children.every((c) => c.workspace && c.workspace !== repo && fs.existsSync(c.workspace)),
+      '编排：子任务各自获得隔离工作区'
+    )
+    const childA0 = children.find((c) => c.title === '模块 A')!
+    const childB0 = children.find((c) => c.title === '模块 B')!
+    assert(
+      childA0.acceptance.gates.length === 1 &&
+        childA0.acceptance.gates[0].command.includes('process.exit'),
+      '编排：子任务继承验收命令'
+    )
+    assert(
+      !!childA0.notepad.worktree_branch &&
+        childA0.notepad.worktree_branch.startsWith('moe/') &&
+        !!childB0.notepad.worktree_branch,
+      '编排：子任务记录 worktree 分支'
+    )
+    assert(
+      readEvents(parent.id).some((e) => e.type === 'spawn' && e.childId === childA0.id),
+      '编排：父任务事件流记录 spawn'
+    )
+    assert(pendingChildren(parent.id).length === 2, '编排：pendingChildren 识别未落定子任务')
+    const nested = await runWithMission(childA0.id, () =>
+      missionSpawnTool.invoke({ subtasks: [{ objective: '孙任务' }] })
+    )
+    assert(
+      nested.includes('Error') && listChildMissions(childA0.id).length === 0,
+      '编排：子任务禁止继续派生（最多两层）'
+    )
+
+    // 64.3 父任务等待 & 子任务落定唤醒
+    const pWaiting = loadMission(parent.id)!
+    pWaiting.status = 'waiting'
+    saveMission(pWaiting)
+    const ca = loadMission(childA0.id)!
+    ca.status = 'done'
+    ca.lastReply = '模块 A 已完成'
+    saveMission(ca)
+    assert(
+      maybeWakeParent(ca) === false && loadMission(parent.id)?.status === 'waiting',
+      '编排：还有子任务未完成时父任务保持等待'
+    )
+    const cb = loadMission(childB0.id)!
+    cb.status = 'done'
+    cb.lastReply = '模块 B 已完成'
+    saveMission(cb)
+    const woke = maybeWakeParent(cb)
+    const parentAfter = loadMission(parent.id)
+    assert(
+      woke && parentAfter?.status === 'active' && !!parentAfter?.nextRunAt,
+      '编排：所有子任务落定后唤醒父任务'
+    )
+    assert(
+      (parentAfter?.notepad.children_summary || '').includes('模块 A 已完成') &&
+        (parentAfter?.notepad.children_summary || '').includes('模块 B 已完成'),
+      '编排：父任务 notepad 写入子任务汇总'
+    )
+    assert(
+      formatChildrenSummary(children).includes('模块 B') &&
+        formatChildrenSummary(children).includes('moe/'),
+      '编排：formatChildrenSummary 输出子任务摘要与分支'
+    )
+
+    // 64.4 端到端：父任务调用 mission_spawn → waiting；子任务跑完 → 唤醒父任务
+    const counts2 = { agent: 0, judge: 0 }
+    let handler2: (
+      isJudge: boolean,
+      userText: string
+    ) => {
+      content?: string
+      toolCalls?: Array<{ id: string; name: string; args: Record<string, unknown> }>
+    } = () => ({ content: 'ok' })
+    const srv2 = http.createServer((req, res) => {
+      let raw = ''
+      req.on('data', (c) => (raw += c))
+      req.on('end', () => {
+        let body: Record<string, unknown> = {}
+        try {
+          body = JSON.parse(raw || '{}') as Record<string, unknown>
+        } catch (_e) {
+          body = {}
+        }
+        const msgs = Array.isArray(body.messages)
+          ? (body.messages as Array<{ role?: string; content?: unknown }>)
+          : []
+        const sys = msgs
+          .filter((m) => m.role === 'system')
+          .map((m) => String(m.content || ''))
+          .join('\n')
+        const userText = msgs
+          .filter((m) => m.role === 'user')
+          .map((m) => String(m.content || ''))
+          .join('\n')
+        const isJudge = sys.includes('验收判定器')
+        if (isJudge) counts2.judge++
+        else counts2.agent++
+        const reply = handler2(isJudge, userText)
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+        if (reply.toolCalls?.length) {
+          reply.toolCalls.forEach((tc, i) => {
+            res.write(
+              'data: ' +
+                JSON.stringify({
+                  choices: [
+                    {
+                      index: 0,
+                      delta: {
+                        tool_calls: [
+                          {
+                            index: i,
+                            id: tc.id,
+                            type: 'function',
+                            function: { name: tc.name, arguments: JSON.stringify(tc.args) },
+                          },
+                        ],
+                      },
+                      finish_reason: null,
+                    },
+                  ],
+                }) +
+                '\n\n'
+            )
+          })
+          res.write(
+            'data: ' +
+              JSON.stringify({
+                choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }],
+              }) +
+              '\n\n'
+          )
+        } else {
+          if (reply.content) {
+            res.write(
+              'data: ' +
+                JSON.stringify({
+                  choices: [{ index: 0, delta: { content: reply.content }, finish_reason: null }],
+                }) +
+                '\n\n'
+            )
+          }
+          res.write(
+            'data: ' +
+              JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] }) +
+              '\n\n'
+          )
+        }
+        res.end()
+      })
+    })
+    await new Promise<void>((r) => srv2.listen(0, '127.0.0.1', r))
+    const mockLlm2 = {
+      provider: 'openai',
+      base_url: `http://127.0.0.1:${(srv2.address() as { port: number }).port}`,
+      api_key: 'mock',
+      model: 'gpt-4o',
+    }
+    handler2 = (isJudge, userText) => {
+      if (isJudge) return { content: JSON.stringify({ verdict: 'done', reason: '子目标达成' }) }
+      if (counts2.agent === 1 && userText.includes('拆成两个子任务')) {
+        return {
+          toolCalls: [
+            {
+              id: 'call_sp1',
+              name: 'mission_spawn',
+              args: {
+                subtasks: [
+                  { objective: '子目标 A', title: '子目标 A' },
+                  { objective: '子目标 B', title: '子目标 B' },
+                ],
+              },
+            },
+          ],
+        }
+      }
+      return { content: '子任务已完成' }
+    }
+    const p2 = createMission({
+      id: 'm-orch-e2e-parent',
+      objective: '拆成两个子任务并行完成',
+      workspace: repo,
+      llm: mockLlm2,
+      acceptance: { gates: [], judge: true },
+      budget: { maxTurns: 5 },
+    })
+    const pr = await runMissionTurn(p2.id)
+    const kids = listChildMissions(p2.id)
+    assert(
+      pr.mission?.status === 'waiting' && kids.length === 2 && counts2.judge === 0,
+      '编排：父任务派生子 Agent 后进入 waiting 并跳过 judge'
+    )
+    const kidA = kids.find((c) => c.title === '子目标 A')!
+    const kidB = kids.find((c) => c.title === '子目标 B')!
+    const ra = await runMissionTurn(kidA.id)
+    assert(
+      ra.mission?.status === 'done' && loadMission(p2.id)?.status === 'waiting',
+      '编排：单个子任务完成时父任务仍等待'
+    )
+    const rb = await runMissionTurn(kidB.id)
+    assert(
+      rb.mission?.status === 'done' && loadMission(p2.id)?.status === 'active',
+      '编排：全部子任务完成后父任务被唤醒'
+    )
+    assert(
+      (loadMission(p2.id)?.notepad.children_summary || '').includes('子任务已完成'),
+      '编排：唤醒后父任务拿到子任务结果汇总'
+    )
+    assert(getMissionMaxConcurrent() >= 4, '编排：调度器并发上限默认提升（支持并行子 Agent）')
+    await new Promise<void>((r) => srv2.close(() => r()))
+    if (prevMissionsDir === undefined) delete process.env.MOE_MISSIONS_DIR
+    else process.env.MOE_MISSIONS_DIR = prevMissionsDir
+    if (prevWorktreesDir === undefined) delete process.env.MOE_WORKTREES_DIR
+    else process.env.MOE_WORKTREES_DIR = prevWorktreesDir
   }
 
   // 清理

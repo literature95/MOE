@@ -13,6 +13,7 @@ import { runWithMission } from './context'
 import { formatGateFailures, runGates, type GatesOutcome } from './gates'
 import { judgeMission } from './judge'
 import { detectMilestones } from './milestones'
+import { formatChildrenSummary, listChildMissions, maybeWakeParent, pendingChildren } from './subtasks'
 import { preflightMission, resolveMissionLLM, type ResolvedLLM } from './llm'
 import { computeNextRun, initialNextRun } from './next-run'
 import { notifyMission } from './notify'
@@ -435,6 +436,11 @@ export async function runMissionTurn(id: string, opts: RunMissionOptions = {}): 
     mission.notepad = nextNotepad
     saveMission(mission)
   }
+  // 并行子 Agent：把子任务结果摘要注入父任务（唤醒汇总轮时尤其关键）
+  const childrenForPrompt = listChildMissions(id)
+  if (childrenForPrompt.length) {
+    promptWithAnswer = `${promptWithAnswer}\n\n## 子 Agent 子任务结果\n${formatChildrenSummary(childrenForPrompt)}`
+  }
 
   const config: AgentLoopConfig = {
     systemPrompt: buildMissionSystemPrompt(mission),
@@ -556,6 +562,16 @@ export async function runMissionTurn(id: string, opts: RunMissionOptions = {}): 
     return finish({ ran: true, mission })
   }
 
+  // 并行子 Agent：有尚未落定的子任务 → 父任务进入等待（跳过 gate/judge），子任务全部完成后由 maybeWakeParent 唤醒汇总
+  const pending = pendingChildren(id)
+  if (pending.length) {
+    mission.status = 'waiting'
+    mission.nextRunAt = undefined
+    saveMission(mission)
+    appendEvent(id, { type: 'status', status: 'waiting', reason: `等待 ${pending.length} 个子 Agent 完成` })
+    return finish({ ran: true, mission })
+  }
+
   // ① 确定性 Gate（先于 judge）
   let gatesOutcome: GatesOutcome | null = null
   if (mission.acceptance.gates.length) {
@@ -671,6 +687,14 @@ export async function runMissionTurn(id: string, opts: RunMissionOptions = {}): 
       saveMission(mission)
       appendEvent(id, { type: 'status', status: 'active', reason: 'continue' })
       break
+    }
+  }
+  // 子 Agent 落定 → 若父任务在等待且所有兄弟子任务都已完成，唤醒父任务汇总
+  if (mission.parentId) {
+    try {
+      maybeWakeParent(mission)
+    } catch (e) {
+      console.warn(`[mission] wake parent failed ${id}:`, (e as Error).message)
     }
   }
   return finish({ ran: true, mission })

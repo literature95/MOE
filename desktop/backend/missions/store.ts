@@ -125,6 +125,7 @@ export interface CreateMissionInput {
   id?: string
   title?: string
   objective: string
+  parentId?: string
   expertId?: string
   acceptance?: unknown
   schedule?: unknown
@@ -146,6 +147,7 @@ export function createMission(input: CreateMissionInput): Mission {
   const title = String(input.title || '').trim() || objective.slice(0, 40)
   const m: Mission = {
     id: input.id || missionId(),
+    parentId: input.parentId || undefined,
     expertId: input.expertId || undefined,
     title,
     objective,
@@ -172,7 +174,7 @@ export function createMission(input: CreateMissionInput): Mission {
   appendEvent(m.id, {
     type: 'milestone',
     id: 'created',
-    label: input.draft ? '创建任务草稿' : '创建专家任务',
+    label: input.draft ? '创建任务草稿' : input.parentId ? '创建子 Agent 任务' : '创建专家任务',
     stage: '起点',
     kind: 'manual',
     unit: '',
