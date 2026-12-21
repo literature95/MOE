@@ -85,6 +85,10 @@ const OCR_COMMAND =
 const EMBED_COMMAND =
   'llama-server -m bge-m3-Q4_K_M.gguf --embedding --host 127.0.0.1 --port 8081 -c 8192'
 
+// 图片先由 VLM 转成文字描述，再交给 BGE-M3 编码；mmproj 是视觉投影层，必需。
+const VLM_COMMAND =
+  'llama-server -m Qwen2.5-VL-3B-Instruct-Q4_K_M.gguf \\\n  --mmproj mmproj-Qwen2.5-VL-3B-Instruct-f16.gguf \\\n  --host 127.0.0.1 --port 8082 -c 8192 -ngl 99'
+
 function errMsg(e: unknown): string {
   return e instanceof Error ? e.message : String(e)
 }
@@ -238,12 +242,79 @@ export function ModelGuide({ config, setConfig, section = 'runtime' }: Props) {
       </div>
 
       <div className="pt-3 border-t" style={{ borderColor: 'var(--border)' }}>
-        <div className="text-xs font-medium">Embedding 模型：BGE-M3</div>
+        <div className="text-xs font-medium">图片也要能搜到：三模型分工</div>
+        <div className="text-[10px] mt-1 leading-relaxed" style={{ color: 'var(--text-tertiary)' }}>
+          写小说带插图时，光有 BGE-M3 不够——它只吃文本，看不懂图片。正确链路是：
+          图片先由视觉语言模型转成文字描述，再和正文一起交给 BGE-M3 编码入索引。
+        </div>
+        <div className="mt-2 grid grid-cols-1 lg:grid-cols-3 gap-2">
+          {[
+            {
+              name: 'Xiaomi-OCR-0',
+              role: '提取图片里的文字',
+              detail: '文档、表格、公式、扫描件；只拿字面内容，不理解画面含义。',
+            },
+            {
+              name: 'Qwen2.5-VL-3B',
+              role: '理解画面并生成描述',
+              detail: '场景、人物、物件、氛围、构图；把插图转成可检索的中文描述。',
+            },
+            {
+              name: 'BGE-M3',
+              role: '把文字编码成向量',
+              detail: '正文 + 图片描述统一入索引，dense + sparse 混合检索。',
+            },
+          ].map((m, i) => (
+            <div key={m.name} className="p-3 rounded-xl space-y-1" style={cardStyle}>
+              <div className="flex items-center gap-2">
+                <span
+                  className="w-4 h-4 rounded-full text-[10px] flex items-center justify-center shrink-0"
+                  style={{ background: 'var(--accent)', color: '#fff' }}
+                >
+                  {i + 1}
+                </span>
+                <span className="text-xs font-medium">{m.name}</span>
+              </div>
+              <div className="text-[11px]">{m.role}</div>
+              <div className="text-[10px] leading-relaxed" style={{ color: 'var(--text-tertiary)' }}>
+                {m.detail}
+              </div>
+            </div>
+          ))}
+        </div>
+        <div className="text-[10px] mt-2 leading-relaxed" style={{ color: 'var(--text-tertiary)' }}>
+          流程：插图 → Qwen2.5-VL-3B 生成描述（必要时叠加 Xiaomi-OCR-0 提取图中文字）→ 描述与正文一起送 BGE-M3 → 写向量索引。
+          这样检索「雨夜里的红灯笼街道」这类画面记忆时，纯文字的记忆库也能命中对应插图。
+        </div>
+      </div>
+
+      <div className="pt-3 border-t" style={{ borderColor: 'var(--border)' }}>
+        <div className="text-xs font-medium">视觉描述：Qwen2.5-VL-3B-Instruct（Q4_K_M）</div>
+        <div className="text-[10px] mt-1 leading-relaxed" style={{ color: 'var(--text-tertiary)' }}>
+          3B 视觉语言模型，Q4_K_M 约 2.1GB，CPU / 8GB 显存都能跑。和 OCR 模型一样必须带 mmproj
+          视觉投影层，否则只能当纯文本模型用。它提供 OpenAI 兼容 /v1，可同时送文字和图片。
+        </div>
+        <CodeBlock text={VLM_COMMAND} />
+        <div className="mt-2 p-3 rounded-xl text-[11px] space-y-1" style={cardStyle}>
+          <div className="font-medium">给小说素材用的提示词</div>
+          <code className="block text-[10px]" style={{ color: 'var(--text-secondary)' }}>
+            用中文详细描述这张图片：场景、时间、天气、人物外貌与动作、主要物件、色彩与氛围。
+            输出 3–5 句话，作为小说素材库的检索描述；不要解释你在做什么。
+          </code>
+        </div>
+        <div className="text-[10px] mt-1.5" style={{ color: 'var(--text-tertiary)' }}>
+          端点 <code className="font-mono">http://127.0.0.1:8082/v1</code>，模型名填 GGUF 文件名。
+          也可以直接把这张图作为多模态消息发给对话模型，让它当场描述。
+        </div>
+      </div>
+
+      <div className="pt-3 border-t" style={{ borderColor: 'var(--border)' }}>
+        <div className="text-xs font-medium">Embedding 模型：BGE-M3（仅文本）</div>
         <div className="text-[10px] mt-1 leading-relaxed" style={{ color: 'var(--text-tertiary)' }}>
           你写的 <code className="font-mono">bgm-m4</code> 应该是 <code className="font-mono">BAAI/bge-m3</code>（目前没有 bgm-m4 这个主流模型）。
           它是北京智源出的多语言嵌入模型，适合中文和跨语言检索：单模型同时支持 dense、
           sparse（词法）和 multi-vector 三种检索，最长 8192 token，dense 向量 1024 维，
-          覆盖 100+ 语言。做本地知识库 / 记忆检索是目前性价比很高的选择。
+          覆盖 100+ 语言。<strong>注意它只接受文本输入</strong>，图片必须先经上面的 VLM 转成描述。
         </div>
         <div className="mt-2 p-3 rounded-xl space-y-1 text-[11px]" style={cardStyle}>
           <div className="font-medium">推荐配置</div>
@@ -257,12 +328,12 @@ export function ModelGuide({ config, setConfig, section = 'runtime' }: Props) {
             Ollama 一行拉取：<code className="font-mono">ollama pull bge-m3</code>
           </div>
           <div className="text-[10px]" style={{ color: 'var(--text-tertiary)' }}>
-            llama.cpp 可独立起一个 embedding 端点（端口别和对话模型冲突）：
+            llama.cpp 独立 embedding 端点（与 OCR 8080、VLM 8082 错开）：
           </div>
           <CodeBlock text={EMBED_COMMAND} />
         </div>
         <div className="text-[10px] mt-1.5 leading-relaxed" style={{ color: 'var(--text-tertiary)' }}>
-          MoE 当前还没有向量检索模块，这里先把选型和启动方式备好；接入 embedding 需要先加检索索引与写入链路，
+          MoE 当前还没有向量检索模块，这里先把选型和启动方式备好；接入需要先加检索索引与写入链路，
           可以作为下一步来做。
         </div>
       </div>
