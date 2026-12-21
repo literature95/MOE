@@ -1,14 +1,14 @@
 #!/usr/bin/env node
 // Compile the tiny C# launcher with the .NET Framework csc bundled with Windows.
-// Output: resources/MOE-Agent-Launcher.exe (packaged as "MOE.exe").
+// Output: resources/MoE-Launcher.exe (packaged as "MoE.exe").
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const src = path.join(root, 'resources', 'launcher', 'MoeLauncher.cs')
-const out = path.join(root, 'resources', 'MOE-Agent-Launcher.exe')
+const src = path.join(root, 'resources', 'launcher', 'MoELauncher.cs')
+const out = path.join(root, 'resources', 'MoE-Launcher.exe')
 const ico = path.join(root, 'resources', 'icon.ico')
 
 if (process.platform !== 'win32') {

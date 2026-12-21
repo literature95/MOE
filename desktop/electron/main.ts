@@ -155,20 +155,20 @@ async function startDaemon(): Promise<void> {
   console.log(`[daemon] service ${mode}`)
 }
 
-// 自定义应用菜单：MOE Agent / 编辑(E) / 窗口(W) / 帮助(H)
+// 自定义应用菜单：MoE / 编辑(E) / 窗口(W) / 帮助(H)
 function buildAppMenu(): Menu {
   const template: Electron.MenuItemConstructorOptions[] = [
     {
-      label: 'MOE Agent',
+      label: 'MoE',
       submenu: [
         {
-          label: '关于 MOE Agent',
+          label: '关于 MoE',
           click: () => {
             if (!win || win.isDestroyed()) return
             dialog.showMessageBox(win, {
               type: 'info',
-              title: '关于 MOE Agent',
-              message: 'MOE Agent',
+              title: '关于 MoE',
+              message: 'MoE',
               detail: '零框架、本地优先的桌面 AI 助手\n双通道：named pipe + CBOR / HTTP + JSON',
               buttons: ['确定'],
             })
@@ -225,8 +225,8 @@ function buildAppMenu(): Menu {
             if (!win || win.isDestroyed()) return
             dialog.showMessageBox(win, {
               type: 'info',
-              title: '关于 MOE Agent',
-              message: 'MOE Agent',
+              title: '关于 MoE',
+              message: 'MoE',
               detail: '零框架、本地优先的桌面 AI 助手',
               buttons: ['确定'],
             })
@@ -258,7 +258,7 @@ ipcMain.on('menu:popup', (_e, payload: { label: string; dx: number; dy: number }
 function createWindow(): void {
   Menu.setApplicationMenu(null)
   win = new BrowserWindow({
-    title: 'MOE Agent',
+    title: 'MoE',
     icon: path.join(RESOURCES, app.isPackaged ? 'icon.png' : 'resources/icon.png'),
     // frameless: 彻底移除系统边框、菜单栏、分隔线；前端用 -webkit-app-region: drag 自定义拖动区
     frame: false,

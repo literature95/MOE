@@ -1,7 +1,9 @@
 {
-  "name": "moe-agent",
-  "version": "0.1.0",
+  "name": "moe",
+  "version": "0.0.1",
   "private": true,
+  "description": "MoE — 零框架、本地优先的桌面 AI 助手",
+  "author": "MoE",
   "main": "dist/electron/main.js",
   "scripts": {
     "dev": "vite",

@@ -1,6 +1,6 @@
-appId: com.moe.agent
-productName: MOE Agent
-copyright: Copyright © 2026 MOE Agent
+appId: com.moe.app
+productName: MoE
+copyright: Copyright © 2026 MoE
 publish:
   # electron-builder 据此生成 resources/app-update.yml；electron-updater 检查 GitHub Releases 的 latest.yml
   - provider: github
@@ -18,14 +18,14 @@ extraResources:
   - from: resources/icon.png
     to: icon.png
 extraFiles:
-  # 直接启动入口：真正的 Electron 二进制改名为 MOE-Agent-Core.exe，
-  # 这个 C# 包装器占用 "MOE.exe" 名字——双击它时清空 ELECTRON_RUN_AS_NODE、
+  # 直接启动入口：真正的 Electron 二进制改名为 MoE-Core.exe，
+  # 这个 C# 包装器占用 "MoE.exe" 名字——双击它时清空 ELECTRON_RUN_AS_NODE、
   # 隔离 TEMP/APPDATA/userData 到 data/ 并附带 --no-sandbox，再由它启动核心。
-  - from: resources/MOE-Agent-Launcher.exe
-    to: MOE.exe
+  - from: resources/MoE-Launcher.exe
+    to: MoE.exe
   # 可选备用启动脚本（同样清环境/隔离数据/--no-sandbox）
-  - from: resources/Start-MOE-Agent.cmd
-    to: Start-MOE-Agent.cmd
+  - from: resources/Start-MoE.cmd
+    to: Start-MoE.cmd
 asar: true
 asarUnpack:
   # daemon 必须以真实文件运行（ELECTRON_RUN_AS_NODE），且其唯一外部依赖 undici 需同处 unpacked 区
@@ -33,8 +33,8 @@ asarUnpack:
   - node_modules/undici/**
 win:
   icon: resources/icon.png
-  # 核心 Electron 可执行文件名；'MOE.exe' 留给上面的包装器
-  executableName: MOE-Agent-Core
+  # 核心 Electron 可执行文件名；'MoE.exe' 留给上面的包装器
+  executableName: MoE-Core
   signtoolOptions:
     # 本地开发用 PowerShell + CurrentUser\My 自签名证书；CSC_LINK 外部证书时回退 signtool
     sign: scripts/electron-sign.cjs
@@ -46,10 +46,10 @@ win:
       arch:
         - x64
 nsis:
-  artifactName: MOE-Agent-Setup-${version}.${ext}
+  artifactName: MoE-Setup-${version}.${ext}
   oneClick: false
   perMachine: false
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
   createStartMenuShortcut: true
-  shortcutName: MOE Agent
+  shortcutName: MoE

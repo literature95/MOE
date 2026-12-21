@@ -83,7 +83,7 @@ export class McpClient {
       await this.request('initialize', {
         protocolVersion: '2025-06-18',
         capabilities: {},
-        clientInfo: { name: 'moe-agent', version: '0.1.0' },
+        clientInfo: { name: 'moe', version: '0.0.1' },
       }, timeoutMs)
       this.sendNotification('notifications/initialized')
       this.ready = true

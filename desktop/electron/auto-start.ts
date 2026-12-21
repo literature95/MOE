@@ -15,15 +15,15 @@ export interface AutoStartResult {
 }
 
 const WIN_RUN_KEY = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run'
-const WIN_VALUE_NAME = 'MOE Agent Service'
-const MAC_LABEL = 'com.moe.agent.service'
-const LINUX_DESKTOP_NAME = 'moe-agent.desktop'
+const WIN_VALUE_NAME = 'MoE Service'
+const MAC_LABEL = 'com.moe.app.service'
+const LINUX_DESKTOP_NAME = 'moe.desktop'
 
-/** 启动命令：优先打包目录里的包装器 MOE.exe（负责环境隔离与沙箱回退），否则用当前可执行文件 */
+/** 启动命令：优先打包目录里的包装器 MoE.exe（负责环境隔离与沙箱回退），否则用当前可执行文件 */
 function launchCommand(): { command: string; args: string[] } {
   if (app.isPackaged) {
     const dir = path.dirname(process.execPath)
-    const launcher = path.join(dir, 'MOE.exe')
+    const launcher = path.join(dir, 'MoE.exe')
     if (process.platform === 'win32' && fs.existsSync(launcher)) {
       return { command: launcher, args: ['--hidden'] }
     }
@@ -86,7 +86,7 @@ function linuxDesktopContent(): string {
     .join(' ')
   return `[Desktop Entry]
 Type=Application
-Name=MOE Agent 后台服务
+Name=MoE 后台服务
 Comment=开机自动启动 MOE 后台服务，持续运行自治任务
 Exec=${exec}
 Terminal=false

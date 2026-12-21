@@ -41,7 +41,7 @@ export function buildPayload(platform: WebhookPlatform, msg: GatewayMessage): {
       }
     case 'ntfy':
       return {
-        headers: { 'Content-Type': 'text/plain; charset=utf-8', Title: 'MOE Agent' },
+        headers: { 'Content-Type': 'text/plain; charset=utf-8', Title: 'MoE' },
         body: content,
       }
     default:

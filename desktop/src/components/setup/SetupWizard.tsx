@@ -160,7 +160,7 @@ export default function SetupWizard({ config, setConfig, onDone }: SetupWizardPr
         className="relative w-[380px] h-[500px] mx-4 rounded-2xl border shadow-xl p-6 overflow-y-auto flex flex-col"
         style={{ background: 'var(--bg)', borderColor: 'var(--border)' }}
       >
-        <h1 className="text-lg font-semibold mb-1">MOE Agent</h1>
+        <h1 className="text-lg font-semibold mb-1">MoE</h1>
         <p className="text-xs mb-4" style={{ color: 'var(--text-tertiary)' }}>
           {['选择一个模型开始', '选择角色设定', '配置记忆方式', '选择或内化一位专家'][step]}
         </p>

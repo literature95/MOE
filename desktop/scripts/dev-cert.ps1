@@ -3,7 +3,7 @@ param(
   [Parameter(Mandatory = $true)][string]$CerPath,
   [Parameter(Mandatory = $true)][string]$Password,
   [switch]$Trust,
-  [string]$Subject = 'CN=MOE Agent Local Dev'
+  [string]$Subject = 'CN=MoE Local Dev'
 )
 $ErrorActionPreference = 'Stop'
 
@@ -41,7 +41,7 @@ if (-not $cert) {
     -KeyLength 2048 `
     -HashAlgorithm SHA256 `
     -NotAfter (Get-Date).AddYears(5) `
-    -FriendlyName 'MOE Agent Local Dev'
+    -FriendlyName 'MoE Local Dev'
   Export-PfxCertificate -Cert $cert -FilePath $PfxPath -Password $secure -Force | Out-Null
 }
 

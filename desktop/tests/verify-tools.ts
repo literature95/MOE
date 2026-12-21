@@ -176,7 +176,7 @@ async function main(): Promise<void> {
     args: { path: 'package.json' },
   })
   assert(readOk, 'read_file 调用成功')
-  assert(readResult.includes('"moe-agent"'), 'read_file 返回 package.json 内容')
+  assert(readResult.includes('"moe"'), 'read_file 返回 package.json 内容')
 
   // 5. glob 工具(递归查找)
   console.log('\n[5] glob 工具递归查找')

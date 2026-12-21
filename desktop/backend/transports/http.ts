@@ -122,7 +122,7 @@ function startHttpTransport(
         // 构建产物不存在：给一个明确提示，避免返回 JSON 让前端白屏
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
         res.end(
-          '<!doctype html><meta charset="utf-8"><title>MOE Agent</title>' +
+          '<!doctype html><meta charset="utf-8"><title>MoE</title>' +
             '<div style="font-family:sans-serif;padding:40px;color:#71717a">' +
             '<h2>Web 面板未构建</h2><p>请在 desktop 目录运行 <code>npm run build</code> 生成 dist/ 后重启服务。</p></div>'
         )

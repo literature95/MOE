@@ -1,6 +1,6 @@
-// MOE Agent direct-launch wrapper.
-// The real Electron binary is shipped as MOE-Agent-Core.exe and this wrapper is
-// installed as MOE.exe. Double-clicking MOE.exe therefore always:
+// MoE direct-launch wrapper.
+// The real Electron binary is shipped as MoE-Core.exe and this wrapper is
+// installed as MoE.exe. Double-clicking MoE.exe therefore always:
 //  - clears ELECTRON_RUN_AS_NODE (inherited from Electron/DSH host processes so
 //    the app is not forced to run as plain Node);
 //  - stores TEMP/TMP/APPDATA/LOCALAPPDATA/userData inside <app>\data;
@@ -11,7 +11,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Text;
 
-class MoeLauncher
+class MoELauncher
 {
     [STAThread]
     static int Main(string[] args)
@@ -19,7 +19,7 @@ class MoeLauncher
         string appDir = AppDomain.CurrentDomain.BaseDirectory;
         try
         {
-            string core = Path.Combine(appDir, "MOE-Agent-Core.exe");
+            string core = Path.Combine(appDir, "MoE-Core.exe");
             if (!File.Exists(core))
             {
                 WriteError(appDir, "missing core executable: " + core);

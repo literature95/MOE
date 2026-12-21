@@ -1,6 +1,6 @@
 @echo off
 setlocal
-rem Fallback launcher. MOE.exe (C# wrapper) already clears
+rem Fallback launcher. MoE.exe (C# wrapper) already clears
 rem ELECTRON_RUN_AS_NODE, isolates data dirs and falls back to --no-sandbox.
 set "APP_DIR=%~dp0"
 set "DATA_DIR=%APP_DIR%data"
@@ -15,4 +15,4 @@ set "TMP=%DATA_DIR%\temp"
 set "APPDATA=%DATA_DIR%\roaming"
 set "LOCALAPPDATA=%DATA_DIR%\local"
 
-start "" "%APP_DIR%MOE.exe" %*
+start "" "%APP_DIR%MoE.exe" %*

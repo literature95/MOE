@@ -1,6 +1,6 @@
-# MOE Agent
+# MoE
 
-> 一句话定义：MOE Agent 是一款**零框架、本地优先**的桌面 AI 助手，把「聊天、工作区理解、文件操作、技能扩展」整合成一个可直接运行的 Electron 应用，后端为独立 daemon 子进程，按部署形态在 **named pipe + CBOR**（Electron）与 **HTTP + JSON**（浏览器/standalone）双通道间自动切换。
+> 一句话定义：MoE 是一款**零框架、本地优先**的桌面 AI 助手，把「聊天、工作区理解、文件操作、技能扩展」整合成一个可直接运行的 Electron 应用，后端为独立 daemon 子进程，按部署形态在 **named pipe + CBOR**（Electron）与 **HTTP + JSON**（浏览器/standalone）双通道间自动切换。
 
 > **目录结构（2026-12-19 起，对齐 FreeHand 的子目录布局）**：仓库根目录只保留 `desktop/`、`docs/`、`README.md` 与隐藏的 `.git` / `.gitignore` / `.gitattributes`；应用源码、`package.json`、依赖和构建产物全部在 `desktop/` 下。**所有 npm 命令请先 `cd desktop`**；下文行内源码路径（`backend/...`、`electron/...`、`src/...`、`scripts/...` 等）默认相对 `desktop/`，Markdown 链接已带 `desktop/` 前缀。
 
@@ -8,7 +8,7 @@
 
 ## 1. 项目名称与一句话定义
 
-- **项目名称**：MOE Agent（`moe-agent`）
+- **项目名称**：MoE（npm 包名 `moe`）
 - **一句话定义**：见上方引用块。
 - **当前阶段**：可运行的基础能力集——模型可在上下文中读取、理解并操作本地工作区文件，通过技能机制增强任务执行；已具备记忆、用量统计、摘要压缩、网页视图嵌入；支持**对话模式 / 工作模式**双模式，工作模式可由输入文档自动驱动 AI 改写项目输出文档并保留历史版本。
 
@@ -155,7 +155,7 @@ Layer 9  store/session.ts    JSONL append-only 会话存储 + turn 级 save poin
 - **无人值守调度**（`backend/missions/scheduler.ts`）：daemon 启动即 `startMissionScheduler()`，每 `MOE_MISSION_TICK_MS`（默认 5000ms）扫描到期 `active` 任务，并发上限默认 4（`MOE_MISSION_MAX_CONCURRENT` 可调），任务级 `inFlight` 防重入；重启后按 `nextRunAt` 恢复。
 - **关键里程碑时间线**（`backend/missions/milestones.ts`）：任务可定义 `milestones`（`{ id, label, stage, kind: words|money|manual, target?, unit? }`）；轮末扫描工作区统计字数（读写作计划 `02-写作计划.json` 的 `wordCount` 或扫 `*.md`）、收入（读 `收入证据.md` 的「累计/总收入」），跨阈值自动写 `milestone` 事件并去重；无法自动推断的节点（第一个读者、第一次赚钱、开始发布等）由专家用 `mission_update(action=add_milestone, label, stage)` 主动打点；创建任务自动记「创建专家任务」。前端时间线默认只显示里程碑 + 关键状态，技术事件可展开。
 - **多 Agent 并行编排**（`backend/missions/subtasks.ts` + `mission_spawn` 工具）：仿 Orca 的并行模式——父任务把目标拆成多个子任务（独立 Mission，`parentId` 指向父任务），每个子任务自动获得独立工作区：父工作区是 git 仓库时用 `git worktree add -b moe/<child>` 建独立 worktree 与分支（位于 `~/.moe-agent/worktrees/<parent>/<child>`，`MOE_WORKTREES_DIR` 可覆盖），记录起点提交 `base_ref`（缺省 HEAD，可为分支/commit），共享 `node_modules`/`.cache`（Windows junction / POSIX symlink），按 `.worktreeinclude` 复制 gitignored 文件（仅字面路径，拒绝绝对路径与 `..`）；非 git 工作区复制独立目录副本（`mode=copy`，排除依赖/缓存/构建产物）；都失败才回退共享父目录并给出警告。子任务由调度器并行推进（并发默认 4），父任务派发后进入 `waiting` 并跳过 gate/judge；子任务全部落定后自动唤醒父任务（`nextRunAt` 拉到现在，子任务结果摘要优先使用 `mission_report` 回执，写入 `notepad.children_summary` 并注入下一轮提示）由父任务汇总/合并。子任务禁止继续派生（最多两层）。`POST /api/missions/:id/cleanup` 清理子任务独立工作区：worktree 有未提交改动时保留并记录 `workspace/remove_failed` 事件（可清理后重试），成功后清理残留的共享链接与复制文件。
-- **后台服务常驻 + 开机自启**（M2 服务化）：daemon 启动写入 `~/.moe-agent/server.json`（`pid/mode/pipe|port/token/tag/startedAt`，`MOE_SERVICE_STATE_PATH` 可覆盖），Electron 以 `detached` 方式拉起 daemon 且退出时**不再结束它**——关闭桌面端后任务继续自动运行；再次打开桌面端时若 `server.json` 中 pid 存活且构建标签一致（`版本:daemon.js mtime`）则直接复用（等待管道就绪），否则结束旧进程并启动新 daemon；看门狗在应用运行期间异常退出 1s 后拉起；日志写 `~/.moe-agent/logs/daemon.log`（>5MB 轮转）。`--hidden` 模式（开机自启调用）只确保后台服务就绪后退出、不创建窗口。专家页左下角显示后台服务状态并可切换「开机自启后台服务」：Windows 写 `HKCU\...\Run`（打包态指向 `MOE.exe --hidden` 包装器）、macOS 写 `~/Library/LaunchAgents/com.moe.agent.service.plist`、Linux 写 `~/.config/autostart/moe-agent.desktop`。自动更新安装前先停后台服务（`before-quit-for-update`），避免 Windows 下运行中的 exe 锁文件；手动停止用 `npm run service:stop`。
+- **后台服务常驻 + 开机自启**（M2 服务化）：daemon 启动写入 `~/.moe-agent/server.json`（`pid/mode/pipe|port/token/tag/startedAt`，`MOE_SERVICE_STATE_PATH` 可覆盖），Electron 以 `detached` 方式拉起 daemon 且退出时**不再结束它**——关闭桌面端后任务继续自动运行；再次打开桌面端时若 `server.json` 中 pid 存活且构建标签一致（`版本:daemon.js mtime`）则直接复用（等待管道就绪），否则结束旧进程并启动新 daemon；看门狗在应用运行期间异常退出 1s 后拉起；日志写 `~/.moe-agent/logs/daemon.log`（>5MB 轮转）。`--hidden` 模式（开机自启调用）只确保后台服务就绪后退出、不创建窗口。专家页左下角显示后台服务状态并可切换「开机自启后台服务」：Windows 写 `HKCU\...\Run`（打包态指向 `MoE.exe --hidden` 包装器）、macOS 写 `~/Library/LaunchAgents/com.moe.app.service.plist`、Linux 写 `~/.config/autostart/moe.desktop`。自动更新安装前先停后台服务（`before-quit-for-update`），避免 Windows 下运行中的 exe 锁文件；手动停止用 `npm run service:stop`。
 - **HTTP token 鉴权**：`daemon --port 8720 --token <t>` 或 `MOE_HTTP_TOKEN=<t>` 开启后，除 `/api/health`、CORS 预检与静态页面外的所有 `/api/*` 请求必须携带 `x-moe-token: <t>` 或 `Authorization: Bearer <t>`，否则 401（token 同时记入 `server.json`）；默认未设置 token 时保持本地开发零配置。
 - **M4 跨端**（daemon 托管 Web 面板 + 消息网关）：`backend/web-static.ts` 由 daemon 直接托管 Vite 构建产物（`dist/`），`GET /` 与 SPA 路由返回页面、`/assets/*` 长缓存，路径穿越防护；前端 `api.ts` 的 API 基址在 daemon 托管下自动走同源（Vite dev 仍打 127.0.0.1:8720），`?token=<t>` 首次访问写入 localStorage 并自动注入后续请求 header。远程访问用 `daemon --port 8720 --host 0.0.0.0 --token <t>`（非回环监听强制要求 token，否则拒绝启动），浏览器打开 `http://<服务器>:8720/?token=<t>` 即与桌面端看到同一批任务。`gateway/`：`webhook.ts` 按 URL 识别企微/钉钉/飞书/ntfy 并适配 payload（`missionWebhookUrl` 或 `missionWebhooks` 数组 / `MOE_MISSION_WEBHOOK`），`telegram.ts` 走 Bot API 长轮询，入站命令 `/goal` `/list` `/status` `/pause` `/resume` `/run` `/respond` `/help` 复用 router.dispatch，任务通知广播到 Telegram（配置 `telegramBotToken`/`telegramChatId` 或 `MOE_TELEGRAM_TOKEN`/`MOE_TELEGRAM_CHAT_ID`）。按用户决定不做 Docker。
 - **权限**：`readonly` 走 `plan` 只读集；`workspace`/`full` 走 `bypass` + 自动响应（`full` 放行全部 ask，`workspace` 仅额外放行资源自给类 `skill_install`/`mcp_install`，其余 ask 拒绝），硬规则（危险命令/路径越界/免疫目录）任何模式不可绕过；每次自动决策写 `permission` 事件。
@@ -201,14 +201,14 @@ npm run dist:win        # = npm run build && build-launcher.mjs && scripts/dist-
 
 产物在 `dist-package/`：
 
-- `MOE-Agent-Setup-0.1.0.exe` —— NSIS 安装包（可选安装目录、创建桌面/开始菜单快捷方式）
-- `win-unpacked/MOE.exe` —— 免安装版，双击直接运行
+- `MoE-Setup-0.0.1.exe` —— NSIS 安装包（可选安装目录、创建桌面/开始菜单快捷方式）
+- `win-unpacked/MoE.exe` —— 免安装版，双击直接运行
 
-> **免安装版启动说明**：真正的 Electron 可执行文件名为 `MOE-Agent-Core.exe`，同目录的 `MOE.exe` 是启动包装器（[resources/launcher/MoeLauncher.cs](desktop/resources/launcher/MoeLauncher.cs)，由 `npm run dist:win` 自动编译）。直接双击 `MOE.exe`：包装器会清空 `ELECTRON_RUN_AS_NODE`、把 `TEMP/TMP/APPDATA/LOCALAPPDATA/userData` 隔离到 `win-unpacked/data`，然后**优先尝试正常沙箱启动**；若核心在 4 秒内以非 0 码退出（本机 Chromium 沙箱初始化失败的典型 `0xC0000005` 立即崩溃），会写 `data/launcher.log` 并自动用 `--no-sandbox` 重试一次（`MOE_FORCE_NO_SANDBOX=1` 可强制跳过首次尝试）。`Start-MOE-Agent.cmd` 作为备用启动脚本保留（不再硬编码 `--no-sandbox`）。
+> **免安装版启动说明**：真正的 Electron 可执行文件名为 `MoE-Core.exe`，同目录的 `MoE.exe` 是启动包装器（[resources/launcher/MoELauncher.cs](desktop/resources/launcher/MoELauncher.cs)，由 `npm run dist:win` 自动编译）。直接双击 `MoE.exe`：包装器会清空 `ELECTRON_RUN_AS_NODE`、把 `TEMP/TMP/APPDATA/LOCALAPPDATA/userData` 隔离到 `win-unpacked/data`，然后**优先尝试正常沙箱启动**；若核心在 4 秒内以非 0 码退出（本机 Chromium 沙箱初始化失败的典型 `0xC0000005` 立即崩溃），会写 `data/launcher.log` 并自动用 `--no-sandbox` 重试一次（`MOE_FORCE_NO_SANDBOX=1` 可强制跳过首次尝试）。`Start-MoE.cmd` 作为备用启动脚本保留（不再硬编码 `--no-sandbox`）。
 
-> **代码签名**：`npm run dist:win` 默认生成/复用本地开发自签名证书（`~/.moe-agent/certs/moe-dev-signing.pfx`，口令在同目录 `.pass` 文件，公钥证书自动加入当前用户 Root，供本机验证签名），并通过自定义签名钩子 [scripts/electron-sign.cjs](desktop/scripts/electron-sign.cjs)（本机用 PowerShell `Set-AuthenticodeSignature`，规避部分环境 signtool 导入 PFX 失败）自动签 `MOE-Agent-Core.exe`、`MOE.exe`、`elevate.exe`、卸载器与 NSIS 安装包；构建结束会打印每个产物的 Authenticode 状态。正式分发请设置标准 electron-builder 环境变量 `CSC_LINK`（pfx 路径或 base64）与 `CSC_KEY_PASSWORD` 使用可信 CA/EV 证书（此时签名钩子回退 signtool）；`MOE_SKIP_DEV_SIGN=1` 可跳过本地签名做未签名构建。注意：自签名证书可让本机 Authenticode 校验通过，但 SmartScreen 仍可能基于云端信誉提示“Windows 已保护你的电脑”（可信 EV 证书或足够下载量才可消除），此时点「更多信息」→「仍要运行」，或用 `Start-MOE-Agent.cmd` 启动。
+> **代码签名**：`npm run dist:win` 默认生成/复用本地开发自签名证书（`~/.moe-agent/certs/moe-dev-signing.pfx`，口令在同目录 `.pass` 文件，公钥证书自动加入当前用户 Root，供本机验证签名），并通过自定义签名钩子 [scripts/electron-sign.cjs](desktop/scripts/electron-sign.cjs)（本机用 PowerShell `Set-AuthenticodeSignature`，规避部分环境 signtool 导入 PFX 失败）自动签 `MoE-Core.exe`、`MoE.exe`、`elevate.exe`、卸载器与 NSIS 安装包；构建结束会打印每个产物的 Authenticode 状态。正式分发请设置标准 electron-builder 环境变量 `CSC_LINK`（pfx 路径或 base64）与 `CSC_KEY_PASSWORD` 使用可信 CA/EV 证书（此时签名钩子回退 signtool）；`MOE_SKIP_DEV_SIGN=1` 可跳过本地签名做未签名构建。注意：自签名证书可让本机 Authenticode 校验通过，但 SmartScreen 仍可能基于云端信誉提示“Windows 已保护你的电脑”（可信 EV 证书或足够下载量才可消除），此时点「更多信息」→「仍要运行」，或用 `Start-MoE.cmd` 启动。
 
-> **自动更新**：集成 `electron-updater`（`src/components/UpdateBanner.tsx` 显示下载进度与「重启并安装」；程序菜单帮助 →「检查更新」可手动触发，手动无更新/失败会短暂提示，自动检查失败仅写日志不打扰）。打包版启动 8 秒后检查一次、之后每 6 小时检查 GitHub Releases；下载完成后右下角提示，点击即 `quitAndInstall()`。`electron-builder.yml` 已配置 `publish: github (literature95/MOE)`，构建会生成 `latest.yml` 与 `resources/app-update.yml`；`latest.yml` 的 sha512/文件大小由 electron-builder 在签名后的安装包上计算（签名钩子先于更新元数据生成）。发布新版本流程：改 `package.json` 版本号 → `npm run dist:win` → 把 `dist-package/MOE-Agent-Setup-<ver>.exe`、`latest.yml`、`.blockmap` 上传到 GitHub Releases。
+> **自动更新**：集成 `electron-updater`（`src/components/UpdateBanner.tsx` 显示下载进度与「重启并安装」；程序菜单帮助 →「检查更新」可手动触发，手动无更新/失败会短暂提示，自动检查失败仅写日志不打扰）。打包版启动 8 秒后检查一次、之后每 6 小时检查 GitHub Releases；下载完成后右下角提示，点击即 `quitAndInstall()`。`electron-builder.yml` 已配置 `publish: github (literature95/MOE)`，构建会生成 `latest.yml` 与 `resources/app-update.yml`；`latest.yml` 的 sha512/文件大小由 electron-builder 在签名后的安装包上计算（签名钩子先于更新元数据生成）。发布新版本流程：改 `package.json` 版本号 → `npm run dist:win` → 把 `dist-package/MoE-Setup-<ver>.exe`、`latest.yml`、`.blockmap` 上传到 GitHub Releases。
 
 ### 3.4.1 本地模型路由 / 故障转移 / 聚合（参考 CC Switch）
 
@@ -527,7 +527,7 @@ function configureDispatcher(config?: {
 
 ### 6.4 威胁模型（必读）
 
-> MOE Agent 是**单机个人工具**，安全设计以"本机用户可信"为前提，不是面向公网/多租户的服务。下列风险边界需使用者知晓：
+> MoE 是**单机个人工具**，安全设计以"本机用户可信"为前提，不是面向公网/多租户的服务。下列风险边界需使用者知晓：
 
 | 风险面                         | 现状                                                                 | 说明                                                                                                                                                                 |
 | ------------------------------ | -------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -753,7 +753,7 @@ desktop/
 │   ├── test.ts             # 后端冒烟测试脚本（920 断言，含多 Agent 并行编排与 worker 合同/决策门、worktree 卫生、记忆维护与只读巡检、事件触发自动化、SQLite 索引镜像与契约指南、daemon 端点所有权、工作模式、文件夹引用、文件树重命名/删除、专家评测、本地路由、模型自管上下文、主对话重试、自治任务目标内核与后台服务/token 鉴权、资源自给工具、入站 webhook 触发、Web 面板静态托管、消息网关测试）
 │   └── verify-tools.ts     # 工具适配验证脚本（341 断言：元数据一致性 + 动态注册 + 落盘 + MCP 端到端）
 ├── dist/                   # 编译产物（gitignore）：dist/backend/ + dist/tests/ + dist/electron/（tsc -b，含 .js + .d.ts）+ index.html + assets/（vite build）
-├── dist-package/            # 打包产物（gitignore）：MOE-Agent-Setup-<ver>.exe + win-unpacked/（免安装版）
+├── dist-package/            # 打包产物（gitignore）：MoE-Setup-<ver>.exe + win-unpacked/（免安装版）
 ├── logs/                    # 本地运行/构建日志归档（gitignore）
 ├── scripts/                # generate-providers.mjs + build-launcher.mjs（C# 启动器编译）+ dev-cert.ps1（本地自签名证书）+ electron-sign.cjs（自定义签名钩子）+ dist-win.mjs（Windows 打包入口）+ stop-service.mjs（停止后台常驻服务）+ hooks/pre-commit
 ├── resources/              # 应用资源（icon.png 应用图标，BrowserWindow icon 引用）

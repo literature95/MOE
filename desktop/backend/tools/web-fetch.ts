@@ -100,7 +100,7 @@ export const webFetchTool: ToolDef = {
     }
 
     const resp = await fetch(url, {
-      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; MOE-Agent/1.0)' },
+      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; MoE/0.0.1)' },
       signal: AbortSignal.timeout(15000),
     })
     if (!resp.ok) throw new Error(`HTTP ${resp.status} ${resp.statusText}`)

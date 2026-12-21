@@ -3,7 +3,7 @@ import { Minus, Square, X, Copy } from 'lucide-react'
 import type { CSSProperties, MouseEvent } from 'react'
 import { MoeLogo } from './MoeLogo'
 
-const MENUS = ['MOE Agent', '编辑(E)', '窗口(W)', '帮助(H)'] as const
+const MENUS = ['MoE', '编辑(E)', '窗口(W)', '帮助(H)'] as const
 
 const dragStyle = { WebkitAppRegion: 'drag' } as CSSProperties
 const noDragStyle = { WebkitAppRegion: 'no-drag' } as CSSProperties

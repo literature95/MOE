@@ -2,6 +2,7 @@
 desktop/node_modules/
 desktop/dist/
 desktop/dist-package/
+desktop/dist-package-*/
 
 # 运行时产物 / 调试文件
 *.log
@@ -22,4 +23,4 @@ desktop/.moe-agent/
 *.tsbuildinfo
 
 # 打包时由 scripts/build-launcher.mjs 生成的 C# 启动包装器
-desktop/resources/MOE-Agent-Launcher.exe
+desktop/resources/MoE-Launcher.exe

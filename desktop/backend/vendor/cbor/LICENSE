@@ -21,4 +21,4 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 Source: pi project — strict RFC 8949 CBOR subset (encoder + decoder + options)
-Vendored for MOE Agent IPC protocol v2.
+Vendored for MoE IPC protocol v2.

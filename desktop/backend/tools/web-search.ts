@@ -63,7 +63,7 @@ export const webSearchTool: ToolDef = {
 
     const url = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`
     const resp = await fetch(url, {
-      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; MOE-Agent/1.0)' },
+      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; MoE/0.0.1)' },
       signal: AbortSignal.timeout(15000),
     })
     if (!resp.ok) throw new Error(`Search HTTP ${resp.status}`)

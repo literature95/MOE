@@ -80,15 +80,15 @@ function ensureSigningCert() {
 
 function verifySignatures() {
   if (process.env.MOE_SKIP_SIGN === '1') return
-  const outDir = path.join(root, 'dist-package')
+  const outDir = process.env.MOE_OUT_DIR || path.join(root, 'dist-package')
   const files = [
-    path.join(outDir, 'win-unpacked', 'MOE.exe'),
-    path.join(outDir, 'win-unpacked', 'MOE-Agent-Core.exe'),
+    path.join(outDir, 'win-unpacked', 'MoE.exe'),
+    path.join(outDir, 'win-unpacked', 'MoE-Core.exe'),
   ]
   try {
     const entries = fs.readdirSync(outDir)
     const installer = entries
-      .filter((f) => /^MOE-Agent-Setup-.*\.exe$/.test(f))
+      .filter((f) => /^MoE-Setup-.*\.exe$/.test(f))
       .map((f) => path.join(outDir, f))
       .sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs)[0]
     if (installer) files.push(installer)
@@ -120,7 +120,11 @@ function verifySignatures() {
 ensureSigningCert()
 
 const cli = path.join(root, 'node_modules', 'electron-builder', 'out', 'cli', 'cli.js')
-const result = spawnSync(process.execPath, [cli, '--win', '--x64', '--publish', 'never'], {
+const outDir = process.env.MOE_OUT_DIR
+const args = ['--win', '--x64', '--publish', 'never']
+if (outDir) args.push(`--config.directories.output=${outDir}`)
+if (process.env.MOE_ELECTRON_DIST) args.push(`--config.electronDist=${process.env.MOE_ELECTRON_DIST}`)
+const result = spawnSync(process.execPath, [cli, ...args], {
   cwd: root,
   stdio: 'inherit',
   env: process.env,
