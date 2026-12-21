@@ -5,7 +5,9 @@
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
-import { fetch as undiciFetch, Agent } from 'undici'
+// 故意不引入 npm undici：Electron 内置 Node 20 下 undici 8.x 加载即抛
+// "webidl.util.markAsUncloneable is not a function"，会让 daemon 模块加载失败。
+// OCR 只访问本机回环地址，用 Node 18+/20/22 都内置的全局 fetch 即可，且不走代理环境变量。
 import { readJson, writeJson } from '../store/io'
 import type { ToolDef } from '../types'
 import { _resolve } from './workspace'
@@ -170,7 +172,7 @@ async function readImage(source: OcrSource): Promise<{ bytes: Buffer; mime: stri
   } else if (source.image_url) {
     const url = new URL(String(source.image_url))
     if (!['http:', 'https:'].includes(url.protocol)) throw new Error('image_url 仅支持 http/https')
-    const res = await undiciFetch(url.toString(), { dispatcher: localAgent, signal: AbortSignal.timeout(30000) })
+    const res = await fetch(url.toString(), { signal: AbortSignal.timeout(30000) })
     if (!res.ok) throw new Error(`下载图片失败：HTTP ${res.status}`)
     const buf = Buffer.from(await res.arrayBuffer())
     if (buf.length > MAX_IMAGE_BYTES) throw new Error('图片超过 12MB 上限')
@@ -183,9 +185,6 @@ async function readImage(source: OcrSource): Promise<{ bytes: Buffer; mime: stri
   if (bytes.length > MAX_IMAGE_BYTES) throw new Error('图片超过 12MB 上限')
   return { bytes, mime: detectMime(bytes) }
 }
-
-// 本地推理专用 dispatcher：绕过全局代理（HTTPS_PROXY 等），确保请求只走回环
-const localAgent = new Agent()
 
 export interface OcrResult {
   text: string
@@ -213,9 +212,8 @@ export async function runOcr(
 
   if (config.backend === 'ollama') {
     const root = base.replace(/\/chat\/completions$/, '').replace(/\/v1$/, '').replace(/\/api$/, '')
-    const res = await undiciFetch(`${root}/api/generate`, {
+    const res = await fetch(`${root}/api/generate`, {
       method: 'POST',
-      dispatcher: localAgent,
       headers: { 'Content-Type': 'application/json' },
       signal: AbortSignal.timeout(600000),
       body: JSON.stringify({
@@ -243,9 +241,8 @@ export async function runOcr(
       completion_tokens: data.eval_count || 0,
     }
   } else {
-    const res = await undiciFetch(`${base}/chat/completions`, {
+    const res = await fetch(`${base}/chat/completions`, {
       method: 'POST',
-      dispatcher: localAgent,
       headers: { 'Content-Type': 'application/json' },
       signal: AbortSignal.timeout(600000),
       body: JSON.stringify(buildOcrPayload(base64, mime, prompt, config, maxTokens)),
@@ -290,7 +287,7 @@ export async function probeOcrStatus(): Promise<{
   try {
     const root = config.baseUrl.replace(/\/chat\/completions$/, '').replace(/\/v1$/, '').replace(/\/api$/, '')
     const url = config.backend === 'ollama' ? `${root}/api/tags` : `${config.baseUrl.replace(/\/+$/, '')}/models`
-    const res = await undiciFetch(url, { dispatcher: localAgent, signal: AbortSignal.timeout(2500) })
+    const res = await fetch(url, { signal: AbortSignal.timeout(2500) })
     return {
       configured: true,
       reachable: res.ok,
