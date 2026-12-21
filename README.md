@@ -154,7 +154,7 @@ Layer 9  store/session.ts    JSONL append-only 会话存储 + turn 级 save poin
 - **HTTP token 鉴权**：`daemon --port 8720 --token <t>` 或 `MOE_HTTP_TOKEN=<t>` 开启后，除 `/api/health`、CORS 预检与静态页面外的所有 `/api/*` 请求必须携带 `x-moe-token: <t>` 或 `Authorization: Bearer <t>`，否则 401（token 同时记入 `server.json`）；默认未设置 token 时保持本地开发零配置。
 - **M4 跨端**（daemon 托管 Web 面板 + 消息网关）：`backend/web-static.ts` 由 daemon 直接托管 Vite 构建产物（`dist/`），`GET /` 与 SPA 路由返回页面、`/assets/*` 长缓存，路径穿越防护；前端 `api.ts` 的 API 基址在 daemon 托管下自动走同源（Vite dev 仍打 127.0.0.1:8720），`?token=<t>` 首次访问写入 localStorage 并自动注入后续请求 header。远程访问用 `daemon --port 8720 --host 0.0.0.0 --token <t>`（非回环监听强制要求 token，否则拒绝启动），浏览器打开 `http://<服务器>:8720/?token=<t>` 即与桌面端看到同一批任务。`gateway/`：`webhook.ts` 按 URL 识别企微/钉钉/飞书/ntfy 并适配 payload（`missionWebhookUrl` 或 `missionWebhooks` 数组 / `MOE_MISSION_WEBHOOK`），`telegram.ts` 走 Bot API 长轮询，入站命令 `/goal` `/list` `/status` `/pause` `/resume` `/run` `/respond` `/help` 复用 router.dispatch，任务通知广播到 Telegram（配置 `telegramBotToken`/`telegramChatId` 或 `MOE_TELEGRAM_TOKEN`/`MOE_TELEGRAM_CHAT_ID`）。按用户决定不做 Docker。
 - **权限**：`readonly` 走 `plan` 只读集；`workspace`/`full` 走 `bypass` + 自动响应（`full` 放行全部 ask，`workspace` 仅额外放行资源自给类 `skill_install`/`mcp_install`，其余 ask 拒绝），硬规则（危险命令/路径越界/免疫目录）任何模式不可绕过；每次自动决策写 `permission` 事件。
-- **UI**：对话/工作/专家三模式（[ChatPage.tsx](desktop/src/pages/ChatPage.tsx) 顶部切换），[ExpertPage.tsx](desktop/src/pages/ExpertPage.tsx)：左栏任务列表 + 待回复收件箱；右栏详情（状态/立即运行/暂停/继续/删除、escalation 回复卡片、验收合同与 gate 结果输出、追加验收项、最近一轮判定与回复、交付物、notepad、**关键里程碑时间线**（默认只显示创建/立项/开写/发布/字数与收入阶梯等里程碑，技术事件可展开）；新建向导只需写一句话目标，可点「AI 补全验收标准」由 `draft-contract` 扩成完整合同，再选推进方式/预算/权限档位。
+- **UI**：对话/工作/专家/协作四模式（[ChatPage.tsx](desktop/src/pages/ChatPage.tsx) 顶部切换），[ExpertPage.tsx](desktop/src/pages/ExpertPage.tsx)：左栏任务列表 + 待回复收件箱；右栏详情（状态/立即运行/暂停/继续/删除、escalation 回复卡片、验收合同与 gate 结果输出、追加验收项、最近一轮判定与回复、交付物、notepad、**关键里程碑时间线**（默认只显示创建/立项/开写/发布/字数与收入阶梯等里程碑，技术事件可展开）；新建向导只需写一句话目标，可点「AI 补全验收标准」由 `draft-contract` 扩成完整合同，再选推进方式/预算/权限档位。[CollabPage.tsx](desktop/src/pages/CollabPage.tsx)：仿 Orca 的多 Agent 协作工作台——左栏 Agent 列表（按等你回复/进行中/已完成/已停止分组、搜索），中间多个可并排的 Agent 面板（目标卡/里程碑进度/最近回复/活动流 + 立即运行/暂停/继续 + 回复输入框），底部状态栏，接真实任务数据每 4 秒刷新。
 
 ---
 
@@ -652,7 +652,7 @@ desktop/
 │   ├── roles.ts            # 内置角色定义
 │   ├── utils/              # contextAnalysis（上下文分析）+ modelConfig（同密钥模型组合并）+ modelName（模型显示名格式化）
 │   ├── hooks/              # useResizablePanel（三处面板拖拽去重）+ useChatStream（流式收发/权限/恢复）
-│   ├── pages/              # ChatPage：模式切换（对话/工作/专家）+ 对话编排（流式逻辑在 useChatStream）；WorkModePage：工作模式（资源管理器拖拽引用 + 输入文档自动保存/点击立即运行 + 截图粘贴/拖拽/插入 + 多标签编辑页 + 排队运行 + 全量/增量提示）；ExpertPage：自治专家（任务列表 + 待回复收件箱 + 详情/验收 gate 输出/时间线 + 新建向导 + AI 补全验收标准）
+│   ├── pages/              # ChatPage：模式切换（对话/工作/专家/协作）+ 对话编排（流式逻辑在 useChatStream）；WorkModePage：工作模式（资源管理器拖拽引用 + 输入文档自动保存/点击立即运行 + 截图粘贴/拖拽/插入 + 多标签编辑页 + 排队运行 + 全量/增量提示）；ExpertPage：自治专家（任务列表 + 待回复收件箱 + 详情/验收 gate 输出/时间线 + 新建向导 + AI 补全验收标准）；CollabPage：仿 Orca 多 Agent 协作工作台（并排面板/活动流/回复）
 │   └── components/
 │       ├── setup/          # SetupWizard（4 步设置向导组件，保留但启动不再自动弹出）
 │       ├── chat/           # InputArea / MessageBubble / MemoryRing / WebPreview / PermissionDialog / SessionRestore
