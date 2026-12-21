@@ -1,6 +1,6 @@
 // Layer 5 — 权限子系统（见 TURN-BASED-LOOP.md §10）
 // 决策链：硬规则（任何模式不可绕过）→ 规则引擎/缓存 → 按模式分支（bypass/plan/auto/default）
-// 规则持久化 ~/.moe-agent/permissions.json（原子写复用 store/io）
+// 规则持久化 ~/.moe/permissions.json（原子写复用 store/io）
 // auto 模式 classifier：单次 completion（temp 0，max_tokens 10，超时 5s），失败回退 ask
 import os from 'os'
 import path from 'path'
@@ -42,7 +42,7 @@ export interface DecideResult {
   pattern?: string
 }
 
-const DEFAULT_RULES_PATH = path.join(os.homedir(), '.moe-agent', 'permissions.json')
+const DEFAULT_RULES_PATH = path.join(os.homedir(), '.moe', 'permissions.json')
 const REQUEST_TIMEOUT_MS = 60_000
 const CLASSIFIER_TIMEOUT_MS = 5_000
 
@@ -99,7 +99,7 @@ export function hasPathEscape(args: Record<string, unknown>, workspace: string):
 // P0-2 bypass 免疫路径：写类操作命中以下敏感目录时，即使 bypass 模式也强制 ask。
 // 与 Claude Code bypass 免疫检查同思路：git 内部与代理自身数据目录永不受 AI 直接改写。
 // 判定优先工具级 getPath（精确路径），写类工具兜底扫描 file_path 参数（任意层级段）。
-const BYPASS_IMMUNE_DIRS = new Set(['.git', '.moe-agent', '.moe', '.pi'])
+const BYPASS_IMMUNE_DIRS = new Set(['.git', '.moe', '.moe-agent', '.pi'])
 const WRITE_TOOLS_WITH_FILE_PATH = new Set(['write_file', 'edit_file', 'notebook_edit'])
 export function isBypassImmune(toolDef: ToolDef, args: Record<string, unknown>): boolean {
   let p: unknown = null

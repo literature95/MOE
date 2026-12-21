@@ -1,4 +1,4 @@
-// 后台服务状态文件：~/.moe-agent/server.json（pid / 传输方式 / 可选 token / 构建标签）
+// 后台服务状态文件：~/.moe/server.json（pid / 传输方式 / 可选 token / 构建标签）
 // daemon 启动时写入、退出时清理；Electron 主进程据此复用已常驻的 daemon（关掉桌面端任务仍继续跑）
 import fs from 'fs'
 import os from 'os'
@@ -20,9 +20,27 @@ export interface ServiceState {
   startedAt: string
 }
 
+/**
+ * 品牌更名后的数据目录迁移：~/.moe-agent → ~/.moe。
+ * 新目录已存在时不动旧目录，避免覆盖用户数据；失败只告警，不阻断启动。
+ */
+export function migrateLegacyHome(): void {
+  const home = os.homedir()
+  const legacy = path.join(home, '.moe-agent')
+  const current = path.join(home, '.moe')
+  try {
+    if (fs.existsSync(legacy) && !fs.existsSync(current)) {
+      fs.renameSync(legacy, current)
+      console.log('[migration] ~/.moe-agent → ~/.moe')
+    }
+  } catch (e) {
+    console.warn('[migration] legacy home migration failed:', String(e))
+  }
+}
+
 /** 状态文件路径（MOE_SERVICE_STATE_PATH 可覆盖，测试隔离） */
 export function getServiceStatePath(): string {
-  return process.env.MOE_SERVICE_STATE_PATH || path.join(os.homedir(), '.moe-agent', 'server.json')
+  return process.env.MOE_SERVICE_STATE_PATH || path.join(os.homedir(), '.moe', 'server.json')
 }
 
 export function readServiceState(): ServiceState | null {

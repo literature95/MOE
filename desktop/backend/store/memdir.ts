@@ -7,7 +7,7 @@ import os from 'os'
 import { getLLM } from '../models/llm'
 import type { LLMConfig } from '../models/llm'
 
-const _MEMDIR = path.join(os.homedir(), '.moe-agent', 'memdir')
+const _MEMDIR = path.join(os.homedir(), '.moe', 'memdir')
 const _INDEX_NAME = 'MEMORY.md'
 const _MAX_LINES = 200
 const _MAX_BYTES = 25 * 1024

@@ -1,5 +1,5 @@
 // 任务系统（阶段 3）：task_create/get/list/update/stop
-// 存储：~/.moe-agent/tasks.json（受限目录）；工具工厂支持注入 storePath（测试用临时目录）
+// 存储：~/.moe/tasks.json（受限目录）；工具工厂支持注入 storePath（测试用临时目录）
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
@@ -20,7 +20,7 @@ export interface TaskRecord {
   updatedAt: string
 }
 
-const DEFAULT_STORE = path.join(os.homedir(), '.moe-agent', 'tasks.json')
+const DEFAULT_STORE = path.join(os.homedir(), '.moe', 'tasks.json')
 
 export class TaskStore {
   constructor(private storePath: string = DEFAULT_STORE) {}

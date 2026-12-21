@@ -83,7 +83,7 @@ Layer 9  store/session.ts    JSONL append-only 会话存储 + turn 级 save poin
 - 工具注册表：[tools/registry.ts](desktop/backend/tools/registry.ts) `registerTool()` 动态注册（内置/MCP 共用）+ `getAllTools()` 按 `isEnabled`/`needsWorkspace` 门控装配；元数据（`isReadOnly`/`planSafe`/`category`/`getPath`）驱动权限放行与 plan 模式只读集，`getReadonlyTools()`/`getPlanSafeTools()` 派生
 - 权限：`permission_mode = default / auto / bypass / plan`，危险命令任何模式不可绕过；`POST /api/permission` 响应弹窗
 - 持久化：turn 级 save point 独立于 memoryMode 始终写入；T2.5 起 JSONL append-only 事件流（`meta`/`active`/`turn`/`summary`/`usage`/`permission`），工具痕迹（`tool_calls`/`tool_result`）随 turn 事件落盘不再被收尾 `saveMessages` 原子重写覆盖（T1.4 已知限制根源修复），`system` 每次重建不进 turn 事件；`GET /api/sessions/resume` 暴露崩溃现场，`resume=true` 续跑不走 LLM 重放，并联动恢复 usage + permissionMode（保持原会话权限模式，不依赖前端状态）
-- T2.6 plan 资产化：plan 写盘到 `~/.moe-agent/plans/<sessionId>-<n>.md`，`PlanModeState.planFile/planContent` 同步回写；`resume=true` 时 `getSessionPlanState` 调 `loadPlanFile` 恢复路径与内容（`active` 不恢复，避免误入只读模式）；`exit_plan_mode` 可选 `allowedPrompts: string[]`（格式 `"Tool:pattern"`，如 `"Bash:npm install*"` / `"write_file:src/*"`），通过后批量写 allow 规则 `source:'plan'`，会话结束（DELETE `/api/sessions`）或下次 `exit_plan_mode` 自动清空（不跨会话残留）；压缩器 `maybeCompact` 输出末尾追加 `## Active plan (re-injected after compaction)` 段，长实现任务上下文不飘移
+- T2.6 plan 资产化：plan 写盘到 `~/.moe/plans/<sessionId>-<n>.md`，`PlanModeState.planFile/planContent` 同步回写；`resume=true` 时 `getSessionPlanState` 调 `loadPlanFile` 恢复路径与内容（`active` 不恢复，避免误入只读模式）；`exit_plan_mode` 可选 `allowedPrompts: string[]`（格式 `"Tool:pattern"`，如 `"Bash:npm install*"` / `"write_file:src/*"`），通过后批量写 allow 规则 `source:'plan'`，会话结束（DELETE `/api/sessions`）或下次 `exit_plan_mode` 自动清空（不跨会话残留）；压缩器 `maybeCompact` 输出末尾追加 `## Active plan (re-injected after compaction)` 段，长实现任务上下文不飘移
 - T2.2 三层压缩（microCompact + autoCompact）：循环顶部挂载点（chat.ts §② / agent.ts §②）已存在，决策集中 `maybeCompact` 内部，移除原外层 `tokens > window - 16K` 门限短路
   - **阈值**：`tokens > contextWindow * 0.5` → `tier='micro'`（无 LLM，扫 `role='tool'` 按 `tool_call_id` 分组保留最近 4 组，更早的 `tool_result` 体替换为 `[Truncated: tool <name> result, <chars> chars]` 占位，不删 user/assistant 文本）；`tokens > contextWindow * 0.8` → `tier='auto'`（LLM 五段摘要 + autoCompact 前先调 microCompact 预减负，避免 LLM 读无效 tool_result）；413 反应式路径以 `MAX_SAFE_INTEGER` 调用，必走 auto 分支
   - **熔断**：`summarize` 返回 null 时 `failures++`，达 `MAX_COMPACTION_FAILURES=3` **立即** 置 `disabled=true`（不再等下次入口处才生效），后续 `maybeCompact` 入口短路返回 undefined
@@ -127,7 +127,7 @@ Layer 9  store/session.ts    JSONL append-only 会话存储 + turn 级 save poin
 - **rollback（回滚）**：`POST /api/experts/rollback { expert_id, version }`。恢复历史版本内容并生成一个新版本号，便于继续向前演进。
 - **eval gate（评测门禁）**：`POST /api/experts/evolve { expert_id, llm, session_id?, notes? }`。先生成候选手册，再用专家自带的评测用例（`cases`：`input` + `mustInclude`/`mustNotInclude` 子串断言）分别跑当前版与候选版；**候选通过数严格大于当前版才采纳**（升版 + 旧版进 history），否则拒绝并写 `evolutionLog`（保留最近 10 条）。LLM 内化（compile）时会自动生成 3–5 条评测用例；也可用 `POST /api/experts/cases` 手动设置。无评测用例时 evolve 直接采纳（等价 refine，仅手动触发）。
 - **自动进化**：会话配置 `expert_auto_evolve`（前端 `config.expertAutoEvolve`，默认关）。开启后，若本轮出现错误或用户纠正信号（正则 `EXPERT_CORRECTION_RE`）且专家已有评测用例，后台异步调用 `evolveExpert`（不阻塞当前流、不额外 yield 事件），结果写入专家 `evolutionLog` 与后端日志；没有评测用例则跳过自动进化，避免无门禁改提示词。
-- **持久化**：`~/.moe-agent/experts/<id>.json`（id = 名称 slug + 6 位 hash，稳定可复现；可用 `MOE_EXPERTS_DIR` 覆盖目录）。专家记录包含 `prompt/version/sourceSkill/referenceIndex/allowedTools/triggers/model/history`。
+- **持久化**：`~/.moe/experts/<id>.json`（id = 名称 slug + 6 位 hash，稳定可复现；可用 `MOE_EXPERTS_DIR` 覆盖目录）。专家记录包含 `prompt/version/sourceSkill/referenceIndex/allowedTools/triggers/model/history`。
 - **运行时**：会话配置 `expert_id`（前端 `config.expertId` 单一字段）。命中专家时：
   - 系统提示由 `buildExpertSystemPrompt()` 直接拼入「内化专家 + 内化手册」；
   - 不再按 `active_skills` / triggers 叠加技能摘要（单一专家，旧字段被忽略），日志 `[expert] active: <name> v<N> | internalized <chars> chars`；
@@ -145,17 +145,17 @@ Layer 9  store/session.ts    JSONL append-only 会话存储 + turn 级 save poin
 - **状态机**：`draft → active → running → active/done/needs_user/paused/blocked`；`once` 任务判定 `done` 即完成，周期任务 `done` 后按计划等下一次；预算/截止时间/连续 gate 失败自动 `paused`；模型/工作区预检失败 `blocked`。
 - **最小打扰的升级**（`resource_request` 工具 + `/api/inbox`）：只有账号密钥、付费、真人操作或必须二选一才发起请求，带 `question/tried/steps/kind/blocking`；阻塞型进入 `needs_user` 等用户回复（`POST /api/missions/:id/respond`，回答注入下一轮提示），非阻塞型记入收件箱并继续走别的路径。
 - **任务内自管理工具**（`tools/mission-tools.ts`）：`mission_create`（对话里开任务，任务运行中过滤防嵌套）、`mission_update`（追加验收项 `add_subgoal` / 写跨轮游标 `set_notepad` / 登记交付物 `add_artifact` / 改验收说明 / 记录里程碑 `add_milestone` / 写长期记忆 `set_memory`·撤销整理 `undo_memory` / 管理事件触发规则 `add_trigger`·`remove_trigger`）、`mission_spawn`（把目标拆成多个并行子 Agent，支持按子任务覆盖 `base_ref`/`model`/`temperature`，见下）、`mission_report`（子 Agent 结构化回执：`outcome=succeeded|failed` + `summary` + `files`，新回执覆盖旧回执）、`mission_ask`（子任务向父任务提问，可带选项、默认阻塞）、`mission_answer`（父任务回答子任务提问，可 `deny` + `reason` 给替代做法）、`mission_gate`（决策门：`create` 阻塞自己等待裁决 / `resolve` 裁决，首个裁决生效，重复不同答案报 `answer_conflict`）、`resource_request`（向用户升级）。任务运行时 `ask_user`/`cron_*`/plan/`mission_create` 不可用；工具对任务的改动在轮末重新读取合并，不会被运行态回写覆盖。
-- **资源自给（M3）**（`tools/resource-tools.ts`）：专家在任务/对话里可自己补齐能力，不必事事问用户——`skill_manage`（`list/create/update/delete` 管理用户技能，写 `~/.moe-agent/skills/<name>/SKILL.md`，`MOE_USER_SKILLS_DIR` 可覆盖；创建/修改后自动注册 `skill_<name>` 工具）；`skill_install`（从 Git 仓库浅克隆或直接抓取 `SKILL.md` 直链安装到用户技能目录，仅允许 `http(s)://`/`git@`/`ssh://`；安装前静态扫描：可执行文件/符号链接/`curl|sh`/`iex`/PowerShell 编码命令/base64 管道执行/`rm -rf /` 判高风险直接拒绝，`child_process`/读取凭据环境变量判中风险提示；上限 300 文件 / 5MB，默认不覆盖同名技能，`overwrite=true` 才替换）；`mcp_install`（`add/remove/list` 把 MCP server 写入 `~/.moe-agent/mcp.json` 或 `<工作区>/.moe/mcp.json` 并立即连接注册 `mcp-<name>-*` 工具，启动命令限 `npx/uvx/node/python/python3/uv/bunx/deno`）。用户技能目录与内置 `skills/` 合并加载（同名用户覆盖内置），聊天触发、专家内化、`/api/skills` 与 `skill_*` 工具均生效。
+- **资源自给（M3）**（`tools/resource-tools.ts`）：专家在任务/对话里可自己补齐能力，不必事事问用户——`skill_manage`（`list/create/update/delete` 管理用户技能，写 `~/.moe/skills/<name>/SKILL.md`，`MOE_USER_SKILLS_DIR` 可覆盖；创建/修改后自动注册 `skill_<name>` 工具）；`skill_install`（从 Git 仓库浅克隆或直接抓取 `SKILL.md` 直链安装到用户技能目录，仅允许 `http(s)://`/`git@`/`ssh://`；安装前静态扫描：可执行文件/符号链接/`curl|sh`/`iex`/PowerShell 编码命令/base64 管道执行/`rm -rf /` 判高风险直接拒绝，`child_process`/读取凭据环境变量判中风险提示；上限 300 文件 / 5MB，默认不覆盖同名技能，`overwrite=true` 才替换）；`mcp_install`（`add/remove/list` 把 MCP server 写入 `~/.moe/mcp.json` 或 `<工作区>/.moe/mcp.json` 并立即连接注册 `mcp-<name>-*` 工具，启动命令限 `npx/uvx/node/python/python3/uv/bunx/deno`）。用户技能目录与内置 `skills/` 合并加载（同名用户覆盖内置），聊天触发、专家内化、`/api/skills` 与 `skill_*` 工具均生效。
 - **入站 webhook 触发任务**（M2 尾巴）：`POST /api/missions/:id/trigger`（body `{ event?, payload?, source? }`）与通用 `POST /api/webhook`（body `{ mission_id, event?, payload?, source? }`）——记录 `trigger` 事件、把事件写入 `notepad.pending_trigger` 并把 `nextRunAt` 拉到当前时间，由调度器下一 tick 立即跑一轮；本轮提示词自动附带「外部事件触发」块（事件名/来源/时间/载荷），消费后清除避免重复。仅 `active`（或正在 `running`）任务可触发，`paused/draft/blocked/needs_user/done` 返回 `ok:false` 并提示先 `activate/resume`。
-- **存储**（`backend/missions/store.ts` + `index-db.ts`）：`~/.moe-agent/missions/<id>.json`（原子写，唯一真相源）+ `<id>.jsonl`（append-only 事件流：`status/turn_start/tool/turn_end/gate/verdict/escalation/artifact/spawn/milestone/notify/permission/trigger/error/report/ask/decision/memory/suggestion/workspace`）；`MOE_MISSIONS_DIR` 可覆盖目录。Node 22 的 `node:sqlite` 可用时同步维护 `<missionsDir>/missions.sqlite` 镜像（`missions`/`mission_events` 表），`GET /api/missions/stats` 读索引统计、`POST /api/missions/reindex` 从 JSON 全量重建；不可用（Electron 内置 Node 20）或 `MOE_MISSIONS_SQLITE=0` 时自动降级按 JSON 统计。
+- **存储**（`backend/missions/store.ts` + `index-db.ts`）：`~/.moe/missions/<id>.json`（原子写，唯一真相源）+ `<id>.jsonl`（append-only 事件流：`status/turn_start/tool/turn_end/gate/verdict/escalation/artifact/spawn/milestone/notify/permission/trigger/error/report/ask/decision/memory/suggestion/workspace`）；`MOE_MISSIONS_DIR` 可覆盖目录。Node 22 的 `node:sqlite` 可用时同步维护 `<missionsDir>/missions.sqlite` 镜像（`missions`/`mission_events` 表），`GET /api/missions/stats` 读索引统计、`POST /api/missions/reindex` 从 JSON 全量重建；不可用（Electron 内置 Node 20）或 `MOE_MISSIONS_SQLITE=0` 时自动降级按 JSON 统计。
 - **多 Agent 协作契约（仿 Orca）**（`backend/missions/coordination.ts` + `prompts.ts`）：子任务系统提示注入 `WORKER_CONTRACT`（结束前必须 `mission_report`、需要拍板用 `mission_ask`、关键决策建 `mission_gate`），派生子任务的父任务注入 `COORDINATOR_CONTRACT`（用 `mission_answer` / `mission_gate resolve` 处理子任务请求，汇总以回执为准）；提示中带 `mission contract v2` 版本号，`GET /api/missions/guide` 返回同版本的中文协作指南（工具语义、事件类型、触发规则）。子任务 blocking 提问或决策门待裁决时进入 `waiting` 并**立即唤醒父任务**（不必等其他兄弟子任务），父任务回答/裁决后子任务自动恢复；根任务的决策门进入 `needs_user` 等用户裁决（`POST /api/missions/:id/gates/resolve`），子任务提问也可由用户通过 `POST /api/missions/:id/ask-answer` 回答。
 - **记忆分层与只读巡检**（`memory.ts` + `lookaround.ts`）：任务记忆分 `persona`（人设与约束）与 `notes`（事实/偏好/教训），临时进度仍写 `notepad`；`POST /api/missions/:id/memory/upkeep` 让模型归并去重，整理前把旧值存入 `memory.previous` 快照，`POST /api/missions/:id/memory/undo` 可撤销；`POST /api/missions/:id/lookaround` 只读巡检（不调用工具、不改工作区）生成最多 3 条下一步建议写入 `suggestions`，可采纳（转 `subgoal`）或忽略；daemon 启动 `startMissionMaintenance()` 定时执行（默认每小时，`MOE_MISSION_MAINTENANCE_MS` 可调；记忆整理到期条件为脏且距上次 ≥12 小时，巡检间隔 4 小时，启动 2 分钟后补跑一次）。
 - **事件触发自动化**（`events.ts`）：任务可声明 `triggers: [{ event, source? }]`（`mission_update add_trigger` 或创建/修改任务时传入），规则支持精确匹配、`github.*` 前缀通配与 `*`；`POST /api/events` 投递任意事件，`POST /api/webhooks/github` 按 `X-GitHub-Event` + `action/conclusion` 归一化（如 `github.pull_request.opened`、`github.check_run.failed`、`github.workflow_run.passed`、`github.push`）后按规则唤醒所有匹配的 `active/running` 任务（暂停/未声明规则的任务不受影响）。
 - **daemon 端点所有权协议**（`transports/endpoint-ownership.ts`）：POSIX 套接字先绑定私有名 `.p<hex>`，再 `link` 到规范名；`EEXIST` 时连续两次探活，只有 `refused`/`missing` 才 `rename` 原子接管，`connected`/`unknown`（超时、EPERM）一律放弃；失败只清理自己的私有名，绝不删除别人的规范端点；Windows 命名管道由系统保证独占，直接 listen。`pipe.ts` 已接入该协议。
 - **无人值守调度**（`backend/missions/scheduler.ts`）：daemon 启动即 `startMissionScheduler()`，每 `MOE_MISSION_TICK_MS`（默认 5000ms）扫描到期 `active` 任务，并发上限默认 4（`MOE_MISSION_MAX_CONCURRENT` 可调），任务级 `inFlight` 防重入；重启后按 `nextRunAt` 恢复。
 - **关键里程碑时间线**（`backend/missions/milestones.ts`）：任务可定义 `milestones`（`{ id, label, stage, kind: words|money|manual, target?, unit? }`）；轮末扫描工作区统计字数（读写作计划 `02-写作计划.json` 的 `wordCount` 或扫 `*.md`）、收入（读 `收入证据.md` 的「累计/总收入」），跨阈值自动写 `milestone` 事件并去重；无法自动推断的节点（第一个读者、第一次赚钱、开始发布等）由专家用 `mission_update(action=add_milestone, label, stage)` 主动打点；创建任务自动记「创建专家任务」。前端时间线默认只显示里程碑 + 关键状态，技术事件可展开。
-- **多 Agent 并行编排**（`backend/missions/subtasks.ts` + `mission_spawn` 工具）：仿 Orca 的并行模式——父任务把目标拆成多个子任务（独立 Mission，`parentId` 指向父任务），每个子任务自动获得独立工作区：父工作区是 git 仓库时用 `git worktree add -b moe/<child>` 建独立 worktree 与分支（位于 `~/.moe-agent/worktrees/<parent>/<child>`，`MOE_WORKTREES_DIR` 可覆盖），记录起点提交 `base_ref`（缺省 HEAD，可为分支/commit），共享 `node_modules`/`.cache`（Windows junction / POSIX symlink），按 `.worktreeinclude` 复制 gitignored 文件（仅字面路径，拒绝绝对路径与 `..`）；非 git 工作区复制独立目录副本（`mode=copy`，排除依赖/缓存/构建产物）；都失败才回退共享父目录并给出警告。子任务由调度器并行推进（并发默认 4），父任务派发后进入 `waiting` 并跳过 gate/judge；子任务全部落定后自动唤醒父任务（`nextRunAt` 拉到现在，子任务结果摘要优先使用 `mission_report` 回执，写入 `notepad.children_summary` 并注入下一轮提示）由父任务汇总/合并。子任务禁止继续派生（最多两层）。`POST /api/missions/:id/cleanup` 清理子任务独立工作区：worktree 有未提交改动时保留并记录 `workspace/remove_failed` 事件（可清理后重试），成功后清理残留的共享链接与复制文件。
-- **后台服务常驻 + 开机自启**（M2 服务化）：daemon 启动写入 `~/.moe-agent/server.json`（`pid/mode/pipe|port/token/tag/startedAt`，`MOE_SERVICE_STATE_PATH` 可覆盖），Electron 以 `detached` 方式拉起 daemon 且退出时**不再结束它**——关闭桌面端后任务继续自动运行；再次打开桌面端时若 `server.json` 中 pid 存活且构建标签一致（`版本:daemon.js mtime`）则直接复用（等待管道就绪），否则结束旧进程并启动新 daemon；看门狗在应用运行期间异常退出 1s 后拉起；日志写 `~/.moe-agent/logs/daemon.log`（>5MB 轮转）。`--hidden` 模式（开机自启调用）只确保后台服务就绪后退出、不创建窗口。专家页左下角显示后台服务状态并可切换「开机自启后台服务」：Windows 写 `HKCU\...\Run`（打包态指向 `MoE.exe --hidden` 包装器）、macOS 写 `~/Library/LaunchAgents/com.moe.app.service.plist`、Linux 写 `~/.config/autostart/moe.desktop`。自动更新安装前先停后台服务（`before-quit-for-update`），避免 Windows 下运行中的 exe 锁文件；手动停止用 `npm run service:stop`。
+- **多 Agent 并行编排**（`backend/missions/subtasks.ts` + `mission_spawn` 工具）：仿 Orca 的并行模式——父任务把目标拆成多个子任务（独立 Mission，`parentId` 指向父任务），每个子任务自动获得独立工作区：父工作区是 git 仓库时用 `git worktree add -b moe/<child>` 建独立 worktree 与分支（位于 `~/.moe/worktrees/<parent>/<child>`，`MOE_WORKTREES_DIR` 可覆盖），记录起点提交 `base_ref`（缺省 HEAD，可为分支/commit），共享 `node_modules`/`.cache`（Windows junction / POSIX symlink），按 `.worktreeinclude` 复制 gitignored 文件（仅字面路径，拒绝绝对路径与 `..`）；非 git 工作区复制独立目录副本（`mode=copy`，排除依赖/缓存/构建产物）；都失败才回退共享父目录并给出警告。子任务由调度器并行推进（并发默认 4），父任务派发后进入 `waiting` 并跳过 gate/judge；子任务全部落定后自动唤醒父任务（`nextRunAt` 拉到现在，子任务结果摘要优先使用 `mission_report` 回执，写入 `notepad.children_summary` 并注入下一轮提示）由父任务汇总/合并。子任务禁止继续派生（最多两层）。`POST /api/missions/:id/cleanup` 清理子任务独立工作区：worktree 有未提交改动时保留并记录 `workspace/remove_failed` 事件（可清理后重试），成功后清理残留的共享链接与复制文件。
+- **后台服务常驻 + 开机自启**（M2 服务化）：daemon 启动写入 `~/.moe/server.json`（`pid/mode/pipe|port/token/tag/startedAt`，`MOE_SERVICE_STATE_PATH` 可覆盖），Electron 以 `detached` 方式拉起 daemon 且退出时**不再结束它**——关闭桌面端后任务继续自动运行；再次打开桌面端时若 `server.json` 中 pid 存活且构建标签一致（`版本:daemon.js mtime`）则直接复用（等待管道就绪），否则结束旧进程并启动新 daemon；看门狗在应用运行期间异常退出 1s 后拉起；日志写 `~/.moe/logs/daemon.log`（>5MB 轮转）。`--hidden` 模式（开机自启调用）只确保后台服务就绪后退出、不创建窗口。专家页左下角显示后台服务状态并可切换「开机自启后台服务」：Windows 写 `HKCU\...\Run`（打包态指向 `MoE.exe --hidden` 包装器）、macOS 写 `~/Library/LaunchAgents/com.moe.app.service.plist`、Linux 写 `~/.config/autostart/moe.desktop`。自动更新安装前先停后台服务（`before-quit-for-update`），避免 Windows 下运行中的 exe 锁文件；手动停止用 `npm run service:stop`。
 - **HTTP token 鉴权**：`daemon --port 8720 --token <t>` 或 `MOE_HTTP_TOKEN=<t>` 开启后，除 `/api/health`、CORS 预检与静态页面外的所有 `/api/*` 请求必须携带 `x-moe-token: <t>` 或 `Authorization: Bearer <t>`，否则 401（token 同时记入 `server.json`）；默认未设置 token 时保持本地开发零配置。
 - **M4 跨端**（daemon 托管 Web 面板 + 消息网关）：`backend/web-static.ts` 由 daemon 直接托管 Vite 构建产物（`dist/`），`GET /` 与 SPA 路由返回页面、`/assets/*` 长缓存，路径穿越防护；前端 `api.ts` 的 API 基址在 daemon 托管下自动走同源（Vite dev 仍打 127.0.0.1:8720），`?token=<t>` 首次访问写入 localStorage 并自动注入后续请求 header。远程访问用 `daemon --port 8720 --host 0.0.0.0 --token <t>`（非回环监听强制要求 token，否则拒绝启动），浏览器打开 `http://<服务器>:8720/?token=<t>` 即与桌面端看到同一批任务。`gateway/`：`webhook.ts` 按 URL 识别企微/钉钉/飞书/ntfy 并适配 payload（`missionWebhookUrl` 或 `missionWebhooks` 数组 / `MOE_MISSION_WEBHOOK`），`telegram.ts` 走 Bot API 长轮询，入站命令 `/goal` `/list` `/status` `/pause` `/resume` `/run` `/respond` `/help` 复用 router.dispatch，任务通知广播到 Telegram（配置 `telegramBotToken`/`telegramChatId` 或 `MOE_TELEGRAM_TOKEN`/`MOE_TELEGRAM_CHAT_ID`）。按用户决定不做 Docker。
 - **权限**：`readonly` 走 `plan` 只读集；`workspace`/`full` 走 `bypass` + 自动响应（`full` 放行全部 ask，`workspace` 仅额外放行资源自给类 `skill_install`/`mcp_install`，其余 ask 拒绝），硬规则（危险命令/路径越界/免疫目录）任何模式不可绕过；每次自动决策写 `permission` 事件。
@@ -206,7 +206,7 @@ npm run dist:win        # = npm run build && build-launcher.mjs && scripts/dist-
 
 > **免安装版启动说明**：真正的 Electron 可执行文件名为 `MoE-Core.exe`，同目录的 `MoE.exe` 是启动包装器（[resources/launcher/MoELauncher.cs](desktop/resources/launcher/MoELauncher.cs)，由 `npm run dist:win` 自动编译）。直接双击 `MoE.exe`：包装器会清空 `ELECTRON_RUN_AS_NODE`、把 `TEMP/TMP/APPDATA/LOCALAPPDATA/userData` 隔离到 `win-unpacked/data`，然后**优先尝试正常沙箱启动**；若核心在 4 秒内以非 0 码退出（本机 Chromium 沙箱初始化失败的典型 `0xC0000005` 立即崩溃），会写 `data/launcher.log` 并自动用 `--no-sandbox` 重试一次（`MOE_FORCE_NO_SANDBOX=1` 可强制跳过首次尝试）。`Start-MoE.cmd` 作为备用启动脚本保留（不再硬编码 `--no-sandbox`）。
 
-> **代码签名**：`npm run dist:win` 默认生成/复用本地开发自签名证书（`~/.moe-agent/certs/moe-dev-signing.pfx`，口令在同目录 `.pass` 文件，公钥证书自动加入当前用户 Root，供本机验证签名），并通过自定义签名钩子 [scripts/electron-sign.cjs](desktop/scripts/electron-sign.cjs)（本机用 PowerShell `Set-AuthenticodeSignature`，规避部分环境 signtool 导入 PFX 失败）自动签 `MoE-Core.exe`、`MoE.exe`、`elevate.exe`、卸载器与 NSIS 安装包；构建结束会打印每个产物的 Authenticode 状态。正式分发请设置标准 electron-builder 环境变量 `CSC_LINK`（pfx 路径或 base64）与 `CSC_KEY_PASSWORD` 使用可信 CA/EV 证书（此时签名钩子回退 signtool）；`MOE_SKIP_DEV_SIGN=1` 可跳过本地签名做未签名构建。注意：自签名证书可让本机 Authenticode 校验通过，但 SmartScreen 仍可能基于云端信誉提示“Windows 已保护你的电脑”（可信 EV 证书或足够下载量才可消除），此时点「更多信息」→「仍要运行」，或用 `Start-MoE.cmd` 启动。
+> **代码签名**：`npm run dist:win` 默认生成/复用本地开发自签名证书（`~/.moe/certs/moe-dev-signing.pfx`，口令在同目录 `.pass` 文件，公钥证书自动加入当前用户 Root，供本机验证签名），并通过自定义签名钩子 [scripts/electron-sign.cjs](desktop/scripts/electron-sign.cjs)（本机用 PowerShell `Set-AuthenticodeSignature`，规避部分环境 signtool 导入 PFX 失败）自动签 `MoE-Core.exe`、`MoE.exe`、`elevate.exe`、卸载器与 NSIS 安装包；构建结束会打印每个产物的 Authenticode 状态。正式分发请设置标准 electron-builder 环境变量 `CSC_LINK`（pfx 路径或 base64）与 `CSC_KEY_PASSWORD` 使用可信 CA/EV 证书（此时签名钩子回退 signtool）；`MOE_SKIP_DEV_SIGN=1` 可跳过本地签名做未签名构建。注意：自签名证书可让本机 Authenticode 校验通过，但 SmartScreen 仍可能基于云端信誉提示“Windows 已保护你的电脑”（可信 EV 证书或足够下载量才可消除），此时点「更多信息」→「仍要运行」，或用 `Start-MoE.cmd` 启动。
 
 > **自动更新**：集成 `electron-updater`（`src/components/UpdateBanner.tsx` 显示下载进度与「重启并安装」；程序菜单帮助 →「检查更新」可手动触发，手动无更新/失败会短暂提示，自动检查失败仅写日志不打扰）。打包版启动 8 秒后检查一次、之后每 6 小时检查 GitHub Releases；下载完成后右下角提示，点击即 `quitAndInstall()`。`electron-builder.yml` 已配置 `publish: github (literature95/MOE)`，构建会生成 `latest.yml` 与 `resources/app-update.yml`；`latest.yml` 的 sha512/文件大小由 electron-builder 在签名后的安装包上计算（签名钩子先于更新元数据生成）。发布新版本流程：改 `package.json` 版本号 → `npm run dist:win` → 把 `dist-package/MoE-Setup-<ver>.exe`、`latest.yml`、`.blockmap` 上传到 GitHub Releases。
 
@@ -227,7 +227,7 @@ npm run dist:win        # = npm run build && build-launcher.mjs && scripts/dist-
 - **协议兼容**：网关内部复用 `getLLM`，targets 可以是任意已配置提供商（OpenAI Chat 或 Anthropic Messages 格式），由 MOE 做双向格式转换。对外同时提供 OpenAI `/v1/chat/completions` 与 Anthropic `/v1/messages`（流式与非流式；Anthropic 文本、图片、tool_use/tool_result、工具 schema 会转换到内部消息格式；Gemini 等其它协议暂不支持）。
 - **MOE 自用路由模型（先做好自己）**：设置「路由」页点击「设为 MOE 当前模型」会先保存路由配置并确保网关启用，再在 `config.models` 中新增/更新一条「MOE 本地路由」模型条目（id/API key 标记为 `moe-router-local` / `moe-local`，Base URL 指向本地网关 `/v1`，模型列表为当前所有路由名 + 聚合模型名）并设为当前模型。之后 MOE 自己的对话就会经本地网关走故障转移与熔断，不需要任何外部工具。该本地路由条目会被 `configuredEntries()` 与模型目标选择器自动排除，不会进入聚合目录或形成自环。**不接管、不修改其他智能体或 CLI 的配置。**
 - **请求统计与日志（本次运行内存态）**：网关记录 `stats`（总请求/成功/失败/Token 总量/byModel）与最近 100 条请求（时间、协议、流式、状态、实际 target、尝试次数、延迟、token、错误），`GET /api/routing` 返回 `stats` + `requests`；设置「路由」页显示统计与最近请求日志。重启 daemon 后清零。
-- **管理 API**：`GET /api/routing`（配置 + 网关状态 + 聚合模型目录 + 健康状态 + 事件 + stats/requests）、`PUT /api/routing`（保存并热应用：启动/重启/停止监听）、`POST /api/routing/reset`（清空熔断状态与事件）。配置持久化 `~/.moe-agent/routing.json`（测试可用 `MOE_ROUTING_PATH` 覆盖；模型目标读取 `config.json`，测试可用 `MOE_CONFIG_PATH` 覆盖）。
+- **管理 API**：`GET /api/routing`（配置 + 网关状态 + 聚合模型目录 + 健康状态 + 事件 + stats/requests）、`PUT /api/routing`（保存并热应用：启动/重启/停止监听）、`POST /api/routing/reset`（清空熔断状态与事件）。配置持久化 `~/.moe/routing.json`（测试可用 `MOE_ROUTING_PATH` 覆盖；模型目标读取 `config.json`，测试可用 `MOE_CONFIG_PATH` 覆盖）。
 - **限制**：回环地址无鉴权；流式响应一旦已向客户端发送内容就无法再换 target（只在首字节前故障转移）；不接管其它工具配置；`stop`/`n` 等 OpenAI 参数与 Anthropic `thinking`/`top_k`/`stop_sequences` 未全部透传；Anthropic `count_tokens` 端点暂未实现。
 
 打包布局：`electron-builder.yml` 为唯一配置源；`dist/backend/**` 与其唯一外部依赖 `undici` 解包到 `resources/app.asar.unpacked/`，`skills/` 与 `icon.png` 外置到 `resources/`；主进程以 `app.isPackaged` 区分路径，daemon 经 `MOE_RESOURCES_PATH` 环境变量获知资源根。`scripts/dist-win.mjs` 设置 `ELECTRON_BUILDER_BINARIES_MIRROR` 走 npmmirror，避免 NSIS 工具链直连 GitHub 失败。打包版 DevTools Network 同样不应出现 `127.0.0.1:8720`。
@@ -261,10 +261,10 @@ npm run dev:electron        # 自动 build:backend + build:electron → spawn da
 - AI 只能使用工作区文件类工具（read_file/grep/glob/list_files/write_file/edit_file），**输入文档只读**；且 `write_file`/`edit_file` 只能写入 `output/` 输出文件夹内的文件，写到 `output/` 之外的位置（包括 `input/`）会被直接拒绝报错，读取仍可访问整个工作区；运行期间不锁编辑、无取消按钮，左侧再次改动会排队并在当前运行结束后用最新输入重跑一次。
 - **截图输入**：输入框支持粘贴（Ctrl+V）或拖拽图片；焦点在资源管理器等非输入区域时按 Ctrl+V 粘贴截图也会保存并插入当前输入文档。图片按原始文件名（非法字符/空格转下划线，重名自动追加序号）保存到输入文件夹的 `input/input-assets/` 并在 `input/input.md` 插入 `@file:input/input-assets/xxx.png` 图片引用；插入位置统一以输入框光标竖线为准（光标在末尾则插到末尾，光标在文本中间则插到中间；从未定位过光标时追加到文本末尾）；运行时仅支持视觉的模型会把引用的本地图片（最多 6 张、单张 ≤5MB）作为多模态内容发给模型，非视觉模型会推送 warning 提示截图不会被识别。
 - **输入框内联引用胶囊**：输入框内所有 `@file:路径` 引用（图片与普通文件）不再显示为纯文本，而是渲染为截图风格的内联胶囊（`× 文件名`，蓝色文件名），点击 × 移除引用；引用默认与前后文本保持同一行（仅在需要时自动补一个空格，不再强制换行独占一行），胶囊两侧带零宽文本锚点，行首/行尾的引用前后都可正常放置光标并输入文字（保存与复制时自动去除零宽字符）；普通文件胶囊悬停显示 `file:///完整路径` 提示，图片胶囊悬停显示原图小图预览（输入区顶部不再单独显示缩略图条）；底层输入文档仍保存纯文本 `@file:路径`，支持普通文本输入、Enter 换行、纯文本粘贴与图片粘贴/拖拽。
-- **工作模式资源管理器与拖拽引用**：工作模式最左侧集成「资源管理器」面板（复用对话模式同一组件，可拖拽调宽、刷新/折叠/关闭，关闭后左侧竖条可重新打开）；文件树中的文件、文件夹与图片可直接拖拽到输入文档输入框插入引用，统一使用 `@file:路径`（文件夹引用发送时在消息末尾附带该文件夹内的文件清单（递归最多 4 层、最多 100 个、跳过隐藏项与 `node_modules/.git/dist/build/.moe-agent` 等），模型再用 read_file / grep 读取其中需要的文件；图片原图在胶囊悬停时显示小图预览并作为截图附带，系统提示要求先用 read_file 读取被引用文件；兼容旧版 Markdown 图片引用 `![alt](路径)`）；也可从系统文件管理器直接拖入当前工作区内的文件/文件夹（经 Electron `webUtils.getPathForFile` 取绝对路径并转为工作区相对路径引用，工作区外会提示只能拖入工作区内文件或文件夹）；插入位置统一以输入框光标竖线为准（光标在末尾则插到末尾，光标在文本中间则插到中间，不按鼠标拖拽落点；从未定位过光标时追加到文本末尾）；也可在资源管理器中勾选文件后点「插入引用」批量插入；点击文件在右侧标签页打开，文本文件可编辑，图片文件（png/jpg/jpeg/gif/webp/bmp/svg/ico，≤5MB）显示图片预览；AI 改动/新建文件后文件树自动刷新。
-- **自动全量 / 增量分析**：每个输入文档上次成功运行的输入、摘要、修改文件与模式记录在 `~/.moe-agent/work-runs/<sha1>.json`。首次分析、输入未变化的手动重跑、输入改动较大（变化 >500 字符、或 ≤500 但比例较大且 >60 字符）或新增内容包含「重新分析 / 全部重写 / 从头 / 全量」等指令时走**全量**；同一文档只做少量修改时走**增量**，只把本次 diff、上次摘要与上次修改文件列表发给模型，要求只做最小修改；界面提示区显示本轮为「全量」或「增量（仅处理改动）」及原因。
-- **工作区上下文与文档一致性**：运行请求会附带工作区文件清单（递归展示 `input/`、`output/` 等目录并排除隐藏项与 `node_modules/.git/dist/build/.moe-agent` 等），系统提示要求先查看清单、优先读取工作区已有原始资料（HTML 快照/文本/Markdown/图片）并以事实为依据、注明来源文件，禁止编造或用「待核实/示意」替代；同一主题优先用 `edit_file` 更新 `output/` 中已有相关文档、不反复新建近义重复文档；删除/改名/替换结论时必须同步修改 `output/` 中所有相关现有文档；所有新建/修改的文档必须写入 `output/`（强制拦截写到其他目录）。
-- 每个文件的每次 AI 覆盖、手动保存与恢复前都会先快照旧内容，历史存于 `~/.moe-agent/work-history/`，最多保留最近 20 版；页面右上角「历史版本」可预览并一键恢复。
+- **工作模式资源管理器与拖拽引用**：工作模式最左侧集成「资源管理器」面板（复用对话模式同一组件，可拖拽调宽、刷新/折叠/关闭，关闭后左侧竖条可重新打开）；文件树中的文件、文件夹与图片可直接拖拽到输入文档输入框插入引用，统一使用 `@file:路径`（文件夹引用发送时在消息末尾附带该文件夹内的文件清单（递归最多 4 层、最多 100 个、跳过隐藏项与 `node_modules/.git/dist/build/.moe` 等），模型再用 read_file / grep 读取其中需要的文件；图片原图在胶囊悬停时显示小图预览并作为截图附带，系统提示要求先用 read_file 读取被引用文件；兼容旧版 Markdown 图片引用 `![alt](路径)`）；也可从系统文件管理器直接拖入当前工作区内的文件/文件夹（经 Electron `webUtils.getPathForFile` 取绝对路径并转为工作区相对路径引用，工作区外会提示只能拖入工作区内文件或文件夹）；插入位置统一以输入框光标竖线为准（光标在末尾则插到末尾，光标在文本中间则插到中间，不按鼠标拖拽落点；从未定位过光标时追加到文本末尾）；也可在资源管理器中勾选文件后点「插入引用」批量插入；点击文件在右侧标签页打开，文本文件可编辑，图片文件（png/jpg/jpeg/gif/webp/bmp/svg/ico，≤5MB）显示图片预览；AI 改动/新建文件后文件树自动刷新。
+- **自动全量 / 增量分析**：每个输入文档上次成功运行的输入、摘要、修改文件与模式记录在 `~/.moe/work-runs/<sha1>.json`。首次分析、输入未变化的手动重跑、输入改动较大（变化 >500 字符、或 ≤500 但比例较大且 >60 字符）或新增内容包含「重新分析 / 全部重写 / 从头 / 全量」等指令时走**全量**；同一文档只做少量修改时走**增量**，只把本次 diff、上次摘要与上次修改文件列表发给模型，要求只做最小修改；界面提示区显示本轮为「全量」或「增量（仅处理改动）」及原因。
+- **工作区上下文与文档一致性**：运行请求会附带工作区文件清单（递归展示 `input/`、`output/` 等目录并排除隐藏项与 `node_modules/.git/dist/build/.moe` 等），系统提示要求先查看清单、优先读取工作区已有原始资料（HTML 快照/文本/Markdown/图片）并以事实为依据、注明来源文件，禁止编造或用「待核实/示意」替代；同一主题优先用 `edit_file` 更新 `output/` 中已有相关文档、不反复新建近义重复文档；删除/改名/替换结论时必须同步修改 `output/` 中所有相关现有文档；所有新建/修改的文档必须写入 `output/`（强制拦截写到其他目录）。
+- 每个文件的每次 AI 覆盖、手动保存与恢复前都会先快照旧内容，历史存于 `~/.moe/work-history/`，最多保留最近 20 版；页面右上角「历史版本」可预览并一键恢复。
 - 若配置的工作区目录已被删除/改名/无法访问，文件树与工作模式页面会明确提示「工作区目录不存在或无法访问」并显示原路径，同时提供「重新选择文件夹 / 重新选择工作区文件夹」与「从系统选择输入文档」入口（`/api/workspace/tree` 返回 `{ tree: [], error }`，`fetchFileTree` 抛出错误由界面捕获）。
 - 左侧「资源管理器」文件树按编辑器资源管理器样式展示：工作区根目录（工作区文件夹名）为根节点并默认展开，目录带折叠/展开箭头且按需懒加载子目录，文件按扩展名显示彩色类型图标（md/js/ts/json/图片/压缩包等）且不显示文件大小；选中加入上下文的文件在右侧显示圆点（悬停出现空心圆可点击切换），目录含已选文件时名称高亮并显示圆点；顶部「…」菜单提供刷新文件树、全部折叠、更换文件夹、关闭工作区、关闭资源管理器。
 - **文件树右键菜单**：在资源管理器文件或目录上右键弹出 VS Code 风格菜单——文件项支持「在右侧打开」「插入到输入文档 / 加入上下文」「查看历史版本（工作模式）」「在文件资源管理器中显示」「用默认程序打开」「在终端中打开」（后三项经桌面端 IPC 执行，浏览器模式自动隐藏）、「复制路径」「复制相对路径」「重命名…」「删除」；重命名/删除为自绘确认弹窗（Esc/点击遮罩取消），重命名/删除成功后自动刷新文件树，并同步更新已打开的标签页、勾选集合、输入文档路径与历史抽屉；后端 `/api/workspace/rename`、`/api/workspace/delete` 拒绝路径越界、名称含分隔符、目标已存在及操作工作区根目录。文件树刷新包含所有已展开的懒加载子目录（`refreshKey` + 内部刷新令牌驱动重新拉取子节点）：删除/重命名文件或目录后旧条目立即从树中消失，AI 运行写入/修改文件时已展开目录也会同步刷新，不再保留旧缓存。
@@ -291,14 +291,14 @@ npm run dev:electron        # 自动 build:backend + build:electron → spawn da
 | `MOE_PORT`                   | standalone HTTP 端口                                           | `start-backend.js` 读取                | `8720`                           |
 | `ELECTRON_RUN_AS_NODE`       | 让 Electron 进程以纯 Node 方式运行 daemon 脚本（dev/打包均可） | `electron/main.ts` spawn 时设为 `1`    | 未设置                           |
 | `HTTP_PROXY` / `HTTPS_PROXY` | —                                                              | —                                      | **当前未自动读取**（见 §8 避坑） |
-| `MOE_MISSIONS_DIR`           | 自治任务定义与事件流目录覆盖（测试隔离）                       | 环境变量                               | `~/.moe-agent/missions`          |
+| `MOE_MISSIONS_DIR`           | 自治任务定义与事件流目录覆盖（测试隔离）                       | 环境变量                               | `~/.moe/missions`          |
 | `MOE_MISSION_TICK_MS`        | 任务调度器扫描间隔（毫秒）                                     | 环境变量                               | `5000`                           |
 | `MOE_MISSION_MAX_CONCURRENT` | 调度器并行执行任务上限（并行子 Agent 用）                      | 环境变量                               | `4`                              |
-| `MOE_WORKTREES_DIR`          | 子 Agent 并行编排的 git worktree 存放目录                      | 环境变量                               | `~/.moe-agent/worktrees`         |
+| `MOE_WORKTREES_DIR`          | 子 Agent 并行编排的 git worktree 存放目录                      | 环境变量                               | `~/.moe/worktrees`         |
 | `MOE_MISSION_WEBHOOK`        | 任务状态变化通知 webhook（出站 POST JSON）                     | 环境变量（或配置 `missionWebhookUrl`） | 未设置（只写事件流）             |
 | `MOE_HTTP_TOKEN`             | HTTP 独立模式鉴权 token（也可用 `--token` 传入）               | 环境变量 / daemon 参数                 | 未设置（不鉴权）                 |
-| `MOE_SERVICE_STATE_PATH`     | 后台服务状态文件路径覆盖（测试隔离）                           | 环境变量                               | `~/.moe-agent/server.json`       |
-| `MOE_USER_SKILLS_DIR`        | 用户技能目录覆盖（`skill_manage`/`skill_install` 写入位置）    | 环境变量                               | `~/.moe-agent/skills`            |
+| `MOE_SERVICE_STATE_PATH`     | 后台服务状态文件路径覆盖（测试隔离）                           | 环境变量                               | `~/.moe/server.json`       |
+| `MOE_USER_SKILLS_DIR`        | 用户技能目录覆盖（`skill_manage`/`skill_install` 写入位置）    | 环境变量                               | `~/.moe/skills`            |
 | `MOE_WEB_DIST`               | Web 面板构建产物目录覆盖（默认 daemon 旁的 `dist/`）          | 环境变量                               | `desktop/dist`                   |
 | `MOE_TELEGRAM_TOKEN`         | Telegram Bot token（或配置 `telegramBotToken`；两者都设才启用网关） | 环境变量 / 配置                       | 未设置                           |
 | `MOE_TELEGRAM_CHAT_ID`       | Telegram 允许控制的 chat id（或配置 `telegramChatId`）        | 环境变量 / 配置                       | 未设置                           |
@@ -318,8 +318,10 @@ npm run dev:electron        # 自动 build:backend + build:electron → spawn da
 
 ### 4.3 数据目录（持久化，跨 dev/prod 共享）
 
+> 旧版本 `~/.moe-agent/` 会在首次启动时自动迁移到 `~/.moe/`（新目录已存在时不合并，避免覆盖用户数据）；免安装版把整个家目录隔离在 `win-unpacked/data/home/.moe/`。
+
 ```
-~/.moe-agent/
+~/.moe/
 ├── config.json     # 配置（models、activeModelId、workspace、memoryMode 等）
 ├── roles.json      # 自定义角色
 ├── permissions.json             # 权限规则（三桶 allow/ask/deny，含 source:manual/auto-deny/plan 分层）
@@ -522,7 +524,7 @@ function configureDispatcher(config?: {
 - **文件读取限制**：单文件 1MB（`MAX_READ_BYTES`），前 8KB 含 `\0` 判定为二进制拒绝文本展示
 - **`shell:openExternal`**：仅允许 `http(s)://`，阻止 `file://` 等协议
 - **桌面端文件操作 IPC**：`shell:revealInFolder`、`shell:openPath`、`shell:openTerminal` 均先经 `resolveWorkspaceTarget` 校验目标位于当前工作区内，越界直接拒绝
-- **数据流**：所有数据本地存储；API key 明文存于 `~/.moe-agent/config.json`；**仅与用户配置的 LLM 提供商通信**，无任何遥测/上报
+- **数据流**：所有数据本地存储；API key 明文存于 `~/.moe/config.json`；**仅与用户配置的 LLM 提供商通信**，无任何遥测/上报
 - **CORS**：HTTP 传输层对 loopback 开放必要头，仅本机访问
 
 ### 6.4 威胁模型（必读）
@@ -534,7 +536,7 @@ function configureDispatcher(config?: {
 | **HTTP 端口无鉴权**            | daemon 监听 `127.0.0.1:8720`，无 token 校验                          | 本机任意进程/网页均可调 `/api/chat` 驱动其执行 bash/写文件。浏览器场景务必保持 loopback 绑定；公网部署前须自加鉴权反代                                               |
 | **bypass 权限模式**            | `permissionMode='bypass'` 时所有工具放行（含硬规则危险命令除外）     | 等同于将 shell 完全交给 LLM，仅在隔离环境/可信任务时启用；配合 HTTP 无鉴权时是**远程命令执行通道**                                                                   |
 | **prompt 注入 → 本地文件外泄** | `@file:` 引用、`web_fetch` 结果可被模型读入上下文                    | 已对 `@file:` 做工作区 containment 校验（`compaction.collectFileAttachments`）、sessionId 路径穿越净化（`store/io.sanitizeSessionId`）；但仍建议敏感目录单独开工作区 |
-| **API key 明文存储**           | `~/.moe-agent/config.json`                                           | 依赖本机文件权限保护，不进 git；多用户机器自行 `chmod 600`                                                                                                           |
+| **API key 明文存储**           | `~/.moe/config.json`                                           | 依赖本机文件权限保护，不进 git；多用户机器自行 `chmod 600`                                                                                                           |
 | **危险命令权限**               | `rm`/`del`/`format`/`git reset --hard` 等硬规则任何模式弹窗（§10.1） | 弹窗 60s 超时 → `default` 模式回退 `deny` 安全默认                                                                                                                   |
 
 **使用守则**：①浏览器/standalone 模式下不要用 `bypass`；②工作区根目录不要设为 `$HOME` 或系统盘根；③不要把 daemon 暴露到公网。详见 [TURN-BASED-LOOP.md §10](TURN-BASED-LOOP.md) 权限子系统。
@@ -622,12 +624,12 @@ curl 'http://127.0.0.1:8720/api/workspace/read?ws_path=/proj&file_path=../../etc
 ## 8. 已知问题与避坑指南
 
 1. **代理已支持环境变量透传**：`daemon.ts` 启动时读取 `HTTPS_PROXY`（优先）/ `HTTP_PROXY`（含小写变体）传给 undici 全局 Dispatcher，无需改代码即可走代理。注意 undici `Agent.proxy` 仅接受单一 URL，同时设置时按上述优先级取一个；`NO_PROXY` 暂不支持（计划项）。
-2. **API key 明文存储**：`~/.moe-agent/config.json` 不加密，多用户/共享机器注意权限。
+2. **API key 明文存储**：`~/.moe/config.json` 不加密，多用户/共享机器注意权限。
 3. **backend IDE 报模块解析错误**：后端 tsconfig 必须是 `backend/tsconfig.json`（默认名 + 最近位置），否则 IDE 用根 `tsconfig.json`（前端）归属 backend 文件会误报 `./store/memory` 找不到。改完后 `Ctrl+Shift+P → TypeScript: Restart TS Server`。
 4. **编译产物 gitignore**：`dist/` 为 `tsc -b`（Project References）+ `vite build` 统一输出目录，含 backend/electron 的 `.js` + `.d.ts` + `.tsbuildinfo` + 前端产物，已 gitignore；源码目录（`backend/`、`electron/`）只有 `.ts`。改 `.ts` 后需 `npm run build:backend` / `npm run build:electron`（`dev:electron` 与 `build` 已自动编译两者）。
 5. **daemon 端口冲突**：standalone 模式 8720 被占时，用 `MOE_PORT=8721 node start-backend.js`。
 6. **Electron 模式不见 HTTP 请求是正常的**：Electron 模式走 named pipe，DevTools Network 面板**不应**出现 `127.0.0.1:8720`；若出现说明 `isIPCMode()` 失败（preload 未注入 `electronAPI.api`），检查 preload 路径与 contextIsolation。
-7. **Anthropic 格式 tool 转换**：`_streamAnthropic` 自动把 OpenAI 的 `tool`/`tool_calls` 互转；`max_tokens` 默认 8192，可在 `config.max_tokens` 覆盖（`/api/chat` 的 config 或 `~/.moe-agent/config.json` 均可），长输出场景按需调大。
+7. **Anthropic 格式 tool 转换**：`_streamAnthropic` 自动把 OpenAI 的 `tool`/`tool_calls` 互转；`max_tokens` 默认 8192，可在 `config.max_tokens` 覆盖（`/api/chat` 的 config 或 `~/.moe/config.json` 均可），长输出场景按需调大。
 8. **流式请求不重试**：`/api/chat` 网络抖动失败不会自动重试（避免重复消费/重复扣费），由前端 UI 提示用户重发。
 9. **skills 目录路径漂移（Scheme B 遗留）**：`/api/skills` 与 `streamChat` 读取技能目录时，**不能**用 `path.join(__dirname, '..', 'skills')`——Scheme B 后编译产物在 `dist/backend/`，该路径会解析到不存在的 `dist/skills`，导致前端显示「暂无能力」。必须用 [backend/paths.ts](desktop/backend/paths.ts) 的 `getSkillsDir()`：向上查找 `package.json` 定位项目根再拼 `skills/`，与编译输出深度解耦。`router.ts` 与 `chat.ts` 共用此函数。
 10. **API 响应禁用缓存**：`http.ts` 的 `json()` 统一设 `Cache-Control: no-store`。动态数据（config/skills/models/roles/messages）绝不缓存，否则修复后端后浏览器仍命中旧空响应（如 `/api/skills` 旧的 `{"skills":[]}`），前端恒显「暂无能力」。改后端需重启 daemon + 浏览器硬刷新（Ctrl+Shift+R）清旧缓存。
@@ -671,7 +673,7 @@ desktop/
 ├── backend/                # Node.js 后端（全部 TypeScript，tsc in-place 编译）
 │   ├── tsconfig.json       # 后端 TS 编译配置（include backend/**/*.ts，含 vendor/cbor/）
 │   ├── daemon.ts           # 统一入口：--pipe / --port / --token / --tag / --host；启动任务调度器与消息网关；写/清 server.json
-│   ├── service-state.ts    # 后台服务状态文件（~/.moe-agent/server.json）读写 + pid 存活判断
+│   ├── service-state.ts    # 后台服务状态文件（~/.moe/server.json）读写 + pid 存活判断
 │   ├── web-static.ts       # M4：daemon 托管 Vite 构建产物（SPA fallback / assets 长缓存 / 路径穿越防护）
 │   ├── gateway/            # M4 消息网关：webhook 出站（企微/钉钉/飞书/ntfy）+ Telegram 双向命令
 │   │   ├── types.ts        # GatewayMessage / InboundMessage / MessageGateway 接口
@@ -681,8 +683,8 @@ desktop/
 │   ├── router.ts           # 共享 dispatcher（非流式路由，pipe/http 共用；含 /api/work/* 历史、保存与图片资产）
 │   ├── chat.ts             # streamChat 流式核心（上下文解析 + 工具调用 + 记忆 + cron executor 装配）
 │   ├── work.ts             # 工作模式流式核心（独立工具循环，文件类工具白名单，写前快照 + file_changed 事件；截图多模态输入、工作区清单与全量/增量提示）
-│   ├── work-history.ts     # 工作模式历史版本存储（~/.moe-agent/work-history，每文件最近 20 版，去重/恢复）
-│   ├── work-state.ts       # 工作模式运行状态与全量/增量判定（~/.moe-agent/work-runs，行级 diff 与关键词/规模阈值）
+│   ├── work-history.ts     # 工作模式历史版本存储（~/.moe/work-history，每文件最近 20 版，去重/恢复）
+│   ├── work-state.ts       # 工作模式运行状态与全量/增量判定（~/.moe/work-runs，行级 diff 与关键词/规模阈值）
 │   ├── paths.ts            # 项目路径解析（向上查 package.json 定位根，解析 skills/ 目录）
 │   ├── transports/
 │   │   ├── pipe.ts         # named pipe + CBOR（Electron 模式）
@@ -698,7 +700,7 @@ desktop/
 │   ├── experts/manager.ts  # 专家内化：技能→内化手册（LLM/确定性压缩）+ refine/rollback + 版本历史
 │   ├── missions/           # 自治专家（Mission）：目标 + 验收合同 → 自动多轮/定时推进（见 §2.5）
 │   │   ├── types.ts        # Mission / 验收合同 / 计划 / 预算 / escalation 类型与归一化
-│   │   ├── store.ts        # ~/.moe-agent/missions 原子写 + 事件流（MOE_MISSIONS_DIR 可覆盖）
+│   │   ├── store.ts        # ~/.moe/missions 原子写 + 事件流（MOE_MISSIONS_DIR 可覆盖）
 │   │   ├── context.ts      # AsyncLocalStorage 传递当前任务 id 给任务工具
 │   │   ├── gates.ts        # 确定性验收命令（超时杀进程树 / 输出尾部 / 冻结路径 sha256 / 连续失败熔断）
 │   │   ├── judge.ts        # LLM 判定（done/continue/wait/needs_user/blocked，fail-open）+ draftContract
@@ -725,7 +727,7 @@ desktop/
 │   │   ├── git-tools.ts        # git_status / git_diff / git_log / git_commit
 │   │   ├── notebook-edit.ts    # .ipynb 编辑（replace/insert/delete）
 │   │   ├── screenshot.ts       # 截屏（主屏 / headless url）
-│   │   ├── tasks.ts            # task_create/get/list/update/stop（~/.moe-agent/tasks.json）
+│   │   ├── tasks.ts            # task_create/get/list/update/stop（~/.moe/tasks.json）
 │   │   ├── cron.ts             # cron_create/list/delete + 调度器
 │   │   ├── mission-tools.ts    # mission_create / mission_update / mission_spawn / mission_report / mission_ask / mission_answer / mission_gate / resource_request（自治任务工具）
 │   │   ├── resource-tools.ts   # skill_manage / skill_install / mcp_install（资源自给 + 安装前静态扫描）
@@ -757,7 +759,7 @@ desktop/
 ├── logs/                    # 本地运行/构建日志归档（gitignore）
 ├── scripts/                # generate-providers.mjs + build-launcher.mjs（C# 启动器编译）+ dev-cert.ps1（本地自签名证书）+ electron-sign.cjs（自定义签名钩子）+ dist-win.mjs（Windows 打包入口）+ stop-service.mjs（停止后台常驻服务）+ hooks/pre-commit
 ├── resources/              # 应用资源（icon.png 应用图标，BrowserWindow icon 引用）
-├── skills/                 # 内置技能目录（每个子目录含 SKILL.md；用户自建/安装的技能在 ~/.moe-agent/skills）
+├── skills/                 # 内置技能目录（每个子目录含 SKILL.md；用户自建/安装的技能在 ~/.moe/skills）
 ├── eslint.config.mjs       # ESLint 9 flat config
 ├── .prettierrc.json        # Prettier 配置（单引号、无分号、2 空格、行宽 100）
 ├── tsconfig.json           # 前端 TS 配置（lib ES2022，include src）
@@ -806,7 +808,7 @@ desktop/
 | 执行     | `git_status` `git_diff` `git_log` `git_commit`                                                | git 四件套，`git_commit` spawn 参数数组防注入                                                                                                                 |
 | Web      | `web_fetch` `web_search`                                                                      | `web_fetch` 的 `prompt` 必填；`web_search` 支持 `allowed_domains`/`blocked_domains`                                                                           |
 | 网页操作 | `open_browser` `browser_list` `browser_click` `browser_input` `browser_scroll` `browser_exec` | `open_browser` 在内置浏览器打开网页；`browser_*` 通过反向 IPC 通道让模型在网页上操作（列元素/点击/输入/滚动/执行任意 JS），用于"模型直接在网页里写小说"等场景 |
-| 任务     | `task_create` `task_get` `task_list` `task_update` `task_stop`                                | 落盘 `~/.moe-agent/tasks.json`                                                                                                                                |
+| 任务     | `task_create` `task_get` `task_list` `task_update` `task_stop`                                | 落盘 `~/.moe/tasks.json`                                                                                                                                |
 | 自动化   | `cron_create` `cron_list` `cron_delete`                                                       | 5 段 cron 解析 + 调度器，executor 由 `chat.ts` 注入后台 `runTurn`                                                                                             |
 | 自治任务 | `mission_create` `mission_update` `mission_spawn` `mission_report` `mission_ask` `mission_answer` `mission_gate` `resource_request` | 对话里开任务 / 任务内追加验收项·游标·交付物·记忆·触发规则 / 派发并行子 Agent / 子 Agent 回执·提问·回答·决策门 / 最小打扰地向用户升级（见 §2.5） |
 | 资源自给 | `skill_manage` `skill_install` `mcp_install`                                                  | 自建/修改/删除用户技能 / 从 Git 或 SKILL.md 直链安装（安装前静态扫描）/ 添加或移除 MCP server 并即时连接（见 §2.5）                                          |
@@ -833,7 +835,7 @@ desktop/
 ### 11.3 MCP 动态工具（stdio）
 
 - **协议**：[mcp-client.ts](desktop/backend/tools/mcp-client.ts) 实现 JSON-RPC 2.0 over stdio（newline 帧），完成 `initialize` 握手 + 请求超时 + stderr 尾巴 + 断连 `rejectAll`
-- **配置**：优先 `.moe/mcp.json`（项目级），回退 `~/.moe-agent/mcp.json`（用户级）；参考 `.moe/mcp.json.example`
+- **配置**：优先 `.moe/mcp.json`（项目级），回退 `~/.moe/mcp.json`（用户级）；参考 `.moe/mcp.json.example`
 - **动态注册**：[mcp.ts](desktop/backend/tools/mcp.ts) `ensureMcp()` 幂等异步装配，`registerServerTools()` 把服务器 `listTools` 结果注册为 `mcp__<服务器>__<工具>`（inputSchema → parameters 直映射）；MCP 工具**一律默认 ask**（不入安全集），**子代理不可见**（`category:'mcp'` 过滤）
 - **管理 UI**：设置面板 MCP tab（[McpTab.tsx](desktop/src/components/settings/McpTab.tsx)）显示配置路径 / 连接状态 / 动态工具；后端 `GET /api/mcp/status` 快照
 - **端到端测试**：[scripts/mock-mcp-server.js](desktop/backend/scripts/mock-mcp-server.js) 提供 echo/add 工具 + resources，`verify-tools.js` [18] 段覆盖

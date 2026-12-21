@@ -73,6 +73,7 @@ const IGNORE_WORKSPACE_ENTRIES = new Set([
   'target',
   '.cache',
   '.idea',
+  '.moe',
   '.moe-agent',
 ])
 // 只开放工作区文件类工具，避免工作模式接触 shell / 网络 / 子代理等工具

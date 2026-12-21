@@ -31,10 +31,25 @@ class MoELauncher
             string roaming = Path.Combine(dataDir, "roaming");
             string local = Path.Combine(dataDir, "local");
             string userData = Path.Combine(dataDir, "userdata");
+            // os.homedir() on Windows reads USERPROFILE: redirect it so all ~/.moe-agent
+            // state (server.json, logs, sessions) stays inside this portable package.
+            string home = Path.Combine(dataDir, "home");
             Directory.CreateDirectory(temp);
             Directory.CreateDirectory(roaming);
             Directory.CreateDirectory(local);
             Directory.CreateDirectory(userData);
+            Directory.CreateDirectory(home);
+
+            // Set variables on this process instead of ProcessStartInfo.EnvironmentVariables:
+            // the latter throws when the inherited env has case-only duplicates
+            // (e.g. HTTPS_PROXY and https_proxy). Children inherit our sanitized block.
+            Environment.SetEnvironmentVariable("ELECTRON_RUN_AS_NODE", null);
+            Environment.SetEnvironmentVariable("TEMP", temp);
+            Environment.SetEnvironmentVariable("TMP", temp);
+            Environment.SetEnvironmentVariable("APPDATA", roaming);
+            Environment.SetEnvironmentVariable("LOCALAPPDATA", local);
+            Environment.SetEnvironmentVariable("USERPROFILE", home);
+            Environment.SetEnvironmentVariable("HOME", home);
 
             string extra = JoinArgs(args);
             bool forceNoSandbox =
@@ -94,12 +109,7 @@ class MoELauncher
         psi.WindowStyle = ProcessWindowStyle.Normal;
         psi.Arguments = arguments;
 
-        psi.EnvironmentVariables.Remove("ELECTRON_RUN_AS_NODE");
-        psi.EnvironmentVariables["TEMP"] = temp;
-        psi.EnvironmentVariables["TMP"] = temp;
-        psi.EnvironmentVariables["APPDATA"] = roaming;
-        psi.EnvironmentVariables["LOCALAPPDATA"] = local;
-
+        // Environment is prepared in Main() and inherited by the child.
         Process p = Process.Start(psi);
         if (p == null) return 1;
         // Wait briefly: a sandbox crash exits almost immediately; a healthy app stays alive.

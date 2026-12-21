@@ -1,6 +1,6 @@
 // 工具输出截断（移植 pi harness/utils/truncate.ts 核心，见 TURN-BASED-LOOP.md §7.1）
 // 双限制（行数/字节）谁先到谁生效；UTF-8 安全（按行切分，不产生半个字符）；绝不返回半行
-// 发生截断时全量输出 spill 到 ~/.moe-agent/spill/<uuid>.out，附注给模型完整路径
+// 发生截断时全量输出 spill 到 ~/.moe/spill/<uuid>.out，附注给模型完整路径
 import fs from 'fs'
 import path from 'path'
 import os from 'os'
@@ -10,7 +10,7 @@ export const DEFAULT_MAX_LINES = 2000
 export const DEFAULT_MAX_BYTES = 50_000
 
 export function getSpillDir(): string {
-  return process.env.MOE_SPILL_DIR || path.join(os.homedir(), '.moe-agent', 'spill')
+  return process.env.MOE_SPILL_DIR || path.join(os.homedir(), '.moe', 'spill')
 }
 
 function writeSpill(fullText: string): string {

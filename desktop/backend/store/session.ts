@@ -188,7 +188,7 @@ function expandCompressedFrames(frames: string): SessionEvent[] {
 }
 
 export function sessionsDir(dir?: string): string {
-  return dir || path.join(os.homedir(), '.moe-agent', 'sessions')
+  return dir || path.join(os.homedir(), '.moe', 'sessions')
 }
 
 // 规范新路径：JSONL

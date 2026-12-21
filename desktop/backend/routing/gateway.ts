@@ -2,8 +2,8 @@
 // 暴露 OpenAI Chat Completions 兼容的本地端点（仅监听 127.0.0.1）：
 //   GET  /v1/models
 //   POST /v1/chat/completions
-// 配置存 ~/.moe-agent/routing.json（MOE_ROUTING_PATH 可覆盖，测试用）。
-// 上游真实的 provider/base_url/api_key 来自 ~/.moe-agent/config.json 的 models 条目。
+// 配置存 ~/.moe/routing.json（MOE_ROUTING_PATH 可覆盖，测试用）。
+// 上游真实的 provider/base_url/api_key 来自 ~/.moe/config.json 的 models 条目。
 import crypto from 'crypto'
 import http from 'http'
 import os from 'os'
@@ -224,7 +224,7 @@ export function normalizeRoutingConfig(raw: unknown): RoutingConfig {
 }
 
 function routingConfigPath(): string {
-  return process.env.MOE_ROUTING_PATH || path.join(os.homedir(), '.moe-agent', 'routing.json')
+  return process.env.MOE_ROUTING_PATH || path.join(os.homedir(), '.moe', 'routing.json')
 }
 
 export function loadRoutingConfig(): RoutingConfig {

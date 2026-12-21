@@ -17,6 +17,7 @@ import {
   waitForPipe,
 } from './daemon-service'
 import { getAutoStart, setAutoStart } from './auto-start'
+import { migrateLegacyHome } from '../backend/service-state'
 
 let webView: WebContentsView | null = null
 let win: BrowserWindow | null = null
@@ -144,6 +145,8 @@ function getDaemonJsPath(): string {
 }
 
 async function startDaemon(): Promise<void> {
+  // 旧目录 ~/.moe-agent → ~/.moe（日志/状态文件路径在迁移后再计算）
+  migrateLegacyHome()
   // 后台服务脱离桌面端生命周期：已有同构建 daemon 则复用，否则 detached 启动新进程
   const mode = await ensureDaemonService({
     daemonPath: getDaemonJsPath(),

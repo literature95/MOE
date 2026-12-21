@@ -74,7 +74,7 @@ export function getMcpServer(name: string): McpClient | undefined {
 export function mcpConfigPath(workspace?: string): string | null {
   const candidates = [
     workspace ? path.join(workspace, '.moe', 'mcp.json') : null,
-    path.join(homedir(), '.moe-agent', 'mcp.json'),
+    path.join(homedir(), '.moe', 'mcp.json'),
   ]
   for (const c of candidates) {
     if (c && fs.existsSync(c)) return c
@@ -174,13 +174,13 @@ export function disconnectMcpServer(name: string): void {
   }
 }
 
-/** MCP 配置写入路径：workspace 作用域 → <workspace>/.moe/mcp.json；user 作用域 → ~/.moe-agent/mcp.json */
+/** MCP 配置写入路径：workspace 作用域 → <workspace>/.moe/mcp.json；user 作用域 → ~/.moe/mcp.json */
 export function resolveMcpConfigPath(workspace: string | undefined, scope: 'workspace' | 'user'): string {
   if (scope === 'workspace') {
     if (!workspace) throw new Error('workspace 作用域需要当前工作区路径')
     return path.join(workspace, '.moe', 'mcp.json')
   }
-  return path.join(homedir(), '.moe-agent', 'mcp.json')
+  return path.join(homedir(), '.moe', 'mcp.json')
 }
 
 /** 幂等:每个进程只执行一次(测试可注入 workspace 定位配置) */

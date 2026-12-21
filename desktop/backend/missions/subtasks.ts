@@ -10,7 +10,7 @@ import { appendEvent, listMissions, loadMission, saveMission } from './store'
 import { hasPendingAsk, openDecisionGates, type Mission, type MissionStatus } from './types'
 
 export function getWorktreesDir(): string {
-  return process.env.MOE_WORKTREES_DIR || path.join(os.homedir(), '.moe-agent', 'worktrees')
+  return process.env.MOE_WORKTREES_DIR || path.join(os.homedir(), '.moe', 'worktrees')
 }
 
 export interface SubtaskWorkspace {
@@ -158,7 +158,7 @@ function copyWorkspaceForChild(
 
 /**
  * 为子任务创建隔离工作区：
- * - 父工作区是 git 仓库 → 在 ~/.moe-agent/worktrees/<parent>/<child> 建 git worktree（独立分支 moe/<child>），
+ * - 父工作区是 git 仓库 → 在 ~/.moe/worktrees/<parent>/<child> 建 git worktree（独立分支 moe/<child>），
  *   记录 base ref，共享 node_modules/.cache，复制 .worktreeinclude 列出的 gitignored 文件
  * - 非 git 工作区（或 worktree 创建失败）→ 复制独立目录副本（mode=copy，排除依赖/缓存）
  * - 复制也失败 → 回退共享父工作区（isolated=false，附 warning）

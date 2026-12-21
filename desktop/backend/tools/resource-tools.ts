@@ -1,6 +1,6 @@
 // 资源自给工具：skill_manage（创建/修改/删除自己的技能）、skill_install（从 URL/Git 安装技能，安装前静态扫描）、
 // mcp_install（添加/移除 MCP server 并即时连接注册工具）
-// 技能写入用户技能目录（~/.moe-agent/skills，可用 MOE_USER_SKILLS_DIR 覆盖），与内置 skills/ 合并加载
+// 技能写入用户技能目录（~/.moe/skills，可用 MOE_USER_SKILLS_DIR 覆盖），与内置 skills/ 合并加载
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
@@ -98,7 +98,7 @@ function findUserSkillDir(name: string): string | null {
 export const skillManageTool: ToolDef = {
   name: 'skill_manage',
   description:
-    '管理你自己的技能（写入用户技能目录 ~/.moe-agent/skills，与内置技能合并加载）。' +
+    '管理你自己的技能（写入用户技能目录 ~/.moe/skills，与内置技能合并加载）。' +
     'action=list 列出全部技能；action=create 创建（name、description、content 必填，triggers/allowed_tools/model 可选）；' +
     'action=update 修改已有用户技能（只传要改的字段）；action=delete 删除用户技能。' +
     '创建/修改后自动注册 skill_<name> 工具。',
@@ -511,7 +511,7 @@ export const mcpInstallTool: ToolDef = {
   name: 'mcp_install',
   description:
     '管理 MCP server：action=add（默认）把 server 写入 mcp.json 并立即连接注册工具（name、command 限 npx/uvx/node/python/uv/bunx/deno、args、env 可选）；' +
-    'action=remove 断开并移除；action=list 查看已配置/已连接的 server。scope=user（~/.moe-agent/mcp.json，默认）或 workspace（<工作区>/.moe/mcp.json）。',
+    'action=remove 断开并移除；action=list 查看已配置/已连接的 server。scope=user（~/.moe/mcp.json，默认）或 workspace（<工作区>/.moe/mcp.json）。',
   parameters: {
     type: 'object',
     properties: {

@@ -1,4 +1,4 @@
-// Mission 存储：任务定义 ~/.moe-agent/missions/<id>.json（原子写）+ 事件流 <id>.jsonl（append-only）
+// Mission 存储：任务定义 ~/.moe/missions/<id>.json（原子写）+ 事件流 <id>.jsonl（append-only）
 // 目录可用 MOE_MISSIONS_DIR 覆盖（测试隔离）
 import fs from 'fs'
 import os from 'os'
@@ -33,7 +33,7 @@ import {
   MAX_REPLY_KEEP_CHARS,
 } from './types'
 
-const DEFAULT_DIR = path.join(os.homedir(), '.moe-agent', 'missions')
+const DEFAULT_DIR = path.join(os.homedir(), '.moe', 'missions')
 
 export function getMissionsDir(): string {
   return process.env.MOE_MISSIONS_DIR || DEFAULT_DIR

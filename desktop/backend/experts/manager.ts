@@ -108,7 +108,7 @@ const MAX_MATERIAL_CHARS = 80000
 const MAX_LLM_SOURCE_CHARS = 60000
 
 export function getExpertsDir(): string {
-  return process.env.MOE_EXPERTS_DIR || path.join(os.homedir(), '.moe-agent', 'experts')
+  return process.env.MOE_EXPERTS_DIR || path.join(os.homedir(), '.moe', 'experts')
 }
 
 /** 稳定、可读且无路径风险的专家 id（非 ASCII 名称回退 hash） */

@@ -148,10 +148,10 @@ export function isPlanModeTool(name: string): boolean {
 }
 
 export function getPlansDir(): string {
-  return path.join(os.homedir(), '.moe-agent', 'plans')
+  return path.join(os.homedir(), '.moe', 'plans')
 }
 
-// 默认计划写盘：~/.moe-agent/plans/<sessionId>-<n>.md（n 为会话内计划序号）
+// 默认计划写盘：~/.moe/plans/<sessionId>-<n>.md（n 为会话内计划序号）
 // T2.6：同步回写 state.planFile / state.planContent（压缩器重注入用，避免每次重读盘）
 export function savePlanFile(plan: string, sessionId: string, state: PlanModeState, dir?: string): string {
   const plansDir = dir || getPlansDir()

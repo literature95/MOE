@@ -1,5 +1,5 @@
 // cron 工具集 + 调度器（阶段 3）：cron_create/cron_list/cron_delete
-// 5 段 cron（分 时 日 月 周）；job 持久化 ~/.moe-agent/cron.json；
+// 5 段 cron（分 时 日 月 周）；job 持久化 ~/.moe/cron.json；
 // 调度器每分钟扫描，到期 → executor(prompt)（由 chat.ts 注入，无执行器时跳过）
 import fs from 'fs'
 import os from 'os'
@@ -17,7 +17,7 @@ export interface CronJob {
   createdAt: string
 }
 
-const DEFAULT_STORE = path.join(os.homedir(), '.moe-agent', 'cron.json')
+const DEFAULT_STORE = path.join(os.homedir(), '.moe', 'cron.json')
 const SCAN_INTERVAL_MS = 60_000
 
 // ===== 5 段 cron 匹配 =====

@@ -1,4 +1,4 @@
-// 工作模式历史版本存储：~/.moe-agent/work-history/<pathHash>.json
+// 工作模式历史版本存储：~/.moe/work-history/<pathHash>.json
 // 每个文件保留最近 20 版快照（AI 覆盖前 / 手动保存前 / 恢复前），不污染项目工作区
 import fs from 'fs'
 import os from 'os'
@@ -30,11 +30,11 @@ interface HistoryFile {
 export const WORK_HISTORY_LIMIT = 20
 const MAX_SNAPSHOT_BYTES = 1024 * 1024
 
-let _historyDir = path.join(os.homedir(), '.moe-agent', 'work-history')
+let _historyDir = path.join(os.homedir(), '.moe', 'work-history')
 
 /** 测试重定向历史目录（传 null 恢复默认） */
 export function setWorkHistoryDir(dir: string | null): void {
-  _historyDir = dir || path.join(os.homedir(), '.moe-agent', 'work-history')
+  _historyDir = dir || path.join(os.homedir(), '.moe', 'work-history')
 }
 
 export function getWorkHistoryDir(): string {

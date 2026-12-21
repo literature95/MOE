@@ -1,6 +1,6 @@
 // 后台服务（daemon）生命周期管理：脱离 Electron 窗口常驻，桌面端退出后任务继续跑
-// - 启动前读 ~/.moe-agent/server.json：pid 存活且构建标签一致 → 直接复用（等待管道可连）
-// - 否则结束旧进程并 detached 启动新 daemon（日志写 ~/.moe-agent/logs/daemon.log）
+// - 启动前读 ~/.moe/server.json：pid 存活且构建标签一致 → 直接复用（等待管道可连）
+// - 否则结束旧进程并 detached 启动新 daemon（日志写 ~/.moe/logs/daemon.log）
 // - 看门狗：应用运行期间 daemon 异常退出则 1s 后拉起
 import fs from 'fs'
 import os from 'os'
@@ -92,7 +92,7 @@ export function killPid(pid: number): void {
 
 function openDaemonLog(): number | 'ignore' {
   try {
-    const dir = path.join(os.homedir(), '.moe-agent', 'logs')
+    const dir = path.join(os.homedir(), '.moe', 'logs')
     fs.mkdirSync(dir, { recursive: true })
     const file = path.join(dir, 'daemon.log')
     try {

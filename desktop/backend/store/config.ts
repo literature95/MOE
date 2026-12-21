@@ -1,11 +1,11 @@
 // 配置存储 + 字段级合并：照搬 backend/store/config.py
-// 路径不变：~/.moe-agent/config.json, ~/.moe-agent/roles.json（数据兼容性）
+// 路径不变：~/.moe/config.json, ~/.moe/roles.json（数据兼容性）
 import fs from 'fs'
 import path from 'path'
 import os from 'os'
 import { readJson, writeJson } from './io'
 
-const _DATA_DIR = path.join(os.homedir(), '.moe-agent')
+const _DATA_DIR = path.join(os.homedir(), '.moe')
 const _CONFIG_PATH = path.join(_DATA_DIR, 'config.json')
 const _ROLES_PATH = path.join(_DATA_DIR, 'roles.json')
 

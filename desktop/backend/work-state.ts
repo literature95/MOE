@@ -30,11 +30,11 @@ export interface AnalysisDecision {
   diff?: LineDiff
 }
 
-let _stateDir = path.join(os.homedir(), '.moe-agent', 'work-runs')
+let _stateDir = path.join(os.homedir(), '.moe', 'work-runs')
 
 /** 测试重定向状态目录（传 null 恢复默认） */
 export function setWorkStateDir(dir: string | null): void {
-  _stateDir = dir || path.join(os.homedir(), '.moe-agent', 'work-runs')
+  _stateDir = dir || path.join(os.homedir(), '.moe', 'work-runs')
 }
 
 export function getWorkStateDir(): string {

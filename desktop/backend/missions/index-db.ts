@@ -21,7 +21,7 @@ let sqliteModule: { DatabaseSync: new (file: string) => Db } | null | undefined
 let cached: { dir: string; db: Db } | null = null
 
 function missionsDir(): string {
-  return process.env.MOE_MISSIONS_DIR || path.join(os.homedir(), '.moe-agent', 'missions')
+  return process.env.MOE_MISSIONS_DIR || path.join(os.homedir(), '.moe', 'missions')
 }
 
 function loadSqlite(): { DatabaseSync: new (file: string) => Db } | null {

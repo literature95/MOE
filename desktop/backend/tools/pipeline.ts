@@ -18,7 +18,7 @@ import { getWorkspace } from './workspace'
 
 // T1.1 大输出落盘（对齐 CC toolResultStorage）：
 // - 阈值：未声明 maxResultSizeChars 的工具默认 50_000 字符
-// - 位置：工作区内 .moe-agent/tool-results/（read_file 可直接读回）；无工作区时回退系统临时目录
+// - 位置：工作区内 .moe/tool-results/（read_file 可直接读回）；无工作区时回退系统临时目录
 // - 文件名：按 toolCallId 命名，同一工具调用的重放（压缩/恢复）不重复写盘，prompt cache 前缀稳定
 // - 指针格式：<persisted-output> 标记 + 全量路径 + 预览（2000 字符）+ hasMore 后缀
 export const DEFAULT_MAX_RESULT_SIZE_CHARS = 50_000
@@ -27,7 +27,7 @@ const PREVIEW_SIZE_CHARS = 2000
 export function persistToolResult(toolCallId: string, toolName: string, result: string): string {
   const workspace = getWorkspace()
   const dir = workspace
-    ? path.join(workspace, '.moe-agent', 'tool-results')
+    ? path.join(workspace, '.moe', 'tool-results')
     : path.join(os.tmpdir(), 'moe-persisted')
   try {
     fs.mkdirSync(dir, { recursive: true })

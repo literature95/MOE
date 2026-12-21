@@ -13,7 +13,7 @@ interface SessionFileView {
   activeTurn: { messages?: ChatMessage[] } | null
 }
 
-const _SESSIONS_DIR = path.join(os.homedir(), '.moe-agent', 'sessions')
+const _SESSIONS_DIR = path.join(os.homedir(), '.moe', 'sessions')
 
 export interface SearchHit {
   sessionId: string
@@ -145,7 +145,7 @@ function countMatches(text: string, queryLower: string): number {
 /**
  * 全文搜索：遍历会话目录，懒加载索引 + 子串匹配。
  * query 为空/单字符返回空结果（避免噪声）；limit≤0 返回全部命中。
- * dir 可注入（测试用临时目录），默认 ~/.moe-agent/sessions。
+ * dir 可注入（测试用临时目录），默认 ~/.moe/sessions。
  */
 export function searchSessions(query: string, limit = 20, dir?: string): SearchHit[] {
   const q = (query || '').trim()

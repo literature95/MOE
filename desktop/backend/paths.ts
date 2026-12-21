@@ -50,5 +50,5 @@ export function getSkillsDir(): string {
  * MOE_USER_SKILLS_DIR 可覆盖（测试隔离）。
  */
 export function getUserSkillsDir(): string {
-  return process.env.MOE_USER_SKILLS_DIR || path.join(os.homedir(), '.moe-agent', 'skills')
+  return process.env.MOE_USER_SKILLS_DIR || path.join(os.homedir(), '.moe', 'skills')
 }

@@ -1,5 +1,5 @@
 // 会话记忆存储：照搬 backend/store/memory.py
-// 路径不变：~/.moe-agent/sessions/<sessionId>（T2.5：新会话为 <id>.jsonl append-only，旧 <id>.json 兼容）
+// 路径不变：~/.moe/sessions/<sessionId>（T2.5：新会话为 <id>.jsonl append-only，旧 <id>.json 兼容）
 import fs from 'fs'
 import path from 'path'
 import os from 'os'
@@ -9,7 +9,7 @@ import type { SessionUsage } from '../models/usage'
 import type { SessionUsageSummary } from '../types'
 
 const _MAX_BYTES = 1_048_576 // 1MB
-const _SESSIONS_DIR = path.join(os.homedir(), '.moe-agent', 'sessions')
+const _SESSIONS_DIR = path.join(os.homedir(), '.moe', 'sessions')
 
 export interface ChatMessage {
   role: string

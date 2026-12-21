@@ -1,5 +1,5 @@
 // 阶段 1 验证脚本：测试各模块基本功能
-// 用临时目录避免污染真实 ~/.moe-agent 数据
+// 用临时目录避免污染真实 ~/.moe 数据
 import fs from 'fs'
 import path from 'path'
 import os from 'os'
@@ -1248,8 +1248,8 @@ async function main(): Promise<void> {
   const wbTool = permTools({ name: 'write_file' })
   assert(isBypassImmune(wbTool, { file_path: '.git/config' }), '写 .git 内部识别为免疫')
   assert(
-    isBypassImmune(wbTool, { file_path: 'a/b/.moe-agent/x.json' }),
-    '任意层级 .moe-agent 识别为免疫'
+    isBypassImmune(wbTool, { file_path: 'a/b/.moe/x.json' }),
+    '任意层级 .moe 识别为免疫'
   )
   assert(!isBypassImmune(wbTool, { file_path: 'src/app.ts' }), '普通工作区文件非免疫')
   assert(!isBypassImmune(bashTool, { command: 'git push' }), '命令工具（无路径）非免疫')
@@ -2223,7 +2223,7 @@ async function main(): Promise<void> {
     '落盘指针格式：标记 + 全量字符数 + 预览截断后缀'
   )
   const refMatch = /saved to: ([^\n]+)/.exec(pf1.result)
-  assert(!!refMatch && refMatch[1].startsWith('.moe-agent/tool-results/'), '指针为工作区内相对路径')
+  assert(!!refMatch && refMatch[1].startsWith('.moe/tool-results/'), '指针为工作区内相对路径')
   const persistedFull = path.join(bigWorkDir, refMatch![1].replace(/\//g, path.sep))
   assert(
     fs.existsSync(persistedFull) && fs.readFileSync(persistedFull, 'utf-8') === bigResult,
