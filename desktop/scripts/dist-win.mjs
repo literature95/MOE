@@ -28,7 +28,7 @@ function ensureSigningCert() {
   }
   if (process.platform !== 'win32') return
 
-  const certDir = path.join(os.homedir(), '.moe-agent', 'certs')
+  const certDir = path.join(os.homedir(), '.moe', 'certs')
   fs.mkdirSync(certDir, { recursive: true })
   const pfx = path.join(certDir, 'moe-dev-signing.pfx')
   const cer = path.join(certDir, 'moe-dev-signing.cer')

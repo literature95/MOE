@@ -28,6 +28,7 @@ import { SessionRestore } from '../components/chat/SessionRestore'
 import WorkModePage from './WorkModePage'
 import ExpertPage from './ExpertPage'
 import CollabPage from './CollabPage'
+import ModelPage from './ModelPage'
 
 // 流式输出期间父组件每帧都会重渲染：面板组件用 memo 隔离，避免文件树/网页/设置面板跟着逐帧重绘
 const MemoEnvironmentPanel = memo(EnvironmentPanel)
@@ -73,7 +74,7 @@ export default function ChatPage() {
   const store = useStore()
   const { config, setConfig, messages, streaming, resetMessages } = store
 
-  const [mode, setMode] = useState<'chat' | 'work' | 'expert' | 'collab'>('chat')
+  const [mode, setMode] = useState<'chat' | 'work' | 'expert' | 'model' | 'collab'>('chat')
   const [leftOpen, setLeftOpen] = useState(false)
   const [rightOpen, setRightOpen] = useState(false)
   const [workOpen, setWorkOpen] = useState(false)
@@ -438,6 +439,7 @@ export default function ChatPage() {
             ['chat', '对话'],
             ['work', '工作'],
             ['expert', '专家'],
+            ['model', '模型'],
             ['collab', '协作'],
           ] as const
         ).map(([key, label]) => (
@@ -685,6 +687,7 @@ export default function ChatPage() {
         </div>
         <WorkModePage config={config} setConfig={setConfig} visible={mode === 'work'} />
         <ExpertPage config={config} visible={mode === 'expert'} />
+        <ModelPage config={config} setConfig={setConfig} visible={mode === 'model'} />
         <CollabPage config={config} visible={mode === 'collab'} />
         {mode === 'chat' && rightOpen && (
           <MemoSettingsPanel

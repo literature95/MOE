@@ -15,7 +15,10 @@ desktop/.tmp-build/
 _verify_*
 .verify/
 
-# 工作区内运行时产物（工具大输出落盘 .moe-agent/tool-results/）
+# 工作区内运行时产物（工具大输出落盘 .moe/tool-results/）
+.moe/
+desktop/.moe/
+# 旧目录名兼容（首次启动会从 ~/.moe-agent 迁移到 ~/.moe）
 .moe-agent/
 desktop/.moe-agent/
 
@@ -24,3 +27,6 @@ desktop/.moe-agent/
 
 # 打包时由 scripts/build-launcher.mjs 生成的 C# 启动包装器
 desktop/resources/MoE-Launcher.exe
+
+# 本地工作记忆 / 会话数据（不进版本库）
+.workbuddy-ai/

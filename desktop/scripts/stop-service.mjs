@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 停止后台常驻 daemon（读取 ~/.moe-agent/server.json 中的 pid 并结束进程、清理状态文件）
+// 停止后台常驻 daemon（读取 ~/.moe/server.json 中的 pid 并结束进程、清理状态文件）
 // 用法：npm run service:stop   （MOE_SERVICE_STATE_PATH 可覆盖状态文件路径）
 import fs from 'fs'
 import os from 'os'
@@ -7,7 +7,7 @@ import path from 'path'
 import { spawnSync } from 'child_process'
 
 const statePath =
-  process.env.MOE_SERVICE_STATE_PATH || path.join(os.homedir(), '.moe-agent', 'server.json')
+  process.env.MOE_SERVICE_STATE_PATH || path.join(os.homedir(), '.moe', 'server.json')
 
 if (!fs.existsSync(statePath)) {
   console.log('没有找到后台服务状态文件，服务可能未在运行：', statePath)
