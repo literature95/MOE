@@ -147,6 +147,7 @@ Layer 9  store/session.ts    JSONL append-only 会话存储 + turn 级 save poin
 - **任务内自管理工具**（`tools/mission-tools.ts`）：`mission_create`（对话里开任务，任务运行中过滤防嵌套）、`mission_update`（追加验收项 `add_subgoal` / 写跨轮游标 `set_notepad` / 登记交付物 `add_artifact` / 改验收说明 / 记录里程碑 `add_milestone` / 写长期记忆 `set_memory`·撤销整理 `undo_memory` / 管理事件触发规则 `add_trigger`·`remove_trigger`）、`mission_spawn`（把目标拆成多个并行子 Agent，支持按子任务覆盖 `base_ref`/`model`/`temperature`，见下）、`mission_report`（子 Agent 结构化回执：`outcome=succeeded|failed` + `summary` + `files`，新回执覆盖旧回执）、`mission_ask`（子任务向父任务提问，可带选项、默认阻塞）、`mission_answer`（父任务回答子任务提问，可 `deny` + `reason` 给替代做法）、`mission_gate`（决策门：`create` 阻塞自己等待裁决 / `resolve` 裁决，首个裁决生效，重复不同答案报 `answer_conflict`）、`resource_request`（向用户升级）。任务运行时 `ask_user`/`cron_*`/plan/`mission_create` 不可用；工具对任务的改动在轮末重新读取合并，不会被运行态回写覆盖。
 - **资源自给（M3）**（`tools/resource-tools.ts`）：专家在任务/对话里可自己补齐能力，不必事事问用户——`skill_manage`（`list/create/update/delete` 管理用户技能，写 `~/.moe/skills/<name>/SKILL.md`，`MOE_USER_SKILLS_DIR` 可覆盖；创建/修改后自动注册 `skill_<name>` 工具）；`skill_install`（从 Git 仓库浅克隆或直接抓取 `SKILL.md` 直链安装到用户技能目录，仅允许 `http(s)://`/`git@`/`ssh://`；安装前静态扫描：可执行文件/符号链接/`curl|sh`/`iex`/PowerShell 编码命令/base64 管道执行/`rm -rf /` 判高风险直接拒绝，`child_process`/读取凭据环境变量判中风险提示；上限 300 文件 / 5MB，默认不覆盖同名技能，`overwrite=true` 才替换）；`mcp_install`（`add/remove/list` 把 MCP server 写入 `~/.moe/mcp.json` 或 `<工作区>/.moe/mcp.json` 并立即连接注册 `mcp-<name>-*` 工具，启动命令限 `npx/uvx/node/python/python3/uv/bunx/deno`）。用户技能目录与内置 `skills/` 合并加载（同名用户覆盖内置），聊天触发、专家内化、`/api/skills` 与 `skill_*` 工具均生效。
 - **入站 webhook 触发任务**（M2 尾巴）：`POST /api/missions/:id/trigger`（body `{ event?, payload?, source? }`）与通用 `POST /api/webhook`（body `{ mission_id, event?, payload?, source? }`）——记录 `trigger` 事件、把事件写入 `notepad.pending_trigger` 并把 `nextRunAt` 拉到当前时间，由调度器下一 tick 立即跑一轮；本轮提示词自动附带「外部事件触发」块（事件名/来源/时间/载荷），消费后清除避免重复。仅 `active`（或正在 `running`）任务可触发，`paused/draft/blocked/needs_user/done` 返回 `ok:false` 并提示先 `activate/resume`。
+- **内置 OCR（Xiaomi-OCR-0）**（`tools/ocr.ts`）：借鉴官方 `Xiaomi-OCR-0` 仓库的 MCP 实现，把提示词（整页 Markdown / OTSL 表格 / LaTeX 公式）、解码参数（`temperature=0`、`top_p=0.8`、`repetition_penalty=1`、`enable_thinking=false`）、Ollama 非思考模板与**仅本机回环端点**约束移植为 MoE 原生工具：`ocr_status`（连通性 + 安装提示）、`ocr_image`、`ocr_kie`、`ocr_vqa`；推理由本机 SGLang / vLLM（`http://127.0.0.1:8000/v1`）或 Ollama（`longwayxu/xiaomi-ocr-0:bf16`，约 1.8GB）提供，图片不上传云端。设置 → OCR 可配置端点/模型/输出上限并直接上传图片识别；模型未启动时工具返回安装命令，不影响其他功能。配置持久化于 `~/.moe/ocr.json`（`MOE_OCR_BASE_URL` / `MOE_OCR_MODEL` / `MOE_OCR_BACKEND` / `MOE_OCR_MAX_TOKENS` 可覆盖）。
 - **存储**（`backend/missions/store.ts` + `index-db.ts`）：`~/.moe/missions/<id>.json`（原子写，唯一真相源）+ `<id>.jsonl`（append-only 事件流：`status/turn_start/tool/turn_end/gate/verdict/escalation/artifact/spawn/milestone/notify/permission/trigger/error/report/ask/decision/memory/suggestion/workspace`）；`MOE_MISSIONS_DIR` 可覆盖目录。Node 22 的 `node:sqlite` 可用时同步维护 `<missionsDir>/missions.sqlite` 镜像（`missions`/`mission_events` 表），`GET /api/missions/stats` 读索引统计、`POST /api/missions/reindex` 从 JSON 全量重建；不可用（Electron 内置 Node 20）或 `MOE_MISSIONS_SQLITE=0` 时自动降级按 JSON 统计。
 - **多 Agent 协作契约（仿 Orca）**（`backend/missions/coordination.ts` + `prompts.ts`）：子任务系统提示注入 `WORKER_CONTRACT`（结束前必须 `mission_report`、需要拍板用 `mission_ask`、关键决策建 `mission_gate`），派生子任务的父任务注入 `COORDINATOR_CONTRACT`（用 `mission_answer` / `mission_gate resolve` 处理子任务请求，汇总以回执为准）；提示中带 `mission contract v2` 版本号，`GET /api/missions/guide` 返回同版本的中文协作指南（工具语义、事件类型、触发规则）。子任务 blocking 提问或决策门待裁决时进入 `waiting` 并**立即唤醒父任务**（不必等其他兄弟子任务），父任务回答/裁决后子任务自动恢复；根任务的决策门进入 `needs_user` 等用户裁决（`POST /api/missions/:id/gates/resolve`），子任务提问也可由用户通过 `POST /api/missions/:id/ask-answer` 回答。
 - **记忆分层与只读巡检**（`memory.ts` + `lookaround.ts`）：任务记忆分 `persona`（人设与约束）与 `notes`（事实/偏好/教训），临时进度仍写 `notepad`；`POST /api/missions/:id/memory/upkeep` 让模型归并去重，整理前把旧值存入 `memory.previous` 快照，`POST /api/missions/:id/memory/undo` 可撤销；`POST /api/missions/:id/lookaround` 只读巡检（不调用工具、不改工作区）生成最多 3 条下一步建议写入 `suggestions`，可采纳（转 `subgoal`）或忽略；daemon 启动 `startMissionMaintenance()` 定时执行（默认每小时，`MOE_MISSION_MAINTENANCE_MS` 可调；记忆整理到期条件为脏且距上次 ≥12 小时，巡检间隔 4 小时，启动 2 分钟后补跑一次）。
@@ -546,7 +547,7 @@ function configureDispatcher(config?: {
 - **供应链硬化**（对齐 Pi 工程纪律）：直接依赖全部精确锁定（`.npmrc` `save-exact=true`，无 `^`/`~`）；`package-lock.json` 是依赖事实基准；`.npmrc` 另设 `min-release-age=2` 拒绝解析"同日发布"的依赖（npm 11 会提示 Unknown config 属正常，行为仍生效）
 - **lockfile 闸门**：暂存 `package-lock.json` 提交时若无 `MOE_ALLOW_LOCKFILE_CHANGE=1` 环境变量则直接拒绝，依赖变更必须有意识提交
 - **hooks 换行**：`.gitattributes` 强制钩子脚本 LF（`eol=lf`），防止 Windows 检出 CRLF 破坏 `/bin/sh`
-- 仓库已配置版本化 pre-commit 钩子（`desktop/scripts/hooks/pre-commit`），提交前自动执行 `check:lockfile` + `check:providers`（seed 与生成产物一致性）+ `build:backend` + 全量测试套件（`test.js` 920 断言 + `verify-tools.js` 341 断言，共 1261）+ `check-baselines`（棘轮基线：最大文件行数/超 800 行文件数/any 数/missions 模块 process.env 直读次数只许下降，P2 工程质量）+ `check-readme-numbers`（文档断言数门禁，P1-5）
+- 仓库已配置版本化 pre-commit 钩子（`desktop/scripts/hooks/pre-commit`），提交前自动执行 `check:lockfile` + `check:providers`（seed 与生成产物一致性）+ `build:backend` + 全量测试套件（`test.js` 930 断言 + `verify-tools.js` 361 断言，共 1291）+ `check-baselines`（棘轮基线：最大文件行数/超 800 行文件数/any 数/missions 模块 process.env 直读次数只许下降，P2 工程质量）+ `check-readme-numbers`（文档断言数门禁，P1-5）
 - 启用方式（克隆后、仓库根目录执行一次）：`git config core.hooksPath desktop/scripts/hooks`
 - 目的：杜绝修订记录"全绿"声明与实际测试结果脱节（历史教训见 TURN-BASED-LOOP.md §20 "修复"行）
 
@@ -711,7 +712,7 @@ desktop/
 │   │   ├── notify.ts       # webhook 通知（MOE_MISSION_WEBHOOK / config.missionWebhookUrl）
 │   │   ├── runner.ts       # MissionRunner：跑一轮 → gate → judge → 状态/续跑/升级 + 状态控制 API
 │   │   └── scheduler.ts    # 无人值守调度器（tick 扫描到期任务，并发上限默认 4 可配，任务级 inFlight 防重入）
-│   ├── tools/                  # 内置工具集（registry 注册 44 个：含任务 4 工具，技能工具随目录动态；见 §11）
+│   ├── tools/                  # 内置工具集（registry 注册 52 个：含任务 4 工具、OCR 4 工具，技能工具随目录动态；见 §11）
 │   │   ├── registry.ts         # 工具注册表（registerTool 动态注册 + getAllTools 门控装配）
 │   │   ├── pipeline.ts         # prepare→execute→finalize 管道 + 大输出落盘
 │   │   ├── workspace.ts        # write_file / edit_file（路径校验 + mtime 陈旧拒绝 + diff）
@@ -727,6 +728,7 @@ desktop/
 │   │   ├── git-tools.ts        # git_status / git_diff / git_log / git_commit
 │   │   ├── notebook-edit.ts    # .ipynb 编辑（replace/insert/delete）
 │   │   ├── screenshot.ts       # 截屏（主屏 / headless url）
+│   │   ├── ocr.ts              # 内置 OCR（Xiaomi-OCR-0 本地推理，提示词/参数移植官方 MCP，回环端点限制）
 │   │   ├── tasks.ts            # task_create/get/list/update/stop（~/.moe/tasks.json）
 │   │   ├── cron.ts             # cron_create/list/delete + 调度器
 │   │   ├── mission-tools.ts    # mission_create / mission_update / mission_spawn / mission_report / mission_ask / mission_answer / mission_gate / resource_request（自治任务工具）
@@ -752,8 +754,8 @@ desktop/
 │       ├── options.ts
 │       └── LICENSE
 ├── tests/                  # 后端测试（tsc 编译到 dist/tests/；源码通过 ../backend 导入）
-│   ├── test.ts             # 后端冒烟测试脚本（920 断言，含多 Agent 并行编排与 worker 合同/决策门、worktree 卫生、记忆维护与只读巡检、事件触发自动化、SQLite 索引镜像与契约指南、daemon 端点所有权、工作模式、文件夹引用、文件树重命名/删除、专家评测、本地路由、模型自管上下文、主对话重试、自治任务目标内核与后台服务/token 鉴权、资源自给工具、入站 webhook 触发、Web 面板静态托管、消息网关测试）
-│   └── verify-tools.ts     # 工具适配验证脚本（341 断言：元数据一致性 + 动态注册 + 落盘 + MCP 端到端）
+│   ├── test.ts             # 后端冒烟测试脚本（930 断言，含多 Agent 并行编排与 worker 合同/决策门、worktree 卫生、记忆维护与只读巡检、事件触发自动化、SQLite 索引镜像与契约指南、daemon 端点所有权、工作模式、文件夹引用、文件树重命名/删除、专家评测、本地路由、模型自管上下文、主对话重试、自治任务目标内核与后台服务/token 鉴权、资源自给工具、入站 webhook 触发、Web 面板静态托管、消息网关测试）
+│   └── verify-tools.ts     # 工具适配验证脚本（361 断言：元数据一致性 + 动态注册 + 落盘 + MCP 端到端）
 ├── dist/                   # 编译产物（gitignore）：dist/backend/ + dist/tests/ + dist/electron/（tsc -b，含 .js + .d.ts）+ index.html + assets/（vite build）
 ├── dist-package/            # 打包产物（gitignore）：MoE-Setup-<ver>.exe + win-unpacked/（免安装版）
 ├── logs/                    # 本地运行/构建日志归档（gitignore）

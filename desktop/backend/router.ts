@@ -420,6 +420,53 @@ async function dispatch(req: DispatchRequest): Promise<DispatchResult> {
     return { status: 200, data: getMcpStatus(cfg.workspace || undefined) }
   }
 
+  // ===== 内置 OCR（Xiaomi-OCR-0，仅本机推理）=====
+  if (p === '/api/ocr/config' && method === 'GET') {
+    const { loadOcrConfig } = require('./tools/ocr') as typeof import('./tools/ocr')
+    return { status: 200, data: loadOcrConfig() }
+  }
+  if (p === '/api/ocr/config' && method === 'PUT') {
+    const { saveOcrConfig } = require('./tools/ocr') as typeof import('./tools/ocr')
+    const b = body as Record<string, unknown>
+    return {
+      status: 200,
+      data: saveOcrConfig({
+        baseUrl: b.baseUrl === undefined ? undefined : String(b.baseUrl),
+        model: b.model === undefined ? undefined : String(b.model),
+        backend: b.backend === 'ollama' ? 'ollama' : 'openai',
+        maxTokens: b.maxTokens === undefined ? undefined : Number(b.maxTokens),
+        temperature: b.temperature === undefined ? undefined : Number(b.temperature),
+      }),
+    }
+  }
+  if (p === '/api/ocr/status' && method === 'GET') {
+    const { probeOcrStatus } = require('./tools/ocr') as typeof import('./tools/ocr')
+    return { status: 200, data: await probeOcrStatus() }
+  }
+  if (p === '/api/ocr' && method === 'POST') {
+    const { runOcr } = require('./tools/ocr') as typeof import('./tools/ocr')
+    const b = body as Record<string, unknown>
+    try {
+      const data = await runOcr(
+        {
+          image_path: b.image_path === undefined ? undefined : String(b.image_path),
+          image_base64: b.image_base64 === undefined ? undefined : String(b.image_base64),
+          image_url: b.image_url === undefined ? undefined : String(b.image_url),
+        },
+        String(b.task || 'page'),
+        {
+          question: b.question === undefined ? undefined : String(b.question),
+          fields: Array.isArray(b.fields) ? b.fields.map(String) : undefined,
+          prompt: b.prompt === undefined ? undefined : String(b.prompt),
+          maxTokens: b.max_tokens === undefined ? undefined : Number(b.max_tokens),
+        }
+      )
+      return { status: 200, data }
+    } catch (e) {
+      return { status: 200, data: { error: (e as Error).message || String(e) } }
+    }
+  }
+
   // ===== 配置 =====
   if (p === '/api/config' && method === 'GET') {
     return { status: 200, data: loadConfig() }

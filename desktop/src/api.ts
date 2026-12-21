@@ -251,7 +251,7 @@ async function fetchWithRetry(input: string, init?: RequestInit, retries = 2) {
 
 type Query = Record<string, string>
 
-async function request<T>(
+export async function request<T>(
   method: string,
   urlPath: string,
   opts: { query?: Query; body?: unknown; keepalive?: boolean } = {}

@@ -58,6 +58,19 @@ import {
   getSessionUsage,
 } from '../backend/models/usage'
 import { getLLM, toOpenAIWireMessages } from '../backend/models/llm'
+import {
+  assertLoopbackUrl,
+  buildOcrPayload,
+  buildOllamaPrompt,
+  detectMime,
+  getOcrConfigPath,
+  loadOcrConfig,
+  saveOcrConfig,
+  probeOcrStatus,
+  runOcr,
+  OCR_PROMPTS,
+  DEFAULT_OCR_CONFIG,
+} from '../backend/tools/ocr'
 import type { LLMUsage, LLMMessage } from '../backend/models/llm'
 import { saveSessionUsage } from '../backend/store/session'
 import { searchSessions, clearSearchIndex } from '../backend/store/search'
@@ -8950,6 +8963,69 @@ async function main(): Promise<void> {
       assert(l3.ok, '端点：旧端点已死时新实例原子接管')
       await new Promise<void>((res) => s3.close(() => res()))
     }
+  }
+
+  // 内置 OCR：Xiaomi-OCR-0 本地接入（纯函数 + 配置落盘，不发网络请求）
+  {
+    assertLoopbackUrl('http://127.0.0.1:8000/v1')
+    assertLoopbackUrl('http://localhost:11434/v1')
+    let rejected = false
+    try {
+      assertLoopbackUrl('https://ocr.example.com/v1')
+    } catch {
+      rejected = true
+    }
+    assert(rejected, 'OCR：拒绝非回环推理端点')
+    const payload = buildOcrPayload(
+      'aGVsbG8=',
+      'image/png',
+      OCR_PROMPTS.document,
+      DEFAULT_OCR_CONFIG,
+      4096
+    )
+    const msg = (payload.messages as Array<Record<string, unknown>>)[0]
+    const parts = msg.content as Array<Record<string, unknown>>
+    assert(
+      (parts[0].image_url as { url: string }).url === 'data:image/png;base64,aGVsbG8=' &&
+        (payload.chat_template_kwargs as Record<string, boolean>).enable_thinking === false,
+      'OCR：OpenAI 兼容请求体含 data URL 且关闭 thinking'
+    )
+    assert(OCR_PROMPTS.document.includes('OTSL') && OCR_PROMPTS.formula.includes('LATEX'), 'OCR：官方提示词完整')
+    const ollama = buildOllamaPrompt('read text')
+    assert(ollama.includes('[img-0]') && ollama.includes('<think>'), 'OCR：Ollama 非思考模板完整')
+    assert(
+      detectMime(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) === 'image/png' &&
+        detectMime(Buffer.from([0xff, 0xd8, 0xff, 0xe0])) === 'image/jpeg',
+      'OCR：识别 PNG/JPEG MIME'
+    )
+    const names = getAllTools().map((t) => t.name)
+    assert(
+      ['ocr_status', 'ocr_image', 'ocr_kie', 'ocr_vqa'].every((n) => names.includes(n)),
+      'OCR：四个内置工具已注册'
+    )
+    const prevPath = process.env.MOE_OCR_CONFIG_PATH
+    const prevBase = process.env.MOE_OCR_BASE_URL
+    try {
+      process.env.MOE_OCR_CONFIG_PATH = path.join(tmpDir, 'ocr.json')
+      delete process.env.MOE_OCR_BASE_URL
+      const saved = saveOcrConfig({ baseUrl: 'http://127.0.0.1:8765/v1', model: 'test-ocr' })
+      assert(getOcrConfigPath() === path.join(tmpDir, 'ocr.json') && saved.model === 'test-ocr', 'OCR：配置可持久化')
+      assert(loadOcrConfig().baseUrl === 'http://127.0.0.1:8765/v1', 'OCR：配置可回读')
+    } finally {
+      if (prevPath === undefined) delete process.env.MOE_OCR_CONFIG_PATH
+      else process.env.MOE_OCR_CONFIG_PATH = prevPath
+      if (prevBase === undefined) delete process.env.MOE_OCR_BASE_URL
+      else process.env.MOE_OCR_BASE_URL = prevBase
+    }
+    let noSource = false
+    try {
+      await runOcr({}, 'page')
+    } catch (e) {
+      noSource = String((e as Error).message).includes('image_path')
+    }
+    assert(noSource, 'OCR：缺少图片来源时给出明确错误')
+    const status = await probeOcrStatus()
+    assert(typeof status.reachable === 'boolean' && status.hint.length > 0, 'OCR：未启动服务时给出安装提示')
   }
 
   // 清理（先关闭 SQLite 索引连接，避免 Windows 上文件被占用无法删除临时目录）

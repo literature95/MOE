@@ -7,6 +7,7 @@ import { McpTab } from './McpTab'
 import { PermissionTab } from './PermissionTab'
 import { ContextTab } from './ContextTab'
 import { RoutingTab } from './RoutingTab'
+import { OcrTab } from './OcrTab'
 import { type AppConfig } from '../../store'
 import { type Skill } from '../../api'
 
@@ -19,7 +20,7 @@ export interface SettingsPanelProps {
 
 export function SettingsPanel({ config, setConfig, skills, onClose }: SettingsPanelProps) {
   const [activeTab, setActiveTab] = useState<
-    'model' | 'role' | 'memory' | 'skill' | 'mcp' | 'permission' | 'context' | 'routing'
+    'model' | 'role' | 'memory' | 'skill' | 'mcp' | 'permission' | 'context' | 'routing' | 'ocr'
   >('model')
 
   // 可拖拽宽度：左侧拖拽手柄自由调节面板宽度（不限制最大；仅保留极小下界防止面板拖消失）
@@ -109,6 +110,7 @@ export function SettingsPanel({ config, setConfig, skills, onClose }: SettingsPa
                 'mcp',
                 'context',
                 'routing',
+                'ocr',
               ] as const
             ).map((tab) => (
               <button
@@ -130,6 +132,7 @@ export function SettingsPanel({ config, setConfig, skills, onClose }: SettingsPa
                     mcp: 'MCP',
                     context: '上下文',
                     routing: '路由',
+                    ocr: 'OCR',
                   }[tab]
                 }
               </button>
@@ -146,6 +149,7 @@ export function SettingsPanel({ config, setConfig, skills, onClose }: SettingsPa
           {activeTab === 'mcp' && <McpTab />}
           {activeTab === 'context' && <ContextTab config={config} setConfig={setConfig} />}
           {activeTab === 'routing' && <RoutingTab config={config} setConfig={setConfig} />}
+          {activeTab === 'ocr' && <OcrTab />}
         </div>
       </div>
     </div>

@@ -43,7 +43,7 @@ export function McpTab() {
             <span className="font-mono">{status.config_path}</span>
           ) : (
             <span style={{ color: 'var(--text-tertiary)' }}>
-              未找到配置文件（.moe/mcp.json 或 ~/.moe-agent/mcp.json）
+              未找到配置文件（.moe/mcp.json 或 ~/.moe/mcp.json）
             </span>
           )}
         </div>

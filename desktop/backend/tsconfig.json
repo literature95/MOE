@@ -71,6 +71,7 @@
     "tools/memdir-tools.ts",
     "tools/mission-tools.ts",
     "tools/resource-tools.ts",
+    "tools/ocr.ts",
     "store/memdir.ts",
     "forked-agent.ts"
   ],
