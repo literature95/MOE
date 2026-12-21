@@ -6,12 +6,26 @@ import path from 'path'
 import { randomUUID } from 'crypto'
 import { readJson, writeJson, sanitizeSessionId } from '../store/io'
 import {
+  indexEvent,
+  indexMission,
+  queryMissionIndexStats,
+  removeMissionIndex,
+  clearMissionIndex,
+  isMissionIndexAvailable,
+} from './index-db'
+import {
   normalizeAcceptance,
+  normalizeAsk,
   normalizeBudget,
+  normalizeDecisionGates,
+  normalizeMemory,
   normalizeMilestones,
   normalizeNotepad,
+  normalizeReport,
   normalizeSchedule,
+  normalizeSuggestions,
   normalizeTier,
+  normalizeTriggers,
   type Mission,
   type MissionEvent,
   type MissionLLM,
@@ -42,6 +56,13 @@ function safeLoad(id: string): Mission | null {
   if (!fs.existsSync(f)) return null
   const raw = readJson<Mission | null>(f, null)
   if (!raw || typeof raw !== 'object' || !raw.id) return null
+  // 兼容旧 JSON：新字段缺省补齐/归一化（不回写磁盘，保存时自然落盘）
+  if (raw.report !== undefined) raw.report = normalizeReport(raw.report)
+  if (raw.ask !== undefined) raw.ask = normalizeAsk(raw.ask)
+  raw.decisionGates = normalizeDecisionGates(raw.decisionGates) || []
+  if (raw.memory !== undefined) raw.memory = normalizeMemory(raw.memory)
+  raw.suggestions = normalizeSuggestions(raw.suggestions) || []
+  raw.triggers = normalizeTriggers(raw.triggers) || []
   return raw
 }
 
@@ -53,6 +74,7 @@ export function loadMission(id: string): Mission | null {
 export function saveMission(m: Mission): void {
   m.updatedAt = new Date().toISOString()
   writeJson(missionFile(m.id), m)
+  indexMission(m)
 }
 
 export function deleteMission(id: string): boolean {
@@ -72,6 +94,7 @@ export function deleteMission(id: string): boolean {
   } catch (_e) {
     /* 忽略 */
   }
+  removeMissionIndex(id)
   return removed
 }
 
@@ -91,12 +114,14 @@ export function listMissions(): Mission[] {
 export function appendEvent(id: string, event: MissionEvent): void {
   const dir = getMissionsDir()
   fs.mkdirSync(dir, { recursive: true })
-  const line = JSON.stringify({ at: new Date().toISOString(), ...event }) + '\n'
+  const full: MissionEvent = { at: new Date().toISOString(), ...event }
+  const line = JSON.stringify(full) + '\n'
   try {
     fs.appendFileSync(eventsFile(id), line, 'utf-8')
   } catch (_e) {
     /* 事件流失败不影响主流程 */
   }
+  indexEvent(id, full)
 }
 
 export function readEvents(id: string, limit?: number): MissionEvent[] {
@@ -135,6 +160,8 @@ export interface CreateMissionInput {
   llm?: MissionLLM
   subgoals?: string[]
   milestones?: unknown
+  memory?: unknown
+  triggers?: unknown
   /** 创建后直接激活（默认 true；draft=true 时仅保存为草稿） */
   draft?: boolean
 }
@@ -162,6 +189,10 @@ export function createMission(input: CreateMissionInput): Mission {
     subgoals: Array.isArray(input.subgoals) ? input.subgoals.map(String) : [],
     milestones: normalizeMilestones(input.milestones),
     artifacts: [],
+    decisionGates: [],
+    memory: normalizeMemory(input.memory),
+    suggestions: [],
+    triggers: normalizeTriggers(input.triggers) || [],
     notepad: {},
     createdAt: now,
     updatedAt: now,
@@ -194,6 +225,8 @@ export interface UpdateMissionPatch {
   llm?: MissionLLM | null
   subgoals?: string[]
   milestones?: unknown
+  memory?: unknown
+  triggers?: unknown
   notepad?: Record<string, string>
   artifacts?: string[]
 }
@@ -228,10 +261,56 @@ export function updateMission(id: string, patch: UpdateMissionPatch): Mission | 
   if (patch.llm !== undefined) m.llm = patch.llm || undefined
   if (patch.subgoals !== undefined) m.subgoals = patch.subgoals.map(String)
   if (patch.milestones !== undefined) m.milestones = normalizeMilestones(patch.milestones)
+  if (patch.memory !== undefined) m.memory = normalizeMemory(patch.memory)
+  if (patch.triggers !== undefined) m.triggers = normalizeTriggers(patch.triggers) || []
   if (patch.notepad !== undefined) m.notepad = normalizeNotepad(patch.notepad)
   if (patch.artifacts !== undefined) m.artifacts = patch.artifacts.map(String)
   saveMission(m)
   return m
+}
+
+/** 重建 SQLite 索引（清空后从 JSON 文件全量回填）；node:sqlite 不可用时返回 available=false */
+export function rebuildMissionIndex(): { available: boolean; missions: number; events: number } {
+  if (!isMissionIndexAvailable()) return { available: false, missions: 0, events: 0 }
+  clearMissionIndex()
+  const missions = listMissions()
+  let events = 0
+  for (const m of missions) {
+    indexMission(m)
+    for (const ev of readEvents(m.id)) {
+      indexEvent(m.id, ev)
+      events++
+    }
+  }
+  return { available: true, missions: missions.length, events }
+}
+
+export interface MissionStats {
+  total: number
+  byStatus: Record<string, number>
+  events: number
+  /** 统计来源：sqlite=索引命中；json=降级按文件统计 */
+  index: 'sqlite' | 'json'
+}
+
+/** 任务统计：SQLite 索引可用且与文件数一致时读索引，否则重建/降级按 JSON 统计 */
+export function getMissionStats(): MissionStats {
+  const missions = listMissions()
+  const byStatus: Record<string, number> = {}
+  for (const m of missions) byStatus[m.status] = (byStatus[m.status] || 0) + 1
+  if (isMissionIndexAvailable()) {
+    let idx = queryMissionIndexStats()
+    if (idx.total !== missions.length) {
+      rebuildMissionIndex()
+      idx = queryMissionIndexStats()
+    }
+    if (idx.available && idx.total === missions.length) {
+      return { total: missions.length, byStatus, events: idx.events, index: 'sqlite' }
+    }
+  }
+  let events = 0
+  for (const m of missions) events += readEvents(m.id).length
+  return { total: missions.length, byStatus, events, index: 'json' }
 }
 
 export function setMissionStatus(

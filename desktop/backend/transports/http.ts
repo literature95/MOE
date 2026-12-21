@@ -227,7 +227,7 @@ function startHttpTransport(
 
         // 所有其他路由走 dispatch
         const body = ['POST', 'PUT', 'PATCH'].includes(method) ? await readBody(req) : null
-        const r = await dispatch({ method, path: p, query: q, body })
+        const r = await dispatch({ method, path: p, query: q, body, headers: req.headers })
         json(res, r.data, r.status)
       } catch (e) {
         const err = e as Error

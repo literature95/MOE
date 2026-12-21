@@ -16,6 +16,16 @@ import {
   Timer,
   CheckCircle2,
   ArrowUpRight,
+  GitBranch,
+  MessageCircleQuestion,
+  ShieldQuestion,
+  Brain,
+  Lightbulb,
+  FolderGit2,
+  Trash2,
+  Check,
+  Sparkles,
+  Undo2,
 } from 'lucide-react'
 import {
   fetchMissions,
@@ -26,6 +36,14 @@ import {
   resumeMission,
   runMissionNow,
   respondMission,
+  answerChildAsk,
+  resolveMissionGate,
+  runMemoryUpkeep,
+  undoMissionMemory,
+  runLookAround,
+  adoptSuggestion,
+  dismissSuggestion,
+  cleanupMissionWorkspace,
   type Mission,
   type MissionEvent,
   type ExpertInfo,
@@ -73,6 +91,24 @@ function elapsed(m: Mission): string {
   return fmtDur(Math.max(0, Date.now() - t))
 }
 
+/** 子任务待回答的提问 */
+function pendingAskOf(m: Mission): boolean {
+  return !!m.ask && !m.ask.answeredAt
+}
+
+/** 未裁决的决策门 */
+function openGatesOf(m: Mission): NonNullable<Mission['decisionGates']> {
+  return (m.decisionGates || []).filter((g) => g.status === 'open')
+}
+
+/** 是否需要人/父任务处理：等你回复、子任务待回答、根任务有未裁决决策门 */
+function needsAttention(m: Mission): boolean {
+  if (m.status === 'needs_user') return true
+  if (pendingAskOf(m)) return true
+  if (!m.parentId && openGatesOf(m).length > 0) return true
+  return false
+}
+
 interface EventLine {
   key: string
   icon: string
@@ -89,8 +125,85 @@ function summarize(e: MissionEvent, idx: number): EventLine | null {
       return {
         key: `sp-${idx}`,
         icon: '⑂',
-        text: `派生 ${s('title') || s('childId')}${s('workspace') ? ` · ${s('workspace')}` : ''}`,
+        text: `派生 ${s('title') || s('childId')}${
+          s('mode') === 'worktree'
+            ? ` · worktree${s('branch') ? ` ${s('branch')}` : ''}${s('baseRef') ? ` @ ${s('baseRef').slice(0, 8)}` : ''}`
+            : s('mode') === 'copy'
+              ? ' · 独立副本'
+              : s('workspace')
+                ? ` · ${s('workspace')}`
+                : ''
+        }${s('warning') ? ` ⚠ ${s('warning')}` : ''}`,
         color: 'var(--accent)',
+        at,
+      }
+    case 'report':
+      return {
+        key: `rp-${idx}`,
+        icon: '◉',
+        text: `回执 ${s('outcome') === 'failed' ? '失败' : '成功'} · ${s('summary').slice(0, 140)}`,
+        color: s('outcome') === 'failed' ? '#ef4444' : '#22c55e',
+        at,
+      }
+    case 'ask':
+      return {
+        key: `as-${idx}`,
+        icon: '?',
+        text:
+          s('action') === 'answered'
+            ? `提问已${s('denied') === 'true' ? '拒绝' : '回答'} · ${s('answer').slice(0, 120)}`
+            : s('action') === 'received'
+              ? `子任务${s('title') ? `「${s('title')}」` : ''}提问 · ${s('question').slice(0, 120)}`
+              : `提问 · ${s('question').slice(0, 120)}`,
+        color: '#0ea5e9',
+        at,
+      }
+    case 'decision':
+      return {
+        key: `dc-${idx}`,
+        icon: '⚖',
+        text:
+          s('action') === 'resolved'
+            ? `决策门已裁决 · ${s('resolution').slice(0, 120)}${s('reason') ? `（${s('reason').slice(0, 60)}）` : ''}`
+            : `决策门待裁决 · ${s('question').slice(0, 120)}`,
+        color: s('action') === 'resolved' ? '#22c55e' : '#f59e0b',
+        at,
+      }
+    case 'memory':
+      return {
+        key: `mm-${idx}`,
+        icon: '🧠',
+        text:
+          s('action') === 'upkeep'
+            ? `记忆整理 · ${s('changed') === 'true' ? '已归并' : '无变化'}`
+            : s('action') === 'undo'
+              ? '撤销记忆整理'
+              : `写入记忆 ${s('key')}`,
+        color: '#8b5cf6',
+        at,
+      }
+    case 'suggestion':
+      return {
+        key: `sg-${idx}`,
+        icon: '💡',
+        text:
+          s('action') === 'adopted'
+            ? `采纳建议 · ${s('text').slice(0, 120)}`
+            : s('action') === 'dismissed'
+              ? '忽略一条建议'
+              : `巡检生成 ${s('count')} 条建议`,
+        color: '#eab308',
+        at,
+      }
+    case 'workspace':
+      return {
+        key: `ws-${idx}`,
+        icon: '📁',
+        text:
+          s('action') === 'removed'
+            ? `已清理子任务工作区（${s('mode')}）`
+            : `工作区清理失败（已保留，可重试）：${s('error').slice(0, 100)}`,
+        color: s('action') === 'removed' ? '#22c55e' : '#ef4444',
         at,
       }
     case 'milestone': {
@@ -163,18 +276,23 @@ export default function CollabPage({ visible }: Props) {
   const [activeId, setActiveId] = useState<string | null>(null)
   const [query, setQuery] = useState('')
   const [replies, setReplies] = useState<Record<string, string>>({})
+  const [askInputs, setAskInputs] = useState<Record<string, string>>({})
+  const [gateInputs, setGateInputs] = useState<Record<string, string>>({})
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
 
   const loadList = useCallback(async () => {
     try {
       const [ms, ex, ib] = await Promise.all([fetchMissions(), fetchExperts(), fetchMissionInbox()])
-      setMissions(ms)
       setExperts(ex)
-      // 收件箱里 needs_user 的任务置顶
+      // 收件箱里 needs_user 的任务置顶；有待回答提问 / 未裁决决策门的也置顶
       const urgent = new Set(ib.map((x) => x.mission_id))
-      setMissions((prev) =>
-        [...prev].sort((a, b) => Number(urgent.has(b.id)) - Number(urgent.has(a.id)))
+      setMissions(
+        [...ms].sort(
+          (a, b) =>
+            Number(urgent.has(b.id) || needsAttention(b)) -
+            Number(urgent.has(a.id) || needsAttention(a))
+        )
       )
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
@@ -270,6 +388,92 @@ export default function CollabPage({ visible }: Props) {
     }
   }
 
+  const runOp = async (key: string, fn: () => Promise<unknown>, ids: string[]) => {
+    setBusy(key)
+    setError(null)
+    try {
+      await fn()
+      await loadList()
+      await loadDetails(ids)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const doAnswerAsk = (id: string, input: { answer?: string; deny?: boolean; reason?: string }) =>
+    runOp(
+      id + 'ask',
+      async () => {
+        const r = await answerChildAsk(id, input)
+        if (!r.ok) throw new Error(r.error || '回答失败')
+        setAskInputs((prev) => ({ ...prev, [id]: '' }))
+      },
+      [id]
+    )
+
+  const doResolveGate = (id: string, gateId: string, resolution: string) =>
+    runOp(
+      id + 'gate',
+      async () => {
+        const r = await resolveMissionGate(id, gateId, resolution)
+        if (!r.ok) throw new Error(r.error || '裁决失败')
+        setGateInputs((prev) => ({ ...prev, [`${id}:${gateId}`]: '' }))
+      },
+      [id]
+    )
+
+  const doUpkeep = (id: string) =>
+    runOp(
+      id + 'upkeep',
+      async () => {
+        const r = await runMemoryUpkeep(id)
+        if (!r.ok) throw new Error(r.error || '记忆整理失败')
+      },
+      [id]
+    )
+
+  const doUndoMemory = (id: string) =>
+    runOp(
+      id + 'undo-mem',
+      async () => {
+        const r = await undoMissionMemory(id)
+        if (!r.ok) throw new Error(r.error || '撤销失败')
+      },
+      [id]
+    )
+
+  const doLookAround = (id: string) =>
+    runOp(
+      id + 'look',
+      async () => {
+        const r = await runLookAround(id)
+        if (!r.ok) throw new Error(r.error || '巡检失败')
+      },
+      [id]
+    )
+
+  const doSuggestion = (id: string, sid: string, action: 'adopt' | 'dismiss') =>
+    runOp(
+      id + 'sug',
+      async () => {
+        const r = action === 'adopt' ? await adoptSuggestion(id, sid) : await dismissSuggestion(id, sid)
+        if (!r.ok) throw new Error(r.error || '操作失败')
+      },
+      [id]
+    )
+
+  const doCleanup = (id: string) =>
+    runOp(
+      id + 'cleanup',
+      async () => {
+        const r = await cleanupMissionWorkspace(id)
+        if (!r.ok) throw new Error(r.error || '清理失败')
+      },
+      [id]
+    )
+
   const grouped = useMemo(() => {
     const q = query.trim().toLowerCase()
     const list = missions.filter(
@@ -286,7 +490,7 @@ export default function CollabPage({ visible }: Props) {
       { key: 'stopped', label: '已停止 / 受阻', color: '#a1a1aa', items: [] },
     ]
     for (const m of list) {
-      if (m.status === 'needs_user') groups[0].items.push(m)
+      if (needsAttention(m)) groups[0].items.push(m)
       else if (['active', 'running', 'waiting'].includes(m.status)) groups[1].items.push(m)
       else if (m.status === 'done') groups[2].items.push(m)
       else groups[3].items.push(m)
@@ -299,7 +503,7 @@ export default function CollabPage({ visible }: Props) {
     return {
       total: missions.length,
       running: c(['active', 'running', 'waiting']),
-      urgent: c(['needs_user']),
+      urgent: missions.filter(needsAttention).length,
       done: c(['done']),
       stopped: c(['paused', 'blocked', 'failed', 'draft']),
     }
@@ -312,6 +516,11 @@ export default function CollabPage({ visible }: Props) {
     }
     return map
   }, [missions])
+
+  const activeMission = useMemo(
+    () => (activeId ? missions.find((m) => m.id === activeId) || null : null),
+    [activeId, missions]
+  )
 
   return (
     <div className="h-full flex flex-col" style={{ display: visible ? 'flex' : 'none' }}>
@@ -345,6 +554,68 @@ export default function CollabPage({ visible }: Props) {
                 style={{ color: 'var(--text-primary)' }}
               />
             </div>
+            {/* 关系视图：管理它的 / 它管理的 / 同级（仿 Orca 多 Agent 关系） */}
+            {activeMission && (
+              <div
+                className="rounded-lg p-2 space-y-1.5"
+                style={{ background: 'var(--bg)', border: '1px solid var(--border)' }}
+              >
+                <div
+                  className="text-[10px] font-medium flex items-center gap-1"
+                  style={{ color: 'var(--accent)' }}
+                >
+                  <GitBranch size={11} /> 关系视图 · {activeMission.title.slice(0, 10)}
+                </div>
+                {(() => {
+                  const rel = (label: string, list: Mission[]) =>
+                    list.length > 0 && (
+                      <div className="flex items-start gap-1.5" key={label}>
+                        <span
+                          className="shrink-0 text-[9px] w-[48px] pt-0.5"
+                          style={{ color: 'var(--text-tertiary)' }}
+                        >
+                          {label}
+                        </span>
+                        <div className="flex flex-wrap gap-1">
+                          {list.map((x) => (
+                            <button
+                              key={x.id}
+                              onClick={() => openPanel(x.id)}
+                              className="text-[9px] px-1.5 py-0.5 rounded hover:opacity-70"
+                              style={{ background: 'var(--bg-secondary)', color: 'var(--text-secondary)' }}
+                              title={x.title}
+                            >
+                              {x.title.slice(0, 14)}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )
+                  const parent = activeMission.parentId
+                    ? missions.find((x) => x.id === activeMission.parentId)
+                    : undefined
+                  const children = childrenByParent[activeMission.id] || []
+                  const siblings = activeMission.parentId
+                    ? missions.filter(
+                        (x) => x.parentId === activeMission.parentId && x.id !== activeMission.id
+                      )
+                    : []
+                  const hasRel = !!parent || children.length > 0 || siblings.length > 0
+                  return (
+                    <>
+                      {parent && rel('管理它的', [parent])}
+                      {rel('它管理的', children)}
+                      {rel('同级', siblings)}
+                      {!hasRel && (
+                        <div className="text-[9px]" style={{ color: 'var(--text-tertiary)' }}>
+                          独立任务，暂无上下级
+                        </div>
+                      )}
+                    </>
+                  )
+                })()}
+              </div>
+            )}
           </div>
           <div className="flex-1 overflow-y-auto px-2 pb-3">
             {grouped.map((g) =>
@@ -510,6 +781,18 @@ export default function CollabPage({ visible }: Props) {
                               {childrenByParent[m.id].length} 子任务
                             </span>
                           )}
+                          {m.llm?.model && (
+                            <span
+                              className="text-[10px] px-1 rounded truncate max-w-[96px]"
+                              style={{ background: 'var(--bg)', color: 'var(--text-tertiary)' }}
+                              title={`模型覆盖：${m.llm.model}${
+                                typeof m.llm.temperature === 'number' ? ` · 温度 ${m.llm.temperature}` : ''
+                              }`}
+                            >
+                              {m.llm.model}
+                              {typeof m.llm.temperature === 'number' ? ` · T${m.llm.temperature}` : ''}
+                            </span>
+                          )}
                           <span
                             className="text-[10px] ml-auto flex items-center gap-1"
                             style={{ color: 'var(--text-tertiary)' }}
@@ -588,6 +871,464 @@ export default function CollabPage({ visible }: Props) {
                         {m.objective}
                       </div>
                     </div>
+
+                    {/* 子任务提问：待回答 / 已回答 */}
+                    {m.ask && !m.ask.answeredAt && (
+                      <div
+                        className="rounded-lg p-2.5"
+                        style={{ background: 'var(--bg)', border: '1px solid #0ea5e955' }}
+                      >
+                        <div
+                          className="flex items-center gap-1.5 text-[10px] font-medium mb-1.5"
+                          style={{ color: '#0ea5e9' }}
+                        >
+                          <MessageCircleQuestion size={11} /> 子任务提问 · 等待回答
+                        </div>
+                        <div
+                          className="text-[11px] leading-relaxed mb-2"
+                          style={{ color: 'var(--text-secondary)' }}
+                        >
+                          {m.ask.question}
+                        </div>
+                        {m.ask.options.length > 0 && (
+                          <div className="flex flex-wrap gap-1 mb-2">
+                            {m.ask.options.map((opt) => (
+                              <button
+                                key={opt}
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  void doAnswerAsk(id, { answer: opt })
+                                }}
+                                disabled={!!busy}
+                                className="text-[10px] px-2 py-1 rounded-md hover:opacity-70 disabled:opacity-40"
+                                style={{ background: 'var(--accent)', color: '#fff' }}
+                              >
+                                {opt}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                        <div className="flex items-center gap-1">
+                          <input
+                            value={askInputs[id] || ''}
+                            onChange={(e) =>
+                              setAskInputs((prev) => ({ ...prev, [id]: e.target.value }))
+                            }
+                            placeholder="自定义回答…"
+                            className="flex-1 min-w-0 outline-none text-[10px] px-1.5 py-1 rounded"
+                            style={{
+                              background: 'var(--bg-secondary)',
+                              color: 'var(--text-primary)',
+                              border: '1px solid var(--border)',
+                            }}
+                          />
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              const v = (askInputs[id] || '').trim()
+                              if (v) void doAnswerAsk(id, { answer: v })
+                            }}
+                            disabled={!askInputs[id]?.trim() || !!busy}
+                            className="text-[10px] px-2 py-1 rounded-md disabled:opacity-40"
+                            style={{ background: 'var(--accent)', color: '#fff' }}
+                          >
+                            回答
+                          </button>
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              const v = (askInputs[id] || '').trim()
+                              if (v) void doAnswerAsk(id, { deny: true, reason: v })
+                            }}
+                            disabled={!askInputs[id]?.trim() || !!busy}
+                            className="text-[10px] px-2 py-1 rounded-md disabled:opacity-40"
+                            style={{
+                              background: 'var(--bg-secondary)',
+                              color: 'var(--text-secondary)',
+                              border: '1px solid var(--border)',
+                            }}
+                            title="拒绝并说明替代做法（使用输入框内容作为原因）"
+                          >
+                            拒绝
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                    {m.ask && m.ask.answeredAt && (
+                      <div
+                        className="rounded-lg px-2.5 py-1.5 text-[10px]"
+                        style={{
+                          background: 'var(--bg)',
+                          border: '1px solid var(--border)',
+                          color: 'var(--text-tertiary)',
+                        }}
+                      >
+                        提问已{m.ask.denied ? '拒绝' : '回答'}：
+                        <span style={{ color: 'var(--text-secondary)' }}>{m.ask.answer}</span>
+                        {m.ask.answeredBy === 'user' ? ' · 用户' : ' · 上级'}
+                      </div>
+                    )}
+
+                    {/* 决策门：待裁决 / 已裁决 */}
+                    {(m.decisionGates || []).map((g) => (
+                      <div
+                        key={g.id}
+                        className="rounded-lg p-2.5"
+                        style={{
+                          background: 'var(--bg)',
+                          border: `1px solid ${g.status === 'open' ? '#f59e0b55' : 'var(--border)'}`,
+                        }}
+                      >
+                        <div
+                          className="flex items-center gap-1.5 text-[10px] font-medium mb-1"
+                          style={{ color: g.status === 'open' ? '#f59e0b' : 'var(--text-tertiary)' }}
+                        >
+                          <ShieldQuestion size={11} /> 决策门 ·{' '}
+                          {g.status === 'open' ? '待裁决' : '已裁决'}
+                        </div>
+                        <div
+                          className="text-[11px] leading-relaxed"
+                          style={{ color: 'var(--text-secondary)' }}
+                        >
+                          {g.question}
+                        </div>
+                        {g.status === 'resolved' ? (
+                          <div className="text-[10px] mt-1.5" style={{ color: '#22c55e' }}>
+                            裁决：{g.resolution}
+                            {g.reason ? `（${g.reason}）` : ''}
+                            {g.resolvedBy === 'user' ? ' · 用户' : ''}
+                          </div>
+                        ) : (
+                          <>
+                            {g.options.length > 0 && (
+                              <div className="flex flex-wrap gap-1 mt-2">
+                                {g.options.map((opt) => (
+                                  <button
+                                    key={opt}
+                                    onClick={(e) => {
+                                      e.stopPropagation()
+                                      void doResolveGate(id, g.id, opt)
+                                    }}
+                                    disabled={!!busy}
+                                    className="text-[10px] px-2 py-1 rounded-md hover:opacity-70 disabled:opacity-40"
+                                    style={{ background: 'var(--accent)', color: '#fff' }}
+                                  >
+                                    {opt}
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                            <div className="flex items-center gap-1 mt-1.5">
+                              <input
+                                value={gateInputs[`${id}:${g.id}`] || ''}
+                                onChange={(e) =>
+                                  setGateInputs((prev) => ({
+                                    ...prev,
+                                    [`${id}:${g.id}`]: e.target.value,
+                                  }))
+                                }
+                                placeholder="自定义裁决…"
+                                className="flex-1 min-w-0 outline-none text-[10px] px-1.5 py-1 rounded"
+                                style={{
+                                  background: 'var(--bg-secondary)',
+                                  color: 'var(--text-primary)',
+                                  border: '1px solid var(--border)',
+                                }}
+                              />
+                              <button
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  const v = (gateInputs[`${id}:${g.id}`] || '').trim()
+                                  if (v) void doResolveGate(id, g.id, v)
+                                }}
+                                disabled={!gateInputs[`${id}:${g.id}`]?.trim() || !!busy}
+                                className="text-[10px] px-2 py-1 rounded-md disabled:opacity-40"
+                                style={{ background: 'var(--accent)', color: '#fff' }}
+                              >
+                                裁决
+                              </button>
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    ))}
+
+                    {/* 子 Agent 结构化回执（mission_report） */}
+                    {m.report && (
+                      <div
+                        className="rounded-lg p-2.5"
+                        style={{ background: 'var(--bg)', border: '1px solid var(--border)' }}
+                      >
+                        <div className="flex items-center justify-between text-[10px] font-medium mb-1">
+                          <span
+                            className="flex items-center gap-1"
+                            style={{
+                              color: m.report.outcome === 'failed' ? '#ef4444' : '#22c55e',
+                            }}
+                          >
+                            <CheckCircle2 size={11} /> 回执 ·{' '}
+                            {m.report.outcome === 'failed' ? '失败' : '成功'}
+                          </span>
+                          <span style={{ color: 'var(--text-tertiary)' }}>
+                            {fmtTime(m.report.at)}
+                          </span>
+                        </div>
+                        <div
+                          className="text-[11px] leading-relaxed whitespace-pre-wrap break-words"
+                          style={{ color: 'var(--text-secondary)' }}
+                        >
+                          {m.report.summary}
+                        </div>
+                        {m.report.files.length > 0 && (
+                          <div className="mt-1.5 space-y-0.5">
+                            {m.report.files.slice(0, 8).map((f) => (
+                              <div
+                                key={f}
+                                className="text-[10px] font-mono truncate"
+                                style={{ color: 'var(--text-tertiary)' }}
+                                title={f}
+                              >
+                                · {f}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* 子任务工作区隔离信息与清理 */}
+                    {!!m.notepad.worktree_mode && (
+                      <div
+                        className="rounded-lg p-2.5"
+                        style={{ background: 'var(--bg)', border: '1px solid var(--border)' }}
+                      >
+                        <div
+                          className="flex items-center justify-between text-[10px] font-medium mb-1"
+                          style={{ color: 'var(--text-tertiary)' }}
+                        >
+                          <span className="flex items-center gap-1">
+                            <FolderGit2 size={11} /> 工作区隔离 ·{' '}
+                            {m.notepad.worktree_mode === 'worktree'
+                              ? 'git worktree'
+                              : m.notepad.worktree_mode === 'copy'
+                                ? '独立副本'
+                                : '共享父目录'}
+                          </span>
+                          {(m.notepad.worktree_mode === 'worktree' ||
+                            m.notepad.worktree_mode === 'copy') &&
+                            !m.notepad.worktree_removed_at && (
+                              <button
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  void doCleanup(id)
+                                }}
+                                disabled={!!busy}
+                                className="flex items-center gap-1 px-1.5 py-0.5 rounded hover:opacity-70 disabled:opacity-40"
+                                style={{
+                                  background: 'var(--bg-secondary)',
+                                  color: 'var(--text-secondary)',
+                                  border: '1px solid var(--border)',
+                                }}
+                                title="清理子任务的独立工作区（有未提交改动时会保留并可重试）"
+                              >
+                                <Trash2 size={10} /> 清理
+                              </button>
+                            )}
+                        </div>
+                        {m.notepad.worktree_branch && (
+                          <div
+                            className="text-[10px] font-mono truncate"
+                            style={{ color: 'var(--text-secondary)' }}
+                          >
+                            分支 {m.notepad.worktree_branch}
+                          </div>
+                        )}
+                        {m.notepad.worktree_base_ref && (
+                          <div
+                            className="text-[10px] font-mono"
+                            style={{ color: 'var(--text-tertiary)' }}
+                          >
+                            起点 {m.notepad.worktree_base_ref.slice(0, 10)}
+                          </div>
+                        )}
+                        {m.notepad.worktree_shared && (
+                          <div className="text-[10px]" style={{ color: 'var(--text-tertiary)' }}>
+                            共享 {m.notepad.worktree_shared}
+                          </div>
+                        )}
+                        {m.notepad.worktree_copied && (
+                          <div className="text-[10px]" style={{ color: 'var(--text-tertiary)' }}>
+                            带入 {m.notepad.worktree_copied}
+                          </div>
+                        )}
+                        {m.notepad.worktree_warning && (
+                          <div className="text-[10px] mt-1" style={{ color: '#f59e0b' }}>
+                            ⚠ {m.notepad.worktree_warning}
+                          </div>
+                        )}
+                        {m.notepad.worktree_removed_at && (
+                          <div className="text-[10px] mt-1" style={{ color: '#22c55e' }}>
+                            已清理 · {fmtTime(m.notepad.worktree_removed_at)}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* 记忆分层与只读巡检建议 */}
+                    {(() => {
+                      const mem = m.memory
+                      const hasMem = !!mem && (!!mem.persona || !!mem.notes)
+                      const sugs = (m.suggestions || []).filter((s) => s.status === 'new')
+                      const trigs = m.triggers || []
+                      if (
+                        !hasMem &&
+                        sugs.length === 0 &&
+                        !m.notepad.last_lookaround_at &&
+                        trigs.length === 0
+                      ) {
+                        return null
+                      }
+                      return (
+                        <div
+                          className="rounded-lg p-2.5 space-y-2"
+                          style={{ background: 'var(--bg)', border: '1px solid var(--border)' }}
+                        >
+                          <div
+                            className="flex items-center justify-between text-[10px] font-medium"
+                            style={{ color: 'var(--text-tertiary)' }}
+                          >
+                            <span className="flex items-center gap-1">
+                              <Brain size={11} /> 记忆与巡检
+                            </span>
+                            <span className="flex items-center gap-1">
+                              <button
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  void doUpkeep(id)
+                                }}
+                                disabled={!!busy || !hasMem}
+                                className="px-1.5 py-0.5 rounded hover:opacity-70 disabled:opacity-40"
+                                style={{
+                                  background: 'var(--bg-secondary)',
+                                  color: 'var(--text-secondary)',
+                                  border: '1px solid var(--border)',
+                                }}
+                                title="让模型归并去重记忆（整理前保存快照，可撤销）"
+                              >
+                                整理
+                              </button>
+                              {!!mem?.previous && (
+                                <button
+                                  onClick={(e) => {
+                                    e.stopPropagation()
+                                    void doUndoMemory(id)
+                                  }}
+                                  disabled={!!busy}
+                                  className="flex items-center gap-0.5 px-1.5 py-0.5 rounded hover:opacity-70 disabled:opacity-40"
+                                  style={{
+                                    background: 'var(--bg-secondary)',
+                                    color: 'var(--text-secondary)',
+                                    border: '1px solid var(--border)',
+                                  }}
+                                  title={`撤销上次整理（${mem.previous.reason}）`}
+                                >
+                                  <Undo2 size={10} /> 撤销
+                                </button>
+                              )}
+                              <button
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  void doLookAround(id)
+                                }}
+                                disabled={!!busy}
+                                className="flex items-center gap-0.5 px-1.5 py-0.5 rounded hover:opacity-70 disabled:opacity-40"
+                                style={{
+                                  background: 'var(--bg-secondary)',
+                                  color: 'var(--text-secondary)',
+                                  border: '1px solid var(--border)',
+                                }}
+                                title="只读巡检：生成最多 3 条下一步建议"
+                              >
+                                <Sparkles size={10} /> 巡检
+                              </button>
+                            </span>
+                          </div>
+                          {mem?.persona && (
+                            <div
+                              className="text-[10px] leading-relaxed whitespace-pre-wrap break-words"
+                              style={{ color: 'var(--text-secondary)' }}
+                            >
+                              <span style={{ color: 'var(--text-tertiary)' }}>人设：</span>
+                              {mem.persona.slice(0, 200)}
+                            </div>
+                          )}
+                          {mem?.notes && (
+                            <div
+                              className="text-[10px] leading-relaxed whitespace-pre-wrap break-words"
+                              style={{ color: 'var(--text-secondary)' }}
+                            >
+                              <span style={{ color: 'var(--text-tertiary)' }}>记忆：</span>
+                              {mem.notes.slice(0, 300)}
+                            </div>
+                          )}
+                          {sugs.length > 0 && (
+                            <div className="space-y-1">
+                              <div
+                                className="text-[10px] flex items-center gap-1"
+                                style={{ color: '#eab308' }}
+                              >
+                                <Lightbulb size={11} /> 巡检建议
+                              </div>
+                              {sugs.map((s) => (
+                                <div
+                                  key={s.id}
+                                  className="rounded-md p-1.5 text-[10px] space-y-1"
+                                  style={{ background: 'var(--bg-secondary)' }}
+                                >
+                                  <div style={{ color: 'var(--text-secondary)' }}>{s.text}</div>
+                                  <div className="flex items-center gap-1">
+                                    <button
+                                      onClick={(e) => {
+                                        e.stopPropagation()
+                                        void doSuggestion(id, s.id, 'adopt')
+                                      }}
+                                      disabled={!!busy}
+                                      className="flex items-center gap-0.5 px-1.5 py-0.5 rounded disabled:opacity-40"
+                                      style={{ background: 'var(--accent)', color: '#fff' }}
+                                    >
+                                      <Check size={10} /> 采纳
+                                    </button>
+                                    <button
+                                      onClick={(e) => {
+                                        e.stopPropagation()
+                                        void doSuggestion(id, s.id, 'dismiss')
+                                      }}
+                                      disabled={!!busy}
+                                      className="flex items-center gap-0.5 px-1.5 py-0.5 rounded disabled:opacity-40"
+                                      style={{
+                                        background: 'var(--bg)',
+                                        color: 'var(--text-secondary)',
+                                        border: '1px solid var(--border)',
+                                      }}
+                                    >
+                                      <X size={10} /> 忽略
+                                    </button>
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                          {trigs.length > 0 && (
+                            <div className="text-[10px]" style={{ color: 'var(--text-tertiary)' }}>
+                              事件触发：
+                              {trigs
+                                .map((t) => `${t.event}${t.source ? `@${t.source}` : ''}`)
+                                .join('、')}
+                            </div>
+                          )}
+                        </div>
+                      )
+                    })()}
 
                     {/* 里程碑进度 */}
                     {milestones.length > 0 && (

@@ -6,6 +6,7 @@ import { configureDispatcher } from './models/llm'
 import { startCronScheduler } from './tools/cron'
 import { startRoutingGateway } from './routing/gateway'
 import { startMissionScheduler } from './missions/scheduler'
+import { startMissionMaintenance } from './missions/maintenance'
 import { removeServiceState, writeServiceState } from './service-state'
 
 // 解析命令行参数
@@ -67,6 +68,8 @@ async function main(): Promise<void> {
   startCronScheduler()
   // 自治任务调度器：daemon 启动即运行，不依赖聊天/桌面端窗口
   startMissionScheduler()
+  // 任务维护调度器：定时记忆整理（可撤销）与只读巡检，不依赖聊天/窗口
+  startMissionMaintenance()
   // 消息网关（M4）：按配置装载 webhook/Telegram；动态 import 避免与 router 的循环依赖
   const { startGateways } = await import('./gateway')
   const gatewayNames = startGateways()

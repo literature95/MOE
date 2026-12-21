@@ -23,6 +23,8 @@ VERIFY_OUT=$(mktemp)
 node dist/tests/test.js > "$TEST_OUT" 2>&1
 echo "[pre-commit] run tool verification..."
 node dist/tests/verify-tools.js > "$VERIFY_OUT" 2>&1
+echo "[pre-commit] check baselines (ratchet)..."
+node scripts/check-baselines.mjs
 echo "[pre-commit] check readme numbers..."
 node scripts/check-readme-numbers.mjs "$TEST_OUT" "$VERIFY_OUT"
 rm -f "$TEST_OUT" "$VERIFY_OUT"

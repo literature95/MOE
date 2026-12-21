@@ -1,0 +1,7 @@
+{
+  "maxSourceFileLines": 1682,
+  "maxSourceFile": "src/api.ts",
+  "filesOver800Lines": 8,
+  "anyTypeCount": 1,
+  "processEnvInMissions": 12
+}

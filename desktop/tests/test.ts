@@ -168,6 +168,7 @@ import {
 } from '../backend/store/session'
 import type { TurnMessage, PermissionMode, ToolDef } from '../backend/types'
 import http from 'http'
+import net from 'net'
 import {
   setWorkHistoryDir,
   recordWorkSnapshot,
@@ -201,6 +202,8 @@ import {
   deleteMission,
   updateMission,
   saveMission,
+  getMissionStats,
+  rebuildMissionIndex,
 } from '../backend/missions/store'
 import { runGates } from '../backend/missions/gates'
 import { parseVerdict, extractJsonObject, draftContract } from '../backend/missions/judge'
@@ -210,6 +213,7 @@ import {
   getMissionTools,
   triggerMission,
   formatPendingTrigger,
+  buildMissionSystemPrompt,
 } from '../backend/missions/runner'
 import { computeNextRun } from '../backend/missions/next-run'
 import {
@@ -217,16 +221,67 @@ import {
   findDueMissions,
   getMissionMaxConcurrent,
 } from '../backend/missions/scheduler'
-import { normalizeAcceptance, normalizeSchedule, normalizeBudget } from '../backend/missions/types'
+import {
+  normalizeAcceptance,
+  normalizeSchedule,
+  normalizeBudget,
+  hasPendingAsk,
+  openDecisionGates,
+} from '../backend/missions/types'
 import {
   createSubtaskWorkspace,
   listChildMissions,
   pendingChildren,
   formatChildrenSummary,
   maybeWakeParent,
+  removeSubtaskWorkspace,
+  resolveGitBase,
+  applyWorktreeInclude,
 } from '../backend/missions/subtasks'
+import {
+  recordMissionReport,
+  askParent,
+  answerAsk,
+  createDecisionGate,
+  resolveDecisionGate,
+  resolveGateAndWake,
+  formatPendingAsksForParent,
+  formatParentAnswerForPrompt,
+  formatOpenGatesForPrompt,
+} from '../backend/missions/coordination'
+import {
+  getMemory,
+  setMemory,
+  undoMemory,
+  runMemoryUpkeep,
+  runDueMemoryUpkeep,
+  memoryDirtySinceUpkeep,
+} from '../backend/missions/memory'
+import { runLookAround, adoptSuggestion, dismissSuggestion } from '../backend/missions/lookaround'
+import { matchEventRule, ingestEvent, normalizeGithubWebhook } from '../backend/missions/events'
+import { getMissionGuide, MISSION_CONTRACT_VERSION } from '../backend/missions/guide'
+import {
+  isMissionIndexAvailable,
+  resetMissionIndexModuleCache,
+  listIndexedMissionIds,
+  closeMissionIndex,
+} from '../backend/missions/index-db'
+import {
+  claimCanonicalPath,
+  listenWithOwnership,
+  probeEndpoint,
+  isNamedPipePath,
+} from '../backend/transports/endpoint-ownership'
+import { WORKER_CONTRACT, COORDINATOR_CONTRACT, formatMemoryBlock } from '../backend/missions/prompts'
 import { runWithMission } from '../backend/missions/context'
-import { missionSpawnTool } from '../backend/tools/mission-tools'
+import {
+  missionSpawnTool,
+  missionReportTool,
+  missionAskTool,
+  missionAnswerTool,
+  missionGateTool,
+  missionUpdateTool,
+} from '../backend/tools/mission-tools'
 import {
   readServiceState,
   writeServiceState,
@@ -248,6 +303,98 @@ function assert(cond: boolean, msg: string): void {
     fail++
     console.error(`  ✗ ${msg}`)
   }
+}
+
+type MockReply = {
+  content?: string
+  toolCalls?: Array<{ id: string; name: string; args: Record<string, unknown> }>
+}
+
+/** 测试用 OpenAI 兼容 SSE mock：按 system/user 文本与是否已有工具结果决定回复 */
+async function startMockLlm(
+  handler: (sys: string, userText: string, hasToolResult: boolean) => MockReply
+): Promise<{ srv: http.Server; url: string }> {
+  const srv = http.createServer((req, res) => {
+    let raw = ''
+    req.on('data', (c) => (raw += c))
+    req.on('end', () => {
+      let body: Record<string, unknown> = {}
+      try {
+        body = JSON.parse(raw || '{}') as Record<string, unknown>
+      } catch (_e) {
+        body = {}
+      }
+      const msgs = Array.isArray(body.messages)
+        ? (body.messages as Array<{ role?: string; content?: unknown }>)
+        : []
+      const sys = msgs
+        .filter((m) => m.role === 'system')
+        .map((m) => String(m.content || ''))
+        .join('\n')
+      const userText = msgs
+        .filter((m) => m.role === 'user')
+        .map((m) => String(m.content || ''))
+        .join('\n')
+      const hasToolResult = msgs.some((m) => m.role === 'tool')
+      let reply: MockReply
+      try {
+        reply = handler(sys, userText, hasToolResult)
+      } catch (e) {
+        reply = { content: `mock error: ${(e as Error).message}` }
+      }
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+      if (reply.toolCalls?.length) {
+        reply.toolCalls.forEach((tc, i) => {
+          res.write(
+            'data: ' +
+              JSON.stringify({
+                choices: [
+                  {
+                    index: 0,
+                    delta: {
+                      tool_calls: [
+                        {
+                          index: i,
+                          id: tc.id,
+                          type: 'function',
+                          function: { name: tc.name, arguments: JSON.stringify(tc.args) },
+                        },
+                      ],
+                    },
+                    finish_reason: null,
+                  },
+                ],
+              }) +
+              '\n\n'
+          )
+        })
+        res.write(
+          'data: ' +
+            JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] }) +
+            '\n\n'
+        )
+      } else {
+        if (reply.content) {
+          res.write(
+            'data: ' +
+              JSON.stringify({
+                choices: [{ index: 0, delta: { content: reply.content }, finish_reason: null }],
+              }) +
+              '\n\n'
+          )
+        }
+        res.write(
+          'data: ' +
+            JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] }) +
+            '\n\n'
+        )
+      }
+      res.end()
+    })
+  })
+  await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r))
+  const port = (srv.address() as { port: number }).port
+  return { srv, url: `http://127.0.0.1:${port}` }
 }
 
 async function main(): Promise<void> {
@@ -7570,7 +7717,10 @@ async function main(): Promise<void> {
     const nonGit = path.join(tmpDir, 'orch-nogit')
     fs.mkdirSync(nonGit, { recursive: true })
     const ws2 = createSubtaskWorkspace(nonGit, parent.id, 'm-orch-child2')
-    assert(!ws2.isolated && ws2.workspace === nonGit, '编排：非 git 工作区回退共享父目录')
+    assert(
+      ws2.isolated && ws2.mode === 'copy' && ws2.workspace !== nonGit && fs.existsSync(ws2.workspace),
+      '编排：非 git 工作区复制独立副本（mode=copy）'
+    )
 
     // 64.2 mission_spawn 工具：派生子任务
     const spawnOut = await runWithMission(parent.id, () =>
@@ -7802,9 +7952,1010 @@ async function main(): Promise<void> {
     else process.env.MOE_WORKTREES_DIR = prevWorktreesDir
   }
 
-  // 清理
+  // [65] Worker 合同：mission_report / mission_ask / mission_answer / mission_gate
+  console.log('\n[65] Worker 合同与决策门')
+  {
+    const prevMissionsDir = process.env.MOE_MISSIONS_DIR
+    const prevWorktreesDir = process.env.MOE_WORKTREES_DIR
+    process.env.MOE_MISSIONS_DIR = path.join(tmpDir, 'missions-wc')
+    process.env.MOE_WORKTREES_DIR = path.join(tmpDir, 'worktrees-wc')
+
+    const wsDir = path.join(tmpDir, 'wc-ws')
+    fs.mkdirSync(wsDir, { recursive: true })
+    fs.writeFileSync(path.join(wsDir, 'base.txt'), 'base')
+
+    const parent = createMission({
+      id: 'm-wc-parent',
+      objective: '协调两个子任务',
+      workspace: wsDir,
+      acceptance: { gates: [], judge: true },
+      budget: { maxTurns: 5 },
+    })
+    const spawnOut = await runWithMission(parent.id, () =>
+      missionSpawnTool.invoke({
+        subtasks: [
+          { objective: '子任务一', title: '子任务一', model: 'gpt-4o-mini', temperature: 0.7 },
+          { objective: '子任务二', title: '子任务二' },
+        ],
+      })
+    )
+    const kids = listChildMissions(parent.id)
+    const c1 = kids.find((c) => c.title === '子任务一')!
+    const c2 = kids.find((c) => c.title === '子任务二')!
+    assert(
+      spawnOut.includes('2 个并行子 Agent') &&
+        c1.llm?.model === 'gpt-4o-mini' &&
+        c1.llm?.temperature === 0.7,
+      '合同：mission_spawn 支持按子任务覆盖模型与推理档'
+    )
+    assert(
+      c1.notepad.worktree_mode === 'copy' && c1.workspace !== wsDir && !!c2.workspace,
+      '合同：非 git 父工作区为子任务复制独立副本'
+    )
+    const spawnEv = readEvents(parent.id).find((e) => e.type === 'spawn')
+    assert(
+      !!spawnEv && spawnEv.mode === 'copy' && spawnEv.baseRef === '' && spawnEv.warning === '',
+      '合同：spawn 事件记录工作区模式/baseRef/warning'
+    )
+
+    // 系统提示注入
+    const workerSys = buildMissionSystemPrompt(loadMission(c1.id)!)
+    assert(
+      workerSys.includes('子 Agent 合同（worker）') &&
+        workerSys.includes(`mission contract v${MISSION_CONTRACT_VERSION}`) &&
+        workerSys.includes(`父任务 ${parent.id}`),
+      '合同：子任务系统提示注入 WORKER_CONTRACT 与契约版本'
+    )
+    const coordSys = buildMissionSystemPrompt(loadMission(parent.id)!)
+    assert(
+      coordSys.includes('协调者合同（coordinator）') && !coordSys.includes('子 Agent 合同（worker）'),
+      '合同：派生子任务后父任务系统提示注入 COORDINATOR_CONTRACT'
+    )
+    assert(
+      WORKER_CONTRACT.includes('mission_report') && COORDINATOR_CONTRACT.includes('mission_answer'),
+      '合同：worker/coordinator 合同文本包含关键工具约定'
+    )
+
+    // mission_report
+    const rep1 = await runWithMission(c1.id, () =>
+      missionReportTool.invoke({ outcome: 'succeeded', summary: '完成模块 A', files: ['a.ts'] })
+    )
+    const c1After = loadMission(c1.id)!
+    assert(
+      rep1.includes('已记录回执') &&
+        c1After.report?.outcome === 'succeeded' &&
+        c1After.report?.summary === '完成模块 A' &&
+        c1After.report?.files[0] === 'a.ts',
+      '合同：mission_report 记录结构化回执（outcome/summary/files）'
+    )
+    assert(
+      readEvents(c1.id).some((e) => e.type === 'report' && e.outcome === 'succeeded'),
+      '合同：回执写入 report 事件'
+    )
+    await runWithMission(c1.id, () =>
+      missionReportTool.invoke({ outcome: 'failed', summary: '第二轮发现遗留问题', files: [] })
+    )
+    assert(loadMission(c1.id)?.report?.outcome === 'failed', '合同：新回执覆盖旧回执')
+    const repBad = await runWithMission(c1.id, () =>
+      missionReportTool.invoke({ outcome: 'succeeded', summary: '' })
+    )
+    assert(
+      repBad.startsWith('Error:') && loadMission(c1.id)?.report?.summary === '第二轮发现遗留问题',
+      '合同：空 summary 被拒绝且不覆盖旧回执'
+    )
+    const repBad2 = recordMissionReport(c1.id, { outcome: 'bogus' as never, summary: 'x' })
+    assert(!repBad2.ok, '合同：非法 outcome 被拒绝')
+    const sumText = formatChildrenSummary(listChildMissions(parent.id))
+    assert(
+      sumText.includes('回执 failed') && sumText.includes('第二轮发现遗留问题'),
+      '合同：父任务子任务汇总优先使用结构化回执'
+    )
+
+    // mission_ask：子任务向父任务提问
+    const askOut = await runWithMission(c2.id, () =>
+      missionAskTool.invoke({ question: '选 A 还是 B？', options: ['A', 'B'] })
+    )
+    const c2Ask = loadMission(c2.id)!
+    assert(
+      askOut.includes('已向父任务提问') &&
+        c2Ask.ask?.question === '选 A 还是 B？' &&
+        c2Ask.ask?.options.length === 2 &&
+        c2Ask.ask?.blocking === true &&
+        hasPendingAsk(c2Ask),
+      '合同：mission_ask 记录阻塞型提问（带选项）'
+    )
+    assert(
+      readEvents(parent.id).some((e) => e.type === 'ask' && e.action === 'received' && e.childId === c2.id),
+      '合同：提问写入父任务事件流（received）'
+    )
+    const askAgain = await runWithMission(c2.id, () =>
+      missionAskTool.invoke({ question: '再问一次' })
+    )
+    assert(
+      askAgain.startsWith('Error:') && askAgain.includes('未回答的提问'),
+      '合同：已有未回答提问时拒绝重复提问'
+    )
+    const rootAsk = askParent(parent.id, { question: '根任务不能问父任务' })
+    assert(!rootAsk.ok && rootAsk.error.includes('只有子任务'), '合同：根任务不能使用 mission_ask')
+    const pendingAskBlock = formatPendingAsksForParent(listChildMissions(parent.id))
+    assert(
+      pendingAskBlock.includes('选 A 还是 B？') && pendingAskBlock.includes('A / B'),
+      '合同：父任务提示列出子任务待回答问题与选项'
+    )
+
+    // 子任务 waiting 时父任务 waiting → 提问立即唤醒父任务
+    const c2w = loadMission(c2.id)!
+    c2w.status = 'waiting'
+    saveMission(c2w)
+    const pw = loadMission(parent.id)!
+    pw.status = 'waiting'
+    saveMission(pw)
+    assert(
+      maybeWakeParent(loadMission(c2.id)!, { reason: 'ask' }) &&
+        loadMission(parent.id)?.status === 'active',
+      '合同：子任务提问立即唤醒等待中的父任务'
+    )
+    const pw2 = loadMission(parent.id)!
+    pw2.status = 'waiting'
+    saveMission(pw2)
+    const ansOut = await runWithMission(parent.id, () =>
+      missionAnswerTool.invoke({ child_id: c2.id, answer: '用方案 A' })
+    )
+    const c2Ans = loadMission(c2.id)!
+    assert(
+      ansOut.includes('子任务已恢复执行') &&
+        !!c2Ans.ask?.answeredAt &&
+        c2Ans.ask?.answer === '用方案 A' &&
+        c2Ans.status === 'active',
+      '合同：mission_answer 回答后唤醒等待中的子任务'
+    )
+    assert(
+      (c2Ans.notepad.last_parent_answer || '').includes('用方案 A') &&
+        formatParentAnswerForPrompt(c2Ans).includes('用方案 A'),
+      '合同：父任务回答写入 notepad 并注入子任务提示'
+    )
+    const ansAgain = answerAsk(c2.id, { answer: '改主意了' })
+    assert(!ansAgain.ok && ansAgain.error.includes('已经回答过'), '合同：已回答的提问不能重复回答')
+    const ansNoAsk = await runWithMission(parent.id, () =>
+      missionAnswerTool.invoke({ child_id: c1.id, answer: 'x' })
+    )
+    assert(ansNoAsk.startsWith('Error:'), '合同：对没有提问的子任务回答报错')
+    const other = createMission({
+      id: 'm-wc-other',
+      objective: '无关任务',
+      workspace: wsDir,
+      acceptance: { gates: [], judge: true },
+    })
+    const ansForeign = await runWithMission(other.id, () =>
+      missionAnswerTool.invoke({ child_id: c2.id, answer: '越权回答' })
+    )
+    assert(
+      ansForeign.startsWith('Error:') && ansForeign.includes('只能回答自己的子任务'),
+      '合同：父任务只能回答自己的子任务'
+    )
+
+    // 决策门：子任务创建 → 阻塞 → 父任务裁决 → 唤醒；冲突检测
+    const gateOut = await runWithMission(c2.id, () =>
+      missionGateTool.invoke({ action: 'create', question: '数据库选哪个？', options: ['SQLite', 'Postgres'] })
+    )
+    const c2Gate = loadMission(c2.id)!
+    const gateId = openDecisionGates(c2Gate)[0]?.id || ''
+    assert(gateOut.includes('已创建决策门') && !!gateId, '合同：mission_gate create 创建阻塞决策门')
+    assert(formatOpenGatesForPrompt(c2Gate).includes('数据库选哪个？'), '合同：未裁决决策门注入提示')
+    assert(
+      buildMissionSystemPrompt(c2Gate).includes('尚未裁决的决策门'),
+      '合同：系统提示包含未裁决决策门块'
+    )
+    const c2g = loadMission(c2.id)!
+    c2g.status = 'waiting'
+    saveMission(c2g)
+    const pwg = loadMission(parent.id)!
+    pwg.status = 'waiting'
+    saveMission(pwg)
+    assert(
+      maybeWakeParent(loadMission(c2.id)!, { reason: 'gate' }),
+      '合同：子任务决策门待裁决立即唤醒父任务'
+    )
+    const resolveOut = await runWithMission(parent.id, () =>
+      missionGateTool.invoke({
+        action: 'resolve',
+        child_id: c2.id,
+        gate_id: gateId,
+        resolution: 'SQLite',
+        reason: '轻量',
+      })
+    )
+    const c2Resolved = loadMission(c2.id)!
+    assert(
+      resolveOut.includes('已裁决决策门') &&
+        resolveOut.includes('任务已恢复执行') &&
+        c2Resolved.status === 'active' &&
+        c2Resolved.decisionGates?.[0]?.status === 'resolved' &&
+        c2Resolved.decisionGates?.[0]?.resolution === 'SQLite',
+      '合同：父任务裁决决策门并唤醒子任务'
+    )
+    const dup = await runWithMission(parent.id, () =>
+      missionGateTool.invoke({
+        action: 'resolve',
+        child_id: c2.id,
+        gate_id: gateId,
+        resolution: 'SQLite',
+      })
+    )
+    assert(dup.includes('幂等'), '合同：重复同一裁决幂等成功')
+    const conflict = await runWithMission(parent.id, () =>
+      missionGateTool.invoke({
+        action: 'resolve',
+        child_id: c2.id,
+        gate_id: gateId,
+        resolution: 'Postgres',
+      })
+    )
+    assert(
+      conflict.startsWith('Error:') && conflict.includes('answer_conflict'),
+      '合同：不同裁决报 answer_conflict'
+    )
+    const conflictDirect = resolveDecisionGate(c2.id, gateId, 'MySQL')
+    assert(!conflictDirect.ok && conflictDirect.conflict === true, '合同：resolveDecisionGate 返回 conflict 标记')
+
+    // 根任务决策门：等待用户裁决（needs_user → 裁决后唤醒）
+    const rootGate = createDecisionGate(parent.id, { question: '是否上线？', options: ['上线', '暂缓'] })
+    const rootGateId = rootGate.ok ? rootGate.gate.id : ''
+    assert(rootGate.ok && !!rootGateId, '合同：根任务可创建决策门')
+    const pRoot = loadMission(parent.id)!
+    pRoot.status = 'needs_user'
+    pRoot.escalation = {
+      id: 'esc-root-gate',
+      kind: 'decision',
+      question: '决策门待裁决：是否上线？',
+      tried: [],
+      steps: [],
+      blocking: true,
+      createdAt: new Date().toISOString(),
+    }
+    saveMission(pRoot)
+    const rootResolve = resolveGateAndWake(parent.id, rootGateId, '上线', { by: 'user' })
+    const pRootAfter = loadMission(parent.id)!
+    assert(
+      rootResolve.ok &&
+        rootResolve.woke &&
+        pRootAfter.status === 'active' &&
+        pRootAfter.escalation?.answer === '上线',
+      '合同：用户裁决根任务决策门后恢复执行'
+    )
+
+    // 端到端：子任务提问 → 阻塞并唤醒父任务 → 父任务 mission_answer → 子任务恢复并完成 → 唤醒父任务
+    let e2eChildId = ''
+    const mock = await startMockLlm((sys, userText, hasToolResult) => {
+      if (sys.includes('验收判定器')) {
+        return { content: JSON.stringify({ verdict: 'done', reason: '子目标达成' }) }
+      }
+      if (sys.includes('子 Agent 合同（worker）')) {
+        if (userText.includes('上级对你上一个问题的回答')) {
+          return { content: '已按回答完成' }
+        }
+        if (hasToolResult) return { content: '已提问，等待上级回答' }
+        return {
+          toolCalls: [
+            {
+              id: 'call_ask_e2e',
+              name: 'mission_ask',
+              args: { question: '用方案 A 还是 B？', options: ['A', 'B'] },
+            },
+          ],
+        }
+      }
+      if (sys.includes('协调者合同（coordinator）')) {
+        if (!hasToolResult && userText.includes('待你回答的问题')) {
+          return {
+            toolCalls: [
+              {
+                id: 'call_ans_e2e',
+                name: 'mission_answer',
+                args: { child_id: e2eChildId, answer: '用方案 A' },
+              },
+            ],
+          }
+        }
+        return { content: '已处理子任务消息' }
+      }
+      return { content: 'ok' }
+    })
+    const mockLlm = {
+      provider: 'openai',
+      base_url: mock.url,
+      api_key: 'mock',
+      model: 'gpt-4o',
+      temperature: 0.2,
+    }
+    const pE2e = createMission({
+      id: 'm-wc-e2e-parent',
+      objective: '拆成一个子任务并处理它的提问',
+      workspace: wsDir,
+      llm: mockLlm,
+      acceptance: { gates: [], judge: true },
+      budget: { maxTurns: 5 },
+    })
+    await runWithMission(pE2e.id, () =>
+      missionSpawnTool.invoke({ subtasks: [{ objective: '子目标 E2E', title: '子目标 E2E' }] })
+    )
+    const e2eChild = listChildMissions(pE2e.id)[0]
+    e2eChildId = e2eChild.id
+    const pRun1 = await runMissionTurn(pE2e.id)
+    assert(
+      pRun1.mission?.status === 'waiting' && listChildMissions(pE2e.id).length === 1,
+      '合同 E2E：父任务派生子任务后等待'
+    )
+    const cRun1 = await runMissionTurn(e2eChildId)
+    const cAfterAsk = loadMission(e2eChildId)!
+    assert(
+      cRun1.mission?.status === 'waiting' &&
+        !!cAfterAsk.ask &&
+        !cAfterAsk.ask.answeredAt &&
+        loadMission(pE2e.id)?.status === 'active',
+      '合同 E2E：子任务 blocking 提问后进入 waiting 并唤醒父任务'
+    )
+    const pRun2 = await runMissionTurn(pE2e.id)
+    const cAfterAns = loadMission(e2eChildId)!
+    assert(
+      pRun2.mission?.status === 'waiting' &&
+        !!cAfterAns.ask?.answeredAt &&
+        cAfterAns.status === 'active' &&
+        (cAfterAns.notepad.last_parent_answer || '').includes('用方案 A'),
+      '合同 E2E：父任务 mission_answer 回答后子任务恢复、父任务继续等待'
+    )
+    const cRun2 = await runMissionTurn(e2eChildId)
+    assert(
+      cRun2.mission?.status === 'done' && loadMission(pE2e.id)?.status === 'active',
+      '合同 E2E：子任务完成回执后唤醒父任务汇总'
+    )
+    assert(
+      (loadMission(pE2e.id)?.notepad.children_summary || '').includes('已按回答完成'),
+      '合同 E2E：父任务拿到子任务结果汇总'
+    )
+    await new Promise<void>((r) => mock.srv.close(() => r()))
+    if (prevMissionsDir === undefined) delete process.env.MOE_MISSIONS_DIR
+    else process.env.MOE_MISSIONS_DIR = prevMissionsDir
+    if (prevWorktreesDir === undefined) delete process.env.MOE_WORKTREES_DIR
+    else process.env.MOE_WORKTREES_DIR = prevWorktreesDir
+  }
+
+  // [66] worktree 卫生：base ref / .worktreeinclude / 依赖共享 / 非 git 副本 / 清理重试
+  console.log('\n[66] worktree 卫生')
+  {
+    const prevMissionsDir = process.env.MOE_MISSIONS_DIR
+    const prevWorktreesDir = process.env.MOE_WORKTREES_DIR
+    process.env.MOE_MISSIONS_DIR = path.join(tmpDir, 'missions-hyg')
+    process.env.MOE_WORKTREES_DIR = path.join(tmpDir, 'worktrees-hyg')
+    const gitEnv = { ...process.env }
+    for (const k of Object.keys(gitEnv)) {
+      if (k.startsWith('GIT_')) delete gitEnv[k]
+    }
+    const gitExec = (args: string[], cwd: string) =>
+      execFileSync('git', args, { cwd, stdio: 'pipe', env: gitEnv })
+
+    // 非 git 工作区：复制独立副本（排除 node_modules 等依赖目录）
+    const nonGit = path.join(tmpDir, 'hyg-nogit')
+    fs.mkdirSync(path.join(nonGit, 'sub'), { recursive: true })
+    fs.mkdirSync(path.join(nonGit, 'node_modules', 'pkg'), { recursive: true })
+    fs.writeFileSync(path.join(nonGit, 'keep.txt'), 'keep')
+    fs.writeFileSync(path.join(nonGit, 'sub', 'a.txt'), 'a')
+    fs.writeFileSync(path.join(nonGit, 'node_modules', 'pkg', 'index.js'), 'x')
+    const wsCopy = createSubtaskWorkspace(nonGit, 'p-hyg', 'c-hyg-copy')
+    assert(
+      wsCopy.mode === 'copy' &&
+        wsCopy.isolated &&
+        wsCopy.workspace !== nonGit &&
+        fs.existsSync(path.join(wsCopy.workspace, 'keep.txt')) &&
+        fs.existsSync(path.join(wsCopy.workspace, 'sub', 'a.txt')) &&
+        !fs.existsSync(path.join(wsCopy.workspace, 'node_modules')),
+      '卫生：非 git 工作区复制独立副本并排除依赖目录'
+    )
+
+    // git 仓库：base ref、.worktreeinclude、node_modules 共享、独立分支
+    const repo = path.join(tmpDir, 'hyg-repo')
+    fs.mkdirSync(path.join(repo, 'node_modules', 'dep'), { recursive: true })
+    fs.writeFileSync(path.join(repo, 'node_modules', 'dep', 'index.js'), 'dep')
+    fs.writeFileSync(path.join(repo, '.gitignore'), 'node_modules/\nsecret.env\n')
+    fs.writeFileSync(
+      path.join(repo, '.worktreeinclude'),
+      '# 需要带进 worktree 的 gitignored 文件\nsecret.env\n../escape.txt\n*.log\n'
+    )
+    fs.writeFileSync(path.join(repo, 'secret.env'), 'TOKEN=abc')
+    fs.writeFileSync(path.join(repo, 'a.txt'), 'v1')
+    gitExec(['init'], repo)
+    gitExec(['config', 'user.email', 'moe@test.local'], repo)
+    gitExec(['config', 'user.name', 'MOE Test'], repo)
+    gitExec(['add', '.gitignore', '.worktreeinclude', 'a.txt'], repo)
+    gitExec(['commit', '-m', 'first'], repo)
+    const firstSha = execFileSync('git', ['-C', repo, 'rev-parse', 'HEAD'], {
+      encoding: 'utf-8',
+      env: gitEnv,
+    }).trim()
+    assert(resolveGitBase(repo) === firstSha, '卫生：resolveGitBase 缺省解析 HEAD')
+    assert(resolveGitBase(repo, 'HEAD') === firstSha, '卫生：resolveGitBase 解析 ref')
+    let badRef = ''
+    try {
+      resolveGitBase(repo, 'no-such-ref')
+    } catch (e) {
+      badRef = (e as Error).message
+    }
+    assert(badRef.length > 0, '卫生：非法 base ref 抛错')
+    fs.writeFileSync(path.join(repo, 'b.txt'), 'v2')
+    gitExec(['add', 'b.txt'], repo)
+    gitExec(['commit', '-m', 'second'], repo)
+
+    const parentH = createMission({
+      id: 'm-hyg-parent',
+      objective: '卫生测试',
+      workspace: repo,
+      acceptance: { gates: [], judge: true },
+    })
+    const wsGit = createSubtaskWorkspace(parentH.workspace, parentH.id, 'c-hyg-git', {
+      baseRef: firstSha,
+    })
+    assert(
+      wsGit.mode === 'worktree' &&
+        wsGit.isolated &&
+        wsGit.baseRef === firstSha &&
+        !!wsGit.branch &&
+        wsGit.branch.startsWith('moe/'),
+      '卫生：worktree 记录 base ref 与独立分支'
+    )
+    assert(
+      (wsGit.copied || []).includes('secret.env') &&
+        fs.existsSync(path.join(wsGit.workspace, 'secret.env')) &&
+        !fs.existsSync(path.join(wsGit.workspace, 'escape.txt')) &&
+        !fs.existsSync(path.join(path.dirname(wsGit.workspace), 'escape.txt')),
+      '卫生：.worktreeinclude 复制 gitignored 文件并拒绝越界路径/通配符'
+    )
+    assert(
+      (wsGit.shared || []).includes('node_modules') &&
+        fs.existsSync(path.join(wsGit.workspace, 'node_modules', 'dep', 'index.js')),
+      '卫生：node_modules 共享进 worktree'
+    )
+    assert(
+      !fs.existsSync(path.join(wsGit.workspace, 'b.txt')),
+      '卫生：worktree 从指定 base ref 起点（不含后续提交）'
+    )
+
+    // 清理 worktree：有未提交改动时失败保留，清理后可重试
+    const childMission = createMission({
+      id: 'c-hyg-git',
+      objective: '子任务',
+      workspace: wsGit.workspace,
+      parentId: parentH.id,
+      acceptance: { gates: [], judge: true },
+    })
+    childMission.notepad = { ...childMission.notepad, worktree_mode: 'worktree', worktree_repo: repo }
+    saveMission(childMission)
+    fs.writeFileSync(path.join(wsGit.workspace, 'dirty.txt'), 'dirty')
+    const rmFail = removeSubtaskWorkspace(loadMission('c-hyg-git')!)
+    assert(
+      !rmFail.ok &&
+        rmFail.kept === true &&
+        fs.existsSync(wsGit.workspace) &&
+        readEvents('c-hyg-git').some((e) => e.type === 'workspace' && e.action === 'remove_failed'),
+      '卫生：worktree 有未提交改动时保留并记录 remove_failed（可重试）'
+    )
+    fs.rmSync(path.join(wsGit.workspace, 'dirty.txt'), { force: true })
+    const rmOk = removeSubtaskWorkspace(loadMission('c-hyg-git')!)
+    assert(
+      rmOk.ok &&
+        !fs.existsSync(wsGit.workspace) &&
+        !!loadMission('c-hyg-git')?.notepad.worktree_removed_at,
+      '卫生：清理后重试删除 worktree 成功'
+    )
+
+    const childCopy = createMission({
+      id: 'c-hyg-copy',
+      objective: '副本子任务',
+      workspace: wsCopy.workspace,
+      parentId: parentH.id,
+      acceptance: { gates: [], judge: true },
+    })
+    childCopy.notepad = { ...childCopy.notepad, worktree_mode: 'copy' }
+    saveMission(childCopy)
+    const rmCopy = removeSubtaskWorkspace(loadMission('c-hyg-copy')!)
+    assert(rmCopy.ok && !fs.existsSync(wsCopy.workspace), '卫生：copy 模式子任务可清理独立副本')
+
+    const sharedMission = createMission({
+      id: 'c-hyg-shared',
+      objective: '共享',
+      workspace: nonGit,
+      parentId: parentH.id,
+      acceptance: { gates: [], judge: true },
+    })
+    sharedMission.notepad = { ...sharedMission.notepad, worktree_mode: 'shared' }
+    saveMission(sharedMission)
+    const rmShared = removeSubtaskWorkspace(loadMission('c-hyg-shared')!)
+    assert(
+      !rmShared.ok && rmShared.kept === false && fs.existsSync(nonGit),
+      '卫生：共享模式不删除父目录'
+    )
+
+    const dummy = path.join(tmpDir, 'hyg-dummy')
+    fs.mkdirSync(dummy, { recursive: true })
+    assert(applyWorktreeInclude(dummy, dummy).length === 0, '卫生：无 .worktreeinclude 时返回空')
+
+    if (prevMissionsDir === undefined) delete process.env.MOE_MISSIONS_DIR
+    else process.env.MOE_MISSIONS_DIR = prevMissionsDir
+    if (prevWorktreesDir === undefined) delete process.env.MOE_WORKTREES_DIR
+    else process.env.MOE_WORKTREES_DIR = prevWorktreesDir
+  }
+
+  // [67] 记忆分层与只读巡检（mock LLM）
+  console.log('\n[67] 记忆维护与只读巡检')
+  {
+    const prevMissionsDir = process.env.MOE_MISSIONS_DIR
+    process.env.MOE_MISSIONS_DIR = path.join(tmpDir, 'missions-mem')
+
+    const mock = await startMockLlm((sys) => {
+      if (sys.includes('只读巡检助手')) {
+        return { content: JSON.stringify({ suggestions: ['补写第二章', '检查前文错别字'] }) }
+      }
+      return { content: JSON.stringify({ notes: '- 喜欢悬疑\n- 日更 3000 字', persona: '' }) }
+    })
+    const llmMem = {
+      provider: 'openai',
+      base_url: mock.url,
+      api_key: 'mock',
+      model: 'gpt-4o',
+      temperature: 0.2,
+    }
+    const mMem = createMission({
+      id: 'm-mem-1',
+      objective: '写一本小说',
+      llm: llmMem,
+      acceptance: { gates: [], judge: false },
+    })
+    assert(
+      setMemory(mMem.id, 'persona', '你是资深网文作者').ok &&
+        setMemory(mMem.id, 'notes', '- 喜欢悬疑\n- 喜欢悬疑\n- 日更 3000 字').ok,
+      '记忆：setMemory 写入 persona/notes'
+    )
+    const mM1 = loadMission(mMem.id)!
+    assert(
+      mM1.memory?.persona === '你是资深网文作者' &&
+        (mM1.memory?.notes || '').includes('日更 3000 字'),
+      '记忆：人设与记忆分层保存'
+    )
+    assert(memoryDirtySinceUpkeep(mM1), '记忆：新写入记忆判定为待整理')
+    const memBlock = formatMemoryBlock(mM1)
+    assert(
+      memBlock.includes('长期记忆') &&
+        memBlock.includes('你是资深网文作者') &&
+        buildMissionSystemPrompt(mM1).includes('日更 3000 字'),
+      '记忆：记忆块注入系统提示'
+    )
+    assert(!setMemory(mMem.id, 'bad' as never, 'x').ok, '记忆：非法 key 被拒绝')
+    assert(undoMemory(mMem.id).ok === false, '记忆：没有快照时撤销返回失败')
+    const updMem = await runWithMission(mMem.id, () =>
+      missionUpdateTool.invoke({
+        action: 'set_memory',
+        key: 'notes',
+        value: '- 喜欢悬疑\n- 喜欢悬疑\n- 日更 3000 字',
+      })
+    )
+    assert(updMem.includes('已写入长期记忆'), '记忆：mission_update set_memory 工具可用')
+
+    const upk = await runMemoryUpkeep(mMem.id, { llm: llmMem })
+    const mM2 = loadMission(mMem.id)!
+    assert(
+      upk.ok &&
+        upk.updated === true &&
+        mM2.memory?.notes === '- 喜欢悬疑\n- 日更 3000 字' &&
+        mM2.memory?.persona === '你是资深网文作者' &&
+        !!mM2.memory?.lastUpkeepAt,
+      '记忆：整理归并去重且保留人设'
+    )
+    assert(
+      (mM2.memory?.previous?.notes || '').includes('喜欢悬疑\n- 喜欢悬疑') &&
+        mM2.memory?.previous?.notes !== mM2.memory?.notes,
+      '记忆：整理前保存 previous 快照'
+    )
+    assert(
+      readEvents(mMem.id).some((e) => e.type === 'memory' && e.action === 'upkeep'),
+      '记忆：整理写入 memory 事件'
+    )
+    const undo = undoMemory(mMem.id)
+    assert(
+      undo.ok &&
+        loadMission(mMem.id)?.memory?.notes === '- 喜欢悬疑\n- 喜欢悬疑\n- 日更 3000 字' &&
+        !loadMission(mMem.id)?.memory?.previous,
+      '记忆：undoMemory 恢复整理前快照'
+    )
+    const emptyMem = createMission({
+      id: 'm-mem-empty',
+      objective: '空记忆',
+      llm: llmMem,
+      acceptance: { gates: [], judge: false },
+    })
+    const upkEmpty = await runMemoryUpkeep(emptyMem.id, { llm: llmMem })
+    assert(upkEmpty.ok && upkEmpty.skipped === 'empty', '记忆：无记忆时整理跳过')
+
+    const old = new Date(Date.now() - 13 * 3600 * 1000).toISOString()
+    const mDue = loadMission(mMem.id)!
+    mDue.memory = { ...(mDue.memory || {}), lastUpkeepAt: old }
+    saveMission(mDue)
+    const dueIds = await runDueMemoryUpkeep(new Date(), { minIntervalMs: 12 * 3600 * 1000, max: 5 })
+    assert(dueIds.includes(mMem.id), '记忆：runDueMemoryUpkeep 整理到期任务')
+    const mFresh = loadMission(mMem.id)!
+    mFresh.memory = {
+      ...(mFresh.memory || {}),
+      lastUpkeepAt: new Date(Date.now() + 60_000).toISOString(),
+    }
+    saveMission(mFresh)
+    const dueIds2 = await runDueMemoryUpkeep(new Date(), { minIntervalMs: 1000, max: 5 })
+    assert(!dueIds2.includes(mMem.id), '记忆：未到期/未改动任务不重复整理')
+
+    // 只读巡检
+    const look = await runLookAround(mMem.id, { llm: llmMem })
+    const mM3 = loadMission(mMem.id)!
+    assert(
+      look.ok &&
+        (look.suggestions || []).length === 2 &&
+        mM3.suggestions?.[0]?.text === '补写第二章' &&
+        mM3.suggestions?.[0]?.status === 'new' &&
+        !!mM3.notepad.last_lookaround_at,
+      '巡检：runLookAround 生成建议并记录时间'
+    )
+    assert(
+      readEvents(mMem.id).some((e) => e.type === 'suggestion' && e.action === 'generated'),
+      '巡检：写入 suggestion 事件'
+    )
+    const sug1 = mM3.suggestions!.find((s) => s.text === '补写第二章')!
+    const sug2 = mM3.suggestions!.find((s) => s.text === '检查前文错别字')!
+    assert(
+      adoptSuggestion(mMem.id, sug1.id).ok &&
+        (loadMission(mMem.id)?.subgoals || []).includes('补写第二章'),
+      '巡检：采纳建议转为验收项'
+    )
+    assert(
+      dismissSuggestion(mMem.id, sug2.id).ok &&
+        loadMission(mMem.id)?.suggestions?.find((s) => s.id === sug2.id)?.status === 'dismissed',
+      '巡检：忽略建议'
+    )
+    assert(!adoptSuggestion(mMem.id, 'nope').ok, '巡检：不存在的建议返回错误')
+
+    await new Promise<void>((r) => mock.srv.close(() => r()))
+    if (prevMissionsDir === undefined) delete process.env.MOE_MISSIONS_DIR
+    else process.env.MOE_MISSIONS_DIR = prevMissionsDir
+  }
+
+  // [68] 事件触发自动化（triggers 规则 / 通用事件 / GitHub webhook 归一化）
+  console.log('\n[68] 事件触发自动化')
+  {
+    assert(
+      matchEventRule({ event: 'github.*' }, 'github.pull_request.opened') &&
+        matchEventRule({ event: 'github.pull_request.opened' }, 'github.pull_request.opened') &&
+        !matchEventRule({ event: 'github.pull_request.opened' }, 'github.push') &&
+        matchEventRule({ event: '*' }, 'anything') &&
+        !matchEventRule({ event: '' }, 'anything'),
+      '事件：matchEventRule 支持精确、前缀通配与全匹配'
+    )
+    assert(
+      matchEventRule({ event: 'github.*', source: 'github' }, 'github.push', 'github') &&
+        !matchEventRule({ event: 'github.*', source: 'github' }, 'github.push', 'gitlab') &&
+        !matchEventRule({ event: 'github.*', source: 'github' }, 'github.push'),
+      '事件：source 限定来源匹配'
+    )
+
+    const gh1 = normalizeGithubWebhook({ 'x-github-event': 'pull_request' }, { action: 'opened' })
+    assert(
+      !!gh1 && gh1.event === 'github.pull_request.opened' && gh1.source === 'github',
+      '事件：GitHub pull_request 归一化'
+    )
+    const gh2 = normalizeGithubWebhook(
+      { 'X-GitHub-Event': ['check_run'] },
+      { action: 'completed', check_run: { conclusion: 'failure' } }
+    )
+    assert(!!gh2 && gh2.event === 'github.check_run.failed', '事件：GitHub check_run 失败归一化')
+    const gh3 = normalizeGithubWebhook({ 'x-github-event': 'workflow_run' }, {
+      action: 'completed',
+      workflow_run: { conclusion: 'success' },
+    })
+    assert(!!gh3 && gh3.event === 'github.workflow_run.passed', '事件：GitHub workflow_run 成功归一化')
+    const gh4 = normalizeGithubWebhook({ 'x-github-event': 'push' }, {})
+    assert(!!gh4 && gh4.event === 'github.push', '事件：GitHub push 归一化')
+    assert(normalizeGithubWebhook({}, { action: 'opened' }) === null, '事件：缺少 X-GitHub-Event 返回 null')
+
+    const prevMissionsDir = process.env.MOE_MISSIONS_DIR
+    process.env.MOE_MISSIONS_DIR = path.join(tmpDir, 'missions-evt')
+    const mTrig = createMission({
+      id: 'm-evt-trig',
+      objective: '监听 PR',
+      acceptance: { gates: [], judge: false },
+      triggers: [{ event: 'github.pull_request.opened' }],
+    })
+    const mNoTrig = createMission({
+      id: 'm-evt-none',
+      objective: '不监听',
+      acceptance: { gates: [], judge: false },
+    })
+    const mPaused = createMission({
+      id: 'm-evt-paused',
+      objective: '暂停',
+      acceptance: { gates: [], judge: false },
+      triggers: [{ event: 'github.*' }],
+    })
+    const pz = loadMission(mPaused.id)!
+    pz.status = 'paused'
+    saveMission(pz)
+    const ing = ingestEvent({
+      event: 'github.pull_request.opened',
+      payload: { number: 42 },
+      source: 'github',
+    })
+    assert(
+      ing.ok && ing.matched === 1 && ing.triggered.length === 1 && ing.triggered[0] === mTrig.id,
+      '事件：ingestEvent 只触发匹配规则的 active 任务'
+    )
+    const trigAfter = loadMission(mTrig.id)!
+    assert(
+      (trigAfter.notepad.pending_trigger || '').includes('github.pull_request.opened') &&
+        trigAfter.nextRunAt !== undefined,
+      '事件：触发后写入 pending_trigger 并安排立即运行'
+    )
+    assert(
+      readEvents(mTrig.id).some((e) => e.type === 'trigger' && e.event === 'github.pull_request.opened'),
+      '事件：触发记录 trigger 事件'
+    )
+    assert(
+      !readEvents(mNoTrig.id).some((e) => e.type === 'trigger') &&
+        !readEvents(mPaused.id).some((e) => e.type === 'trigger'),
+      '事件：未声明规则或暂停的任务不被触发'
+    )
+    assert(!ingestEvent({ event: '' }).ok, '事件：缺少 event 返回错误')
+
+    // 工具层：add_trigger / remove_trigger
+    const addTrig = await runWithMission(mNoTrig.id, () =>
+      missionUpdateTool.invoke({ action: 'add_trigger', event: 'github.*', source: 'github' })
+    )
+    assert(
+      addTrig.includes('已添加事件触发规则') &&
+        (loadMission(mNoTrig.id)?.triggers || []).some((r) => r.event === 'github.*' && r.source === 'github'),
+      '事件：mission_update add_trigger 添加规则'
+    )
+    const rmTrig = await runWithMission(mNoTrig.id, () =>
+      missionUpdateTool.invoke({ action: 'remove_trigger', event: 'github.*', source: 'github' })
+    )
+    assert(
+      rmTrig.includes('已移除事件触发规则') && (loadMission(mNoTrig.id)?.triggers || []).length === 0,
+      '事件：mission_update remove_trigger 移除规则'
+    )
+
+    // 路由：POST /api/events 与 POST /api/webhooks/github
+    const evRes = await dispatch({
+      method: 'POST',
+      path: '/api/events',
+      query: {},
+      body: { event: 'github.pull_request.opened', payload: { number: 43 }, source: 'github' },
+    })
+    assert(
+      evRes.status === 200 &&
+        (evRes.data as { triggered?: string[] }).triggered?.includes(mTrig.id) === true,
+      '事件：POST /api/events 路由投递事件'
+    )
+    const ghRes = await dispatch({
+      method: 'POST',
+      path: '/api/webhooks/github',
+      query: {},
+      body: { action: 'opened', number: 44 },
+      headers: { 'x-github-event': 'pull_request' },
+    })
+    assert(
+      ghRes.status === 200 &&
+        (ghRes.data as { normalized?: string }).normalized === 'github.pull_request.opened' &&
+        (ghRes.data as { triggered?: string[] }).triggered?.includes(mTrig.id) === true,
+      '事件：POST /api/webhooks/github 归一化并投递'
+    )
+    const ghBad = await dispatch({
+      method: 'POST',
+      path: '/api/webhooks/github',
+      query: {},
+      body: { action: 'opened' },
+    })
+    assert(ghBad.status === 400, '事件：缺少 GitHub 事件头返回 400')
+
+    if (prevMissionsDir === undefined) delete process.env.MOE_MISSIONS_DIR
+    else process.env.MOE_MISSIONS_DIR = prevMissionsDir
+  }
+
+  // [69] SQLite 索引镜像与契约指南
+  console.log('\n[69] 任务索引与契约指南')
+  {
+    const prevMissionsDir = process.env.MOE_MISSIONS_DIR
+    const prevSqlite = process.env.MOE_MISSIONS_SQLITE
+    process.env.MOE_MISSIONS_DIR = path.join(tmpDir, 'missions-idx')
+    delete process.env.MOE_MISSIONS_SQLITE
+    resetMissionIndexModuleCache()
+    const avail = isMissionIndexAvailable()
+    createMission({
+      id: 'm-idx-1',
+      objective: '索引测试',
+      acceptance: { gates: [], judge: false },
+    })
+    const stats = getMissionStats()
+    assert(
+      stats.total === 1 &&
+        stats.byStatus.active === 1 &&
+        (avail ? stats.index === 'sqlite' : stats.index === 'json'),
+      '索引：getMissionStats 返回统计（sqlite 可用时走索引）'
+    )
+    if (avail) {
+      assert(
+        stats.events >= 2 && listIndexedMissionIds().includes('m-idx-1'),
+        '索引：任务与事件同步进 SQLite 镜像'
+      )
+      deleteMission('m-idx-1')
+      assert(
+        getMissionStats().total === 0 && !listIndexedMissionIds().includes('m-idx-1'),
+        '索引：删除任务同步移除索引'
+      )
+      const rb = rebuildMissionIndex()
+      assert(rb.available && rb.missions === 0, '索引：rebuildMissionIndex 全量重建')
+      process.env.MOE_MISSIONS_SQLITE = '0'
+      resetMissionIndexModuleCache()
+      assert(
+        !isMissionIndexAvailable() && getMissionStats().index === 'json',
+        '索引：MOE_MISSIONS_SQLITE=0 降级为 JSON 统计'
+      )
+      if (prevSqlite === undefined) delete process.env.MOE_MISSIONS_SQLITE
+      else process.env.MOE_MISSIONS_SQLITE = prevSqlite
+      resetMissionIndexModuleCache()
+    } else {
+      assert(stats.index === 'json', '索引：node:sqlite 不可用时降级为 JSON 统计')
+    }
+    resetMissionIndexModuleCache()
+
+    const guide = getMissionGuide()
+    assert(
+      guide.version === MISSION_CONTRACT_VERSION &&
+        guide.text.includes('mission_report') &&
+        guide.text.includes('mission_ask') &&
+        guide.text.includes('mission_gate'),
+      '指南：getMissionGuide 返回当前契约版本与工具约定'
+    )
+    const guideRes = await dispatch({ method: 'GET', path: '/api/missions/guide', query: {}, body: null })
+    assert(
+      guideRes.status === 200 && (guideRes.data as { version?: number }).version === MISSION_CONTRACT_VERSION,
+      '指南：GET /api/missions/guide 返回版本'
+    )
+    const statsRes = await dispatch({ method: 'GET', path: '/api/missions/stats', query: {}, body: null })
+    assert(statsRes.status === 200 && (statsRes.data as { ok?: boolean }).ok === true, '索引：GET /api/missions/stats 可用')
+    const reindexRes = await dispatch({
+      method: 'POST',
+      path: '/api/missions/reindex',
+      query: {},
+      body: {},
+    })
+    assert(
+      reindexRes.status === 200 && (reindexRes.data as { ok?: boolean }).ok === true,
+      '索引：POST /api/missions/reindex 可用'
+    )
+    if (prevMissionsDir === undefined) delete process.env.MOE_MISSIONS_DIR
+    else process.env.MOE_MISSIONS_DIR = prevMissionsDir
+    resetMissionIndexModuleCache()
+  }
+
+  // [70] daemon 端点所有权协议
+  console.log('\n[70] daemon 端点所有权协议')
+  {
+    assert(
+      isNamedPipePath('\\\\.\\pipe\\moe-agent') &&
+        isNamedPipePath('//./pipe/x') &&
+        !isNamedPipePath('/tmp/moe.sock'),
+      '端点：识别命名管道路径'
+    )
+    const dir70 = path.join(tmpDir, 'endpoint70')
+    fs.mkdirSync(dir70, { recursive: true })
+    const mkPair = (name: string): { canonical: string; priv: string } => {
+      const canonical = path.join(dir70, `${name}.sock`)
+      const priv = path.join(dir70, `.p${name}`)
+      fs.writeFileSync(canonical, 'old')
+      fs.writeFileSync(priv, 'new')
+      return { canonical, priv }
+    }
+    let p = mkPair('connected')
+    let r = await claimCanonicalPath(p.canonical, p.priv, async () => 'connected')
+    assert(
+      !r.ok &&
+        (r.reason || '').includes('occupied') &&
+        fs.readFileSync(p.canonical, 'utf-8') === 'old' &&
+        fs.existsSync(p.priv),
+      '端点：规范名有人服务时放弃接管且不删规范名'
+    )
+    p = mkPair('unknown')
+    r = await claimCanonicalPath(p.canonical, p.priv, async () => 'unknown')
+    assert(
+      !r.ok && (r.reason || '').includes('unknown') && fs.readFileSync(p.canonical, 'utf-8') === 'old',
+      '端点：探活不确定（timeout/EPERM）时拒绝替换'
+    )
+    p = mkPair('refused')
+    r = await claimCanonicalPath(p.canonical, p.priv, async () => 'refused')
+    assert(
+      r.ok &&
+        r.via === 'rename' &&
+        fs.readFileSync(p.canonical, 'utf-8') === 'new' &&
+        !fs.existsSync(p.priv),
+      '端点：探活两次 refused 后 rename 原子接管'
+    )
+    p = mkPair('missing')
+    r = await claimCanonicalPath(p.canonical, p.priv, async () => 'missing')
+    assert(
+      r.ok && r.via === 'rename' && fs.readFileSync(p.canonical, 'utf-8') === 'new',
+      '端点：missing 端点被 rename 接管'
+    )
+    p = mkPair('flaky')
+    let probeCalls = 0
+    r = await claimCanonicalPath(p.canonical, p.priv, async () => {
+      probeCalls++
+      return probeCalls === 1 ? 'refused' : 'connected'
+    })
+    assert(
+      !r.ok && probeCalls === 2 && fs.readFileSync(p.canonical, 'utf-8') === 'old',
+      '端点：二次探活变为 connected 时放弃接管'
+    )
+    p = mkPair('flaky2')
+    probeCalls = 0
+    r = await claimCanonicalPath(p.canonical, p.priv, async () => {
+      probeCalls++
+      return probeCalls === 1 ? 'refused' : 'unknown'
+    })
+    assert(!r.ok && probeCalls === 2, '端点：二次探活不确定时放弃接管')
+    const linkCanonical = path.join(dir70, 'fresh.sock')
+    const linkPriv = path.join(dir70, '.pfresh')
+    fs.writeFileSync(linkPriv, 'fresh')
+    r = await claimCanonicalPath(linkCanonical, linkPriv, async () => 'missing')
+    assert(
+      r.ok && r.via === 'link' && fs.readFileSync(linkCanonical, 'utf-8') === 'fresh',
+      '端点：规范名不存在时 link 直接占有'
+    )
+
+    if (process.platform === 'win32') {
+      const pipeName = `\\\\.\\pipe\\moe-own-test-${Date.now().toString(36)}`
+      const s1 = net.createServer()
+      const l1 = await listenWithOwnership(s1, pipeName)
+      assert(l1.ok && l1.mode === 'named-pipe', '端点：Windows 命名管道直接 listen')
+      const s2 = net.createServer()
+      let secondErr = ''
+      try {
+        const l2 = await listenWithOwnership(s2, pipeName)
+        if (!l2.ok) secondErr = l2.reason || 'not ok'
+      } catch (e) {
+        secondErr = (e as Error).message
+      }
+      assert(secondErr.length > 0, '端点：命名管道被占用时第二实例无法接管')
+      await new Promise<void>((res) => s1.close(() => res()))
+    } else {
+      const sock = path.join(dir70, 'moe.sock')
+      const s1 = net.createServer()
+      const l1 = await listenWithOwnership(s1, sock)
+      assert(
+        l1.ok && l1.mode === 'filesystem' && fs.existsSync(sock),
+        '端点：文件系统套接字通过私有名 + link 占有规范名'
+      )
+      const s2 = net.createServer()
+      const l2 = await listenWithOwnership(s2, sock)
+      assert(
+        !l2.ok && (l2.reason || '').includes('occupied') && fs.existsSync(sock),
+        '端点：活跃端点存在时第二实例放弃接管'
+      )
+      const probed = await probeEndpoint(sock, 1000)
+      assert(probed === 'connected', '端点：probeEndpoint 识别活跃端点')
+      await new Promise<void>((res) => s1.close(() => res()))
+      const s3 = net.createServer()
+      const l3 = await listenWithOwnership(s3, sock)
+      assert(l3.ok, '端点：旧端点已死时新实例原子接管')
+      await new Promise<void>((res) => s3.close(() => res()))
+    }
+  }
+
+  // 清理（先关闭 SQLite 索引连接，避免 Windows 上文件被占用无法删除临时目录）
+  closeMissionIndex()
   try {
-    fs.rmSync(tmpDir, { recursive: true })
+    fs.rmSync(tmpDir, { recursive: true, force: true })
   } catch (_e) {
     /* 忽略 */
   }

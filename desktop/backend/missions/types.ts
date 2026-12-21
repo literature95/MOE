@@ -113,6 +113,69 @@ export interface MissionLLM {
   max_tokens?: number
 }
 
+/** 子 Agent 回执（worker_done）：子任务结束前必须主动上报的结构化结果 */
+export interface MissionReport {
+  outcome: 'succeeded' | 'failed'
+  summary: string
+  /** 改动/产出的文件（相对或绝对路径） */
+  files: string[]
+  at: string
+  /** 上报时所在轮次（防陈旧回执结算后续轮次） */
+  turn?: number
+}
+
+/** 子 Agent 向父任务提出的问题（ask）；父任务或用户回答后子任务继续 */
+export interface MissionAsk {
+  id: string
+  question: string
+  options: string[]
+  /** true=子任务暂停等待回答；false=提问后继续干别的 */
+  blocking: boolean
+  createdAt: string
+  answer?: string
+  denied?: boolean
+  reason?: string
+  answeredAt?: string
+  answeredBy?: 'parent' | 'user'
+}
+
+/** 决策门（decision gate）：阻塞任务直到有明确裁决；首个裁决生效，重复不同答案报冲突 */
+export interface DecisionGate {
+  id: string
+  question: string
+  options: string[]
+  createdAt: string
+  createdBy: string
+  status: 'open' | 'resolved'
+  resolution?: string
+  reason?: string
+  resolvedAt?: string
+  resolvedBy?: string
+}
+
+/** 任务记忆：人设（稳定约束）与记忆（沉淀的事实/偏好/教训）分层；previous 供整理后撤销 */
+export interface MissionMemory {
+  persona?: string
+  notes?: string
+  updatedAt?: string
+  lastUpkeepAt?: string
+  previous?: { persona?: string; notes?: string; at: string; reason: string }
+}
+
+/** 只读巡检生成的建议 */
+export interface MissionSuggestion {
+  id: string
+  text: string
+  at: string
+  status: 'new' | 'dismissed' | 'adopted'
+}
+
+/** 事件触发规则：外部事件（webhook / GitHub / CI）匹配后自动唤醒任务；支持 `github.*` 与 `*` 通配 */
+export interface MissionTriggerRule {
+  event: string
+  source?: string
+}
+
 export type MissionVerdictName = 'done' | 'continue' | 'wait' | 'needs_user' | 'blocked'
 
 export interface MissionVerdict {
@@ -147,6 +210,18 @@ export interface Mission {
   /** 交付物绝对路径（回复中识别 + mission_update 登记） */
   artifacts: string[]
   escalation?: Escalation
+  /** 结构化回执（mission_report）；子任务结束前必须上报 */
+  report?: MissionReport
+  /** 待回答/已回答的向上提问（mission_ask） */
+  ask?: MissionAsk
+  /** 决策门列表（mission_gate） */
+  decisionGates?: DecisionGate[]
+  /** 分层记忆：人设 + 记忆（可整理/撤销） */
+  memory?: MissionMemory
+  /** 只读巡检建议 */
+  suggestions?: MissionSuggestion[]
+  /** 事件触发规则（webhook / GitHub / CI） */
+  triggers?: MissionTriggerRule[]
   /** 跨轮状态（游标等），单值 ≤16KB、总 ≤64KB */
   notepad: Record<string, string>
   /** 最近一轮最终回复（≤4000 字符） */
@@ -179,6 +254,12 @@ export type MissionEventType =
   | 'permission'
   | 'trigger'
   | 'error'
+  | 'report'
+  | 'ask'
+  | 'decision'
+  | 'memory'
+  | 'suggestion'
+  | 'workspace'
 
 /**
  * 里程碑定义：时间线只展示这些关键节点（创建/开写/发布/字数阶梯/收入阶梯/第一读者…）。
@@ -215,6 +296,13 @@ export const MAX_NOTEPAD_VALUE_CHARS = 16 * 1024
 export const MAX_NOTEPAD_TOTAL_CHARS = 64 * 1024
 export const MAX_REPLY_KEEP_CHARS = 4000
 export const MAX_GATE_OUTPUT_TAIL = 3000
+export const MAX_REPORT_SUMMARY_CHARS = 2000
+export const MAX_REPORT_FILES = 50
+export const MAX_ASK_OPTIONS = 8
+export const MAX_DECISION_GATES = 20
+export const MAX_MEMORY_CHARS = 8000
+export const MAX_SUGGESTIONS = 20
+export const MAX_TRIGGERS = 20
 
 const VALID_SCHEDULE_KINDS: MissionScheduleKind[] = ['once', 'interval', 'cron', 'self-paced']
 const VALID_TIERS: MissionPermissionTier[] = ['readonly', 'workspace', 'full']
@@ -329,6 +417,164 @@ export function normalizeMilestones(input: unknown): MilestoneDef[] | undefined 
   return out
 }
 
+/** 归一化回执：outcome 只认 succeeded/failed，summary 必填，files 去重限量 */
+export function normalizeReport(input: unknown): MissionReport | undefined {
+  if (!input || typeof input !== 'object') return undefined
+  const o = input as Record<string, unknown>
+  const outcome = o.outcome === 'failed' ? 'failed' : o.outcome === 'succeeded' ? 'succeeded' : null
+  const summary = str(o.summary).trim()
+  if (!outcome || !summary) return undefined
+  const files: string[] = []
+  if (Array.isArray(o.files)) {
+    for (const f of o.files) {
+      const p = str(f).trim()
+      if (p && !files.includes(p)) files.push(p)
+      if (files.length >= MAX_REPORT_FILES) break
+    }
+  }
+  const report: MissionReport = {
+    outcome,
+    summary: summary.slice(0, MAX_REPORT_SUMMARY_CHARS),
+    files,
+    at: str(o.at) || new Date().toISOString(),
+  }
+  if (num(o.turn) !== undefined) report.turn = num(o.turn)
+  return report
+}
+
+/** 归一化向上提问（ask） */
+export function normalizeAsk(input: unknown): MissionAsk | undefined {
+  if (!input || typeof input !== 'object') return undefined
+  const o = input as Record<string, unknown>
+  const id = str(o.id).trim()
+  const question = str(o.question).trim()
+  if (!id || !question) return undefined
+  const options: string[] = []
+  if (Array.isArray(o.options)) {
+    for (const opt of o.options) {
+      const v = str(opt).trim()
+      if (v && !options.includes(v)) options.push(v)
+      if (options.length >= MAX_ASK_OPTIONS) break
+    }
+  }
+  const ask: MissionAsk = {
+    id,
+    question: question.slice(0, 1000),
+    options,
+    blocking: o.blocking !== false,
+    createdAt: str(o.createdAt) || new Date().toISOString(),
+  }
+  if (typeof o.answer === 'string') ask.answer = o.answer.slice(0, 2000)
+  if (o.denied === true) ask.denied = true
+  if (typeof o.reason === 'string' && o.reason.trim()) ask.reason = o.reason.trim().slice(0, 1000)
+  if (typeof o.answeredAt === 'string' && o.answeredAt) ask.answeredAt = o.answeredAt
+  if (o.answeredBy === 'parent' || o.answeredBy === 'user') ask.answeredBy = o.answeredBy
+  return ask
+}
+
+/** 归一化决策门列表 */
+export function normalizeDecisionGates(input: unknown): DecisionGate[] | undefined {
+  if (!Array.isArray(input)) return undefined
+  const out: DecisionGate[] = []
+  const seen = new Set<string>()
+  for (const raw of input) {
+    if (!raw || typeof raw !== 'object') continue
+    const o = raw as Record<string, unknown>
+    const id = str(o.id).trim()
+    const question = str(o.question).trim()
+    if (!id || !question || seen.has(id)) continue
+    const options: string[] = []
+    if (Array.isArray(o.options)) {
+      for (const opt of o.options) {
+        const v = str(opt).trim()
+        if (v && !options.includes(v)) options.push(v)
+        if (options.length >= MAX_ASK_OPTIONS) break
+      }
+    }
+    const gate: DecisionGate = {
+      id,
+      question: question.slice(0, 1000),
+      options,
+      createdAt: str(o.createdAt) || new Date().toISOString(),
+      createdBy: str(o.createdBy) || '',
+      status: o.status === 'resolved' ? 'resolved' : 'open',
+    }
+    if (typeof o.resolution === 'string') gate.resolution = o.resolution.slice(0, 2000)
+    if (typeof o.reason === 'string' && o.reason.trim()) gate.reason = o.reason.trim().slice(0, 1000)
+    if (typeof o.resolvedAt === 'string' && o.resolvedAt) gate.resolvedAt = o.resolvedAt
+    if (typeof o.resolvedBy === 'string' && o.resolvedBy) gate.resolvedBy = o.resolvedBy
+    seen.add(id)
+    out.push(gate)
+    if (out.length >= MAX_DECISION_GATES) break
+  }
+  return out
+}
+
+/** 归一化分层记忆 */
+export function normalizeMemory(input: unknown): MissionMemory | undefined {
+  if (!input || typeof input !== 'object') return undefined
+  const o = input as Record<string, unknown>
+  const mem: MissionMemory = {}
+  if (typeof o.persona === 'string') mem.persona = o.persona.slice(0, MAX_MEMORY_CHARS)
+  if (typeof o.notes === 'string') mem.notes = o.notes.slice(0, MAX_MEMORY_CHARS)
+  if (typeof o.updatedAt === 'string' && o.updatedAt) mem.updatedAt = o.updatedAt
+  if (typeof o.lastUpkeepAt === 'string' && o.lastUpkeepAt) mem.lastUpkeepAt = o.lastUpkeepAt
+  if (o.previous && typeof o.previous === 'object') {
+    const p = o.previous as Record<string, unknown>
+    const at = str(p.at)
+    if (at) {
+      mem.previous = {
+        at,
+        reason: str(p.reason) || 'upkeep',
+        ...(typeof p.persona === 'string' ? { persona: p.persona.slice(0, MAX_MEMORY_CHARS) } : {}),
+        ...(typeof p.notes === 'string' ? { notes: p.notes.slice(0, MAX_MEMORY_CHARS) } : {}),
+      }
+    }
+  }
+  return Object.keys(mem).length ? mem : undefined
+}
+
+/** 归一化巡检建议 */
+export function normalizeSuggestions(input: unknown): MissionSuggestion[] | undefined {
+  if (!Array.isArray(input)) return undefined
+  const out: MissionSuggestion[] = []
+  const seen = new Set<string>()
+  for (const raw of input) {
+    if (!raw || typeof raw !== 'object') continue
+    const o = raw as Record<string, unknown>
+    const id = str(o.id).trim()
+    const text = str(o.text).trim()
+    if (!id || !text || seen.has(id)) continue
+    const status = (['new', 'dismissed', 'adopted'].includes(str(o.status)) ? str(o.status) : 'new') as MissionSuggestion['status']
+    out.push({ id, text: text.slice(0, 500), at: str(o.at) || new Date().toISOString(), status })
+    seen.add(id)
+    if (out.length >= MAX_SUGGESTIONS) break
+  }
+  return out
+}
+
+/** 归一化事件触发规则（去空、去重） */
+export function normalizeTriggers(input: unknown): MissionTriggerRule[] | undefined {
+  if (!Array.isArray(input)) return undefined
+  const out: MissionTriggerRule[] = []
+  const seen = new Set<string>()
+  for (const raw of input) {
+    if (!raw || typeof raw !== 'object') continue
+    const o = raw as Record<string, unknown>
+    const event = str(o.event).trim()
+    if (!event) continue
+    const source = str(o.source).trim() || undefined
+    const key = `${event.toLowerCase()}|${(source || '').toLowerCase()}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    const rule: MissionTriggerRule = { event }
+    if (source) rule.source = source
+    out.push(rule)
+    if (out.length >= MAX_TRIGGERS) break
+  }
+  return out
+}
+
 export function normalizeNotepad(input: unknown): Record<string, string> {
   const raw = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>
   const out: Record<string, string> = {}
@@ -348,4 +594,14 @@ export function isTerminalStatus(s: MissionStatus): boolean {
 
 export function isRunnableStatus(s: MissionStatus): boolean {
   return s === 'active'
+}
+
+/** 是否有待回答的向上提问 */
+export function hasPendingAsk(m: Mission): boolean {
+  return !!m.ask && !m.ask.answeredAt
+}
+
+/** 当前未裁决的决策门 */
+export function openDecisionGates(m: Mission): DecisionGate[] {
+  return (m.decisionGates || []).filter((g) => g.status === 'open')
 }

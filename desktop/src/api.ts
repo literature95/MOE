@@ -1273,6 +1273,66 @@ export interface MilestoneDef {
   unit?: string
 }
 
+/** 子 Agent 结构化回执（mission_report） */
+export interface MissionReport {
+  outcome: 'succeeded' | 'failed'
+  summary: string
+  files: string[]
+  at: string
+  turn?: number
+}
+
+/** 子任务向父任务/用户的提问（mission_ask） */
+export interface MissionAsk {
+  id: string
+  question: string
+  options: string[]
+  blocking: boolean
+  createdAt: string
+  answer?: string
+  answeredAt?: string
+  answeredBy?: 'parent' | 'user'
+  denied?: boolean
+  reason?: string
+}
+
+/** 决策门：阻塞任务直到明确裁决，首个裁决生效（不同答案报 answer_conflict） */
+export interface DecisionGate {
+  id: string
+  question: string
+  options: string[]
+  createdAt: string
+  createdBy?: string
+  status: 'open' | 'resolved'
+  resolution?: string
+  resolvedAt?: string
+  resolvedBy?: string
+  reason?: string
+}
+
+/** 任务分层记忆：persona（人设与约束）+ notes（事实/偏好/教训），previous 用于撤销整理 */
+export interface MissionMemory {
+  persona?: string
+  notes?: string
+  updatedAt?: string
+  lastUpkeepAt?: string
+  previous?: { at: string; reason: string; persona?: string; notes?: string }
+}
+
+/** 只读巡检生成的下一步建议 */
+export interface MissionSuggestion {
+  id: string
+  text: string
+  at: string
+  status: 'new' | 'adopted' | 'dismissed'
+}
+
+/** 事件触发规则（支持 github.* 前缀通配与 *） */
+export interface MissionTriggerRule {
+  event: string
+  source?: string
+}
+
 export interface Mission {
   id: string
   /** 父任务 id：由父任务经 mission_spawn 派生的并行子 Agent */
@@ -1292,6 +1352,12 @@ export interface Mission {
   milestones?: MilestoneDef[]
   artifacts: string[]
   escalation?: MissionEscalation
+  report?: MissionReport
+  ask?: MissionAsk
+  decisionGates?: DecisionGate[]
+  memory?: MissionMemory
+  suggestions?: MissionSuggestion[]
+  triggers?: MissionTriggerRule[]
   notepad: Record<string, string>
   lastReply?: string
   lastVerdict?: MissionVerdict
@@ -1333,6 +1399,8 @@ export interface CreateMissionRequest {
   llm?: MissionLLMRequest
   subgoals?: string[]
   milestones?: MilestoneDef[]
+  memory?: Partial<MissionMemory>
+  triggers?: MissionTriggerRule[]
   draft?: boolean
 }
 
@@ -1457,4 +1525,157 @@ export async function triggerMission(
 export async function fetchMissionInbox(): Promise<MissionInboxItem[]> {
   const data = await request<{ inbox?: MissionInboxItem[] }>('GET', '/api/inbox')
   return data.inbox || []
+}
+
+// ============ 任务协作扩展（回执 / 提问 / 决策门 / 记忆 / 巡检 / 事件触发） ============
+
+export interface MissionStats {
+  total: number
+  byStatus: Record<string, number>
+  events: number
+  index: 'sqlite' | 'json'
+}
+
+export async function fetchMissionStats(): Promise<MissionStats> {
+  const data = await request<{ ok?: boolean; stats?: MissionStats; error?: string }>(
+    'GET',
+    '/api/missions/stats'
+  )
+  if (!data.stats) throw new Error(data.error || '获取任务统计失败')
+  return data.stats
+}
+
+export async function fetchMissionGuide(): Promise<{ version: number; topic: string; text: string }> {
+  const data = await request<{ ok?: boolean; version?: number; topic?: string; text?: string }>(
+    'GET',
+    '/api/missions/guide'
+  )
+  return { version: data.version || 0, topic: data.topic || 'mission', text: data.text || '' }
+}
+
+/** 回答子任务的提问（用户/父任务代为回答） */
+export async function answerChildAsk(
+  id: string,
+  input: { answer?: string; deny?: boolean; reason?: string }
+): Promise<{ ok: boolean; error?: string; mission?: Mission; woke?: boolean }> {
+  const data = await request<{ ok?: boolean; error?: string; mission?: Mission; woke?: boolean }>(
+    'POST',
+    `/api/missions/${encodeURIComponent(id)}/ask-answer`,
+    { body: input }
+  )
+  return { ok: data.ok !== false, error: data.error, mission: data.mission, woke: data.woke }
+}
+
+/** 裁决决策门（首个裁决生效；不同答案返回 conflict） */
+export async function resolveMissionGate(
+  id: string,
+  gateId: string,
+  resolution: string,
+  reason?: string
+): Promise<{ ok: boolean; conflict?: boolean; duplicate?: boolean; error?: string; woke?: boolean }> {
+  const data = await request<{
+    ok?: boolean
+    conflict?: boolean
+    duplicate?: boolean
+    error?: string
+    woke?: boolean
+  }>('POST', `/api/missions/${encodeURIComponent(id)}/gates/resolve`, {
+    body: { gate_id: gateId, resolution, reason },
+  })
+  return {
+    ok: data.ok !== false,
+    conflict: !!data.conflict,
+    duplicate: !!data.duplicate,
+    error: data.error,
+    woke: data.woke,
+  }
+}
+
+export async function runMemoryUpkeep(
+  id: string,
+  reason?: string
+): Promise<{ ok: boolean; updated?: boolean; skipped?: string; error?: string }> {
+  const data = await request<{ ok?: boolean; updated?: boolean; skipped?: string; error?: string }>(
+    'POST',
+    `/api/missions/${encodeURIComponent(id)}/memory/upkeep`,
+    { body: { reason } }
+  )
+  return { ok: data.ok !== false, updated: data.updated, skipped: data.skipped, error: data.error }
+}
+
+export async function undoMissionMemory(
+  id: string
+): Promise<{ ok: boolean; error?: string; mission?: Mission }> {
+  const data = await request<{ ok?: boolean; error?: string; mission?: Mission }>(
+    'POST',
+    `/api/missions/${encodeURIComponent(id)}/memory/undo`,
+    { body: {} }
+  )
+  return { ok: data.ok !== false, error: data.error, mission: data.mission }
+}
+
+export async function runLookAround(
+  id: string
+): Promise<{ ok: boolean; error?: string; suggestions?: MissionSuggestion[] }> {
+  const data = await request<{ ok?: boolean; error?: string; suggestions?: MissionSuggestion[] }>(
+    'POST',
+    `/api/missions/${encodeURIComponent(id)}/lookaround`,
+    { body: {} }
+  )
+  return { ok: data.ok !== false, error: data.error, suggestions: data.suggestions }
+}
+
+export async function adoptSuggestion(
+  id: string,
+  suggestionId: string
+): Promise<{ ok: boolean; error?: string; mission?: Mission }> {
+  const data = await request<{ ok?: boolean; error?: string; mission?: Mission }>(
+    'POST',
+    `/api/missions/${encodeURIComponent(id)}/suggestions/${encodeURIComponent(suggestionId)}/adopt`,
+    { body: {} }
+  )
+  return { ok: data.ok !== false, error: data.error, mission: data.mission }
+}
+
+export async function dismissSuggestion(
+  id: string,
+  suggestionId: string
+): Promise<{ ok: boolean; error?: string; mission?: Mission }> {
+  const data = await request<{ ok?: boolean; error?: string; mission?: Mission }>(
+    'POST',
+    `/api/missions/${encodeURIComponent(id)}/suggestions/${encodeURIComponent(suggestionId)}/dismiss`,
+    { body: {} }
+  )
+  return { ok: data.ok !== false, error: data.error, mission: data.mission }
+}
+
+export async function cleanupMissionWorkspace(
+  id: string
+): Promise<{ ok: boolean; kept?: boolean; error?: string }> {
+  const data = await request<{ ok?: boolean; kept?: boolean; error?: string }>(
+    'POST',
+    `/api/missions/${encodeURIComponent(id)}/cleanup`,
+    { body: {} }
+  )
+  return { ok: data.ok !== false, kept: data.kept, error: data.error }
+}
+
+/** 投递外部事件（按任务 triggers 规则匹配并唤醒） */
+export async function ingestMissionEvent(input: {
+  event: string
+  payload?: unknown
+  source?: string
+}): Promise<{ ok: boolean; error?: string; triggered?: string[]; matched?: number }> {
+  const data = await request<{
+    ok?: boolean
+    error?: string
+    triggered?: string[]
+    matched?: number
+  }>('POST', '/api/events', { body: input })
+  return {
+    ok: data.ok !== false,
+    error: data.error,
+    triggered: data.triggered || [],
+    matched: data.matched || 0,
+  }
 }

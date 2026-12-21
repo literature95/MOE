@@ -115,7 +115,78 @@ function summarizeEvent(e: MissionEvent): EventView {
     case 'spawn':
       return {
         label: '子任务',
-        text: `派生 ${s('title') || s('childId')}${s('workspace') ? ` · ${s('workspace')}` : ''}`,
+        text: `派生 ${s('title') || s('childId')}${
+          s('mode') === 'worktree'
+            ? ` · worktree${s('branch') ? ` ${s('branch')}` : ''}`
+            : s('mode') === 'copy'
+              ? ' · 独立副本'
+              : s('workspace')
+                ? ` · ${s('workspace')}`
+                : ''
+        }${s('warning') ? ` ⚠ ${s('warning')}` : ''}`,
+        tone: 'info',
+      }
+    case 'report':
+      return {
+        label: '回执',
+        text: `${s('outcome') === 'failed' ? '失败' : '成功'} · ${s('summary').slice(0, 160)}${
+          Array.isArray(e.files) && e.files.length ? ` · 文件 ${e.files.length} 个` : ''
+        }`,
+        tone: s('outcome') === 'failed' ? 'fail' : 'ok',
+      }
+    case 'ask':
+      return {
+        label: '提问',
+        text:
+          s('action') === 'answered'
+            ? `已${s('denied') === 'true' ? '拒绝' : '回答'}：${s('answer').slice(0, 140)}`
+            : `${s('title') ? `${s('title')} · ` : ''}${s('question').slice(0, 160)}`,
+        tone: s('action') === 'answered' ? 'ok' : 'warn',
+      }
+    case 'decision':
+      return {
+        label: '决策门',
+        text:
+          s('action') === 'resolved'
+            ? `已裁决：${s('resolution').slice(0, 140)}`
+            : `待裁决：${s('question').slice(0, 160)}`,
+        tone: s('action') === 'resolved' ? 'ok' : 'warn',
+      }
+    case 'memory':
+      return {
+        label: '记忆',
+        text:
+          s('action') === 'upkeep'
+            ? `整理记忆（${s('changed') === 'true' ? '已归并' : '无变化'}）`
+            : s('action') === 'undo'
+              ? '撤销上一次整理'
+              : `写入 ${s('key')}（${s('chars')} 字符）`,
+        tone: 'info',
+      }
+    case 'suggestion':
+      return {
+        label: '巡检',
+        text:
+          s('action') === 'adopted'
+            ? `采纳建议：${s('text').slice(0, 140)}`
+            : s('action') === 'dismissed'
+              ? '忽略一条建议'
+              : `生成 ${s('count')} 条建议`,
+        tone: s('action') === 'adopted' ? 'ok' : 'info',
+      }
+    case 'workspace':
+      return {
+        label: '工作区',
+        text:
+          s('action') === 'removed'
+            ? `已清理（${s('mode')}）`
+            : `清理失败（保留可重试）：${s('error').slice(0, 120)}`,
+        tone: s('action') === 'removed' ? 'ok' : 'fail',
+      }
+    case 'trigger':
+      return {
+        label: '事件',
+        text: `${s('event') || s('action')}${s('source') ? `（${s('source')}）` : ''}`,
         tone: 'info',
       }
     case 'milestone': {
@@ -1132,6 +1203,11 @@ function MissionDetail({
           return ['created', 'blocked', 'needs_user', 'done', 'paused', 'resumed'].includes(r)
         }
         if (e.type === 'escalation') return e.action !== 'resolved'
+        if (e.type === 'report') return true
+        if (e.type === 'decision') return true
+        if (e.type === 'ask') return e.action === 'created' || e.action === 'received'
+        if (e.type === 'suggestion') return e.action === 'adopted'
+        if (e.type === 'workspace') return e.action === 'removed'
         return false
       }),
     [timeline]

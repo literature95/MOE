@@ -97,7 +97,7 @@ async function main(): Promise<void> {
   console.log('[1] registry 工具注册表')
   const names = ALL_TOOLS.map((t) => t.name)
   console.log(`    注册工具(${names.length}): ${names.join(', ')}`)
-  assert(names.length === 44, `应注册 44 个工具(实际 ${names.length})`)
+  assert(names.length === 48, `应注册 48 个工具(实际 ${names.length})`)
   for (const expected of [
     'grep',
     'glob',
@@ -139,6 +139,10 @@ async function main(): Promise<void> {
     'mission_create',
     'mission_update',
     'mission_spawn',
+    'mission_report',
+    'mission_ask',
+    'mission_answer',
+    'mission_gate',
     'resource_request',
     'skill_manage',
     'skill_install',
@@ -155,8 +159,8 @@ async function main(): Promise<void> {
   const skillCount = getAllTools().filter((t) => t.category === 'skill').length
   console.log(`    生成 ${descLines.length} 行描述（其中技能工具 ${skillCount} 行）`)
   assert(
-    descLines.length === 44 + skillCount,
-    `描述应为 44+技能行(实际 ${descLines.length}, 技能 ${skillCount})`
+    descLines.length === 48 + skillCount,
+    `描述应为 48+技能行(实际 ${descLines.length}, 技能 ${skillCount})`
   )
   assert(desc.includes('`grep`'), '描述含 grep')
   assert(desc.includes('`open_browser`'), '描述含 open_browser（内置浏览器面板）')

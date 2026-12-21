@@ -62,6 +62,8 @@ import {
   updateMission,
   deleteMission,
   readEvents,
+  getMissionStats,
+  rebuildMissionIndex,
 } from './missions/store'
 import type { UpdateMissionPatch } from './missions/store'
 import {
@@ -72,6 +74,12 @@ import {
   runMissionNow,
   triggerMission,
 } from './missions/runner'
+import { answerAsk, resolveGateAndWake } from './missions/coordination'
+import { removeSubtaskWorkspace } from './missions/subtasks'
+import { runMemoryUpkeep, undoMemory } from './missions/memory'
+import { runLookAround, adoptSuggestion, dismissSuggestion } from './missions/lookaround'
+import { ingestEvent, normalizeGithubWebhook } from './missions/events'
+import { getMissionGuide } from './missions/guide'
 import { draftContract } from './missions/judge'
 import { resolveLLMFromConfig } from './missions/llm'
 import type { MissionLLM } from './missions/types'
@@ -226,6 +234,8 @@ interface DispatchRequest {
   path: string
   query: Record<string, string>
   body: unknown
+  /** 原始请求头（HTTP 传输层提供；pipe 传输层可缺省） */
+  headers?: Record<string, string | string[] | undefined>
 }
 
 interface DispatchResult {
@@ -1009,6 +1019,18 @@ async function dispatch(req: DispatchRequest): Promise<DispatchResult> {
     return { status: 200, data: { missions: listMissions() } }
   }
 
+  if (p === '/api/missions/stats' && method === 'GET') {
+    return { status: 200, data: { ok: true, stats: getMissionStats() } }
+  }
+
+  if (p === '/api/missions/reindex' && method === 'POST') {
+    return { status: 200, data: { ok: true, ...rebuildMissionIndex() } }
+  }
+
+  if (p === '/api/missions/guide' && method === 'GET') {
+    return { status: 200, data: { ok: true, ...getMissionGuide(q.topic || 'mission') } }
+  }
+
   if (p === '/api/missions' && method === 'POST') {
     const b = (body || {}) as Record<string, unknown>
     try {
@@ -1024,6 +1046,8 @@ async function dispatch(req: DispatchRequest): Promise<DispatchResult> {
         llm: (b.llm as MissionLLM | undefined) || undefined,
         subgoals: Array.isArray(b.subgoals) ? b.subgoals.map(String) : undefined,
         milestones: b.milestones,
+        memory: b.memory,
+        triggers: b.triggers,
         draft: b.draft === true,
       })
       return { status: 200, data: { ok: true, mission: m } }
@@ -1080,6 +1104,56 @@ async function dispatch(req: DispatchRequest): Promise<DispatchResult> {
     return { status: r.ok ? 200 : 404, data: r }
   }
 
+  // 事件触发自动化（P2-9）：POST { event, payload?, source? } → 按任务 triggers 规则匹配并唤醒
+  if (p === '/api/events' && method === 'POST') {
+    const b = (body || {}) as { event?: string; payload?: unknown; source?: string }
+    const r = ingestEvent({ event: String(b.event || ''), payload: b.payload, source: b.source })
+    return { status: r.ok ? 200 : 400, data: r }
+  }
+
+  // GitHub webhook 入口：按 X-GitHub-Event 归一化为 github.<event>.<action> 后投递
+  if (p === '/api/webhooks/github' && method === 'POST') {
+    const b = (body || {}) as Record<string, unknown>
+    const headers: Record<string, unknown> = { ...(req.headers || {}) }
+    if (!headers['x-github-event'] && b.github_event) headers['x-github-event'] = b.github_event
+    const norm = normalizeGithubWebhook(headers, body)
+    if (!norm) return { status: 400, data: { ok: false, error: 'missing X-GitHub-Event header' } }
+    const r = ingestEvent({ event: norm.event, payload: norm.payload, source: 'github' })
+    return { status: 200, data: { ...r, normalized: norm.event } }
+  }
+
+  // 多段任务子路由（决策门 / 记忆 / 建议）——放在单段 missionMatch 之前
+  const gateResolveMatch = p.match(/^\/api\/missions\/([^/]+)\/gates\/resolve$/)
+  if (gateResolveMatch && method === 'POST') {
+    const mid = decodeURIComponent(gateResolveMatch[1])
+    const b = (body || {}) as { gate_id?: string; gateId?: string; resolution?: string; reason?: string }
+    const gateId = String(b.gate_id || b.gateId || '').trim()
+    if (!gateId) return { status: 200, data: { ok: false, error: 'gate_id is required' } }
+    const r = resolveGateAndWake(mid, gateId, String(b.resolution || ''), { reason: b.reason, by: 'user' })
+    return { status: r.ok ? 200 : r.conflict ? 409 : 404, data: r }
+  }
+
+  const memoryOpMatch = p.match(/^\/api\/missions\/([^/]+)\/memory\/(upkeep|undo)$/)
+  if (memoryOpMatch && method === 'POST') {
+    const mid = decodeURIComponent(memoryOpMatch[1])
+    const op = memoryOpMatch[2]
+    if (op === 'undo') {
+      const r = undoMemory(mid)
+      return { status: r.ok ? 200 : 400, data: r }
+    }
+    const b = (body || {}) as { reason?: string }
+    const r = await runMemoryUpkeep(mid, { reason: b.reason || '手动整理记忆' })
+    return { status: r.ok ? 200 : 400, data: r }
+  }
+
+  const suggestionMatch = p.match(/^\/api\/missions\/([^/]+)\/suggestions\/([^/]+)\/(adopt|dismiss)$/)
+  if (suggestionMatch && method === 'POST') {
+    const mid = decodeURIComponent(suggestionMatch[1])
+    const sid = decodeURIComponent(suggestionMatch[2])
+    const r = suggestionMatch[3] === 'adopt' ? adoptSuggestion(mid, sid) : dismissSuggestion(mid, sid)
+    return { status: r.ok ? 200 : 404, data: r }
+  }
+
   const missionMatch = p.match(/^\/api\/missions\/([^/]+)(?:\/([a-z-]+))?$/)
   if (missionMatch) {
     const mid = decodeURIComponent(missionMatch[1])
@@ -1107,6 +1181,8 @@ async function dispatch(req: DispatchRequest): Promise<DispatchResult> {
       if (b.llm !== undefined) patch.llm = (b.llm as MissionLLM) || null
       if (Array.isArray(b.subgoals)) patch.subgoals = b.subgoals.map(String)
       if (b.milestones !== undefined) patch.milestones = b.milestones
+      if (b.memory !== undefined) patch.memory = b.memory
+      if (b.triggers !== undefined) patch.triggers = b.triggers
       const updated = updateMission(mid, patch)
       return { status: 200, data: { ok: true, mission: updated } }
     }
@@ -1152,6 +1228,22 @@ async function dispatch(req: DispatchRequest): Promise<DispatchResult> {
       const b = (body || {}) as { event?: string; payload?: unknown; source?: string }
       const r = triggerMission(mid, { event: b.event, payload: b.payload, source: b.source || 'webhook' })
       return { status: 200, data: r }
+    }
+
+    if (action === 'ask-answer' && method === 'POST') {
+      const b = (body || {}) as { answer?: string; deny?: boolean; reason?: string }
+      const r = answerAsk(mid, { answer: b.answer, deny: b.deny === true, reason: b.reason, by: 'user' })
+      return { status: r.ok ? 200 : 400, data: r }
+    }
+
+    if (action === 'lookaround' && method === 'POST') {
+      const r = await runLookAround(mid)
+      return { status: r.ok ? 200 : 400, data: r }
+    }
+
+    if (action === 'cleanup' && method === 'POST') {
+      const r = removeSubtaskWorkspace(m)
+      return { status: r.ok ? 200 : r.kept ? 409 : 400, data: r }
     }
 
     return { status: 404, data: { ok: false, error: 'unknown mission action' } }

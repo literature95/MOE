@@ -14,6 +14,11 @@ import { formatGateFailures, runGates, type GatesOutcome } from './gates'
 import { judgeMission } from './judge'
 import { detectMilestones } from './milestones'
 import { formatChildrenSummary, listChildMissions, maybeWakeParent, pendingChildren } from './subtasks'
+import {
+  formatOpenGatesForPrompt,
+  formatParentAnswerForPrompt,
+  formatPendingAsksForParent,
+} from './coordination'
 import { preflightMission, resolveMissionLLM, type ResolvedLLM } from './llm'
 import { computeNextRun, initialNextRun } from './next-run'
 import { notifyMission } from './notify'
@@ -26,14 +31,19 @@ import {
 } from './store'
 import {
   AUTONOMY_RULES,
+  COORDINATOR_CONTRACT,
+  WORKER_CONTRACT,
   buildContinuationPrompt,
   buildKickoffPrompt,
   buildScheduledPrompt,
   formatGateSummaryForJudge,
+  formatMemoryBlock,
 } from './prompts'
+import { MISSION_CONTRACT_VERSION } from './guide'
 import {
   DEFAULT_SELF_PACE_MAX_MS,
   DEFAULT_SELF_PACE_MIN_MS,
+  openDecisionGates,
   type Escalation,
   type Mission,
   type MissionEvent,
@@ -83,14 +93,28 @@ export function buildMissionSystemPrompt(mission: Mission): string {
   const base = expert
     ? stripChoicesHint(buildExpertSystemPrompt('', expert))
     : '你是一个可靠、务实的智能助手，擅长自己查找资料、使用工具并把事情做完。'
+  const isWorker = !!mission.parentId
+  const hasChildren = !isWorker && listChildMissions(mission.id).length > 0
+  const blocks: string[] = [AUTONOMY_RULES, `> 协作契约版本：mission contract v${MISSION_CONTRACT_VERSION}`]
+  if (isWorker) blocks.push(WORKER_CONTRACT)
+  if (hasChildren) blocks.push(COORDINATOR_CONTRACT)
+  const memBlock = formatMemoryBlock(mission)
+  if (memBlock) blocks.push(memBlock)
+  if (mission.ask && !mission.ask.answeredAt) {
+    blocks.push(
+      `## 待上级回答的提问\n- ${mission.ask.question}${mission.ask.options.length ? `（选项：${mission.ask.options.join(' / ')}）` : ''}\n回答到达前不要重复提问。`
+    )
+  }
+  if (openDecisionGates(mission).length) blocks.push(formatOpenGatesForPrompt(mission))
   const meta = [
     '',
     '',
-    AUTONOMY_RULES,
+    ...blocks,
     '',
     `## 当前任务`,
     `- 任务 ID：${mission.id}`,
     `- 标题：${mission.title}`,
+    `- 角色：${isWorker ? `子 Agent（父任务 ${mission.parentId}）` : hasChildren ? '协调者（已派生子任务）' : '独立任务'}`,
     mission.workspace ? `- 工作区：${mission.workspace}` : '- 工作区：未指定（仅可用非文件类工具）',
     `- 权限档位：${mission.permissionTier}`,
   ].join('\n')
@@ -427,6 +451,11 @@ export async function runMissionTurn(id: string, opts: RunMissionOptions = {}): 
     mission.notepad.last_user_answer && turnNo > 1
       ? `${userPrompt}\n\n## 用户对你上一个问题的回答\n${mission.notepad.last_user_answer}`
       : userPrompt
+  // 子任务：父任务/用户对提问的回答注入本轮提示
+  if (mission.parentId) {
+    const parentAnswerBlock = formatParentAnswerForPrompt(mission)
+    if (parentAnswerBlock) promptWithAnswer = `${promptWithAnswer}\n\n${parentAnswerBlock}`
+  }
   // 外部事件触发（webhook）注入本轮提示，消费后清除避免重复
   if (mission.notepad.pending_trigger) {
     const triggerBlock = formatPendingTrigger(mission.notepad.pending_trigger)
@@ -440,6 +469,8 @@ export async function runMissionTurn(id: string, opts: RunMissionOptions = {}): 
   const childrenForPrompt = listChildMissions(id)
   if (childrenForPrompt.length) {
     promptWithAnswer = `${promptWithAnswer}\n\n## 子 Agent 子任务结果\n${formatChildrenSummary(childrenForPrompt)}`
+    const asksBlock = formatPendingAsksForParent(childrenForPrompt)
+    if (asksBlock) promptWithAnswer = `${promptWithAnswer}\n\n${asksBlock}`
   }
 
   const config: AgentLoopConfig = {
@@ -559,6 +590,69 @@ export async function runMissionTurn(id: string, opts: RunMissionOptions = {}): 
     saveMission(mission)
     appendEvent(id, { type: 'status', status: 'needs_user', reason: mission.escalation.question })
     await notifyMission(mission, { kind: 'needs_user', summary: mission.escalation.question })
+    return finish({ ran: true, mission })
+  }
+
+  // 阻塞型提问（mission_ask blocking）：子任务等待上级回答 → waiting 并唤醒父任务
+  if (mission.ask && !mission.ask.answeredAt && mission.ask.blocking) {
+    mission.status = 'waiting'
+    mission.nextRunAt = undefined
+    saveMission(mission)
+    appendEvent(id, {
+      type: 'status',
+      status: 'waiting',
+      reason: `等待上级回答提问：${mission.ask.question.slice(0, 120)}`,
+    })
+    if (mission.parentId) {
+      try {
+        maybeWakeParent(mission, { reason: 'ask' })
+      } catch (e) {
+        console.warn(`[mission] wake parent (ask) failed ${id}:`, (e as Error).message)
+      }
+    }
+    return finish({ ran: true, mission })
+  }
+
+  // 未裁决的决策门：子任务 → 等待上级裁决并唤醒父任务；根任务 → needs_user 等用户裁决
+  const openGates = openDecisionGates(mission)
+  if (openGates.length) {
+    if (mission.parentId) {
+      mission.status = 'waiting'
+      mission.nextRunAt = undefined
+      saveMission(mission)
+      appendEvent(id, {
+        type: 'status',
+        status: 'waiting',
+        reason: `等待上级裁决 ${openGates.length} 个决策门`,
+      })
+      try {
+        maybeWakeParent(mission, { reason: 'gate' })
+      } catch (e) {
+        console.warn(`[mission] wake parent (gate) failed ${id}:`, (e as Error).message)
+      }
+      return finish({ ran: true, mission })
+    }
+    const question = `决策门待裁决：${openGates
+      .map((g) => `${g.question}${g.options.length ? `（可选：${g.options.join(' / ')}）` : ''}`)
+      .join('；')}`
+    mission.status = 'needs_user'
+    mission.nextRunAt = undefined
+    if (!mission.escalation || mission.escalation.resolvedAt) {
+      const esc: Escalation = {
+        id: makeEscalationId(),
+        kind: 'blocked',
+        question,
+        tried: [],
+        steps: [],
+        blocking: true,
+        createdAt: new Date().toISOString(),
+      }
+      mission.escalation = esc
+      appendEvent(id, { type: 'escalation', ...esc })
+    }
+    saveMission(mission)
+    appendEvent(id, { type: 'status', status: 'needs_user', reason: question })
+    await notifyMission(mission, { kind: 'needs_user', summary: question })
     return finish({ ran: true, mission })
   }
 

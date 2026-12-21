@@ -17,6 +17,7 @@ import {
   call as callMsg,
 } from '../protocol'
 import type { ProtocolMessage } from '../protocol'
+import { listenWithOwnership } from './endpoint-ownership'
 
 interface StreamContext {
   cancelled: boolean
@@ -108,7 +109,20 @@ function startPipeTransport(pipePath: string): net.Server {
     console.error(`[pipe] listen error on ${pipePath}: ${e.message}`)
     process.exit(1)
   })
-  server.listen(pipePath)
+  // 端点所有权（P2-7）：POSIX 文件系统套接字用私有名绑定 + link/探活/rename 原子接管；
+  // Windows 命名管道由 OS 保证独占，直接监听。
+  void listenWithOwnership(server, pipePath)
+    .then((r) => {
+      if (!r.ok) {
+        console.error(`[pipe] 无法接管端点 ${pipePath}: ${r.reason || 'unknown'}`)
+        process.exit(1)
+      }
+      console.log(`[pipe] listening on ${pipePath} (${r.mode})`)
+    })
+    .catch((e) => {
+      console.error(`[pipe] listen failed on ${pipePath}: ${(e as Error).message}`)
+      process.exit(1)
+    })
   return server
 }
 
