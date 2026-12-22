@@ -19,6 +19,7 @@ import {
 } from './store/memory'
 import { listProviders } from './models/providers'
 import { getUsage } from './models/usage'
+import { readTimings, summarizeTimings, formatReplay, clearTimings } from './timing'
 import { fetchProviderModels } from './models/model-list'
 import { getLLM } from './models/llm'
 import { loadAllSkills } from './skills/manager'
@@ -393,6 +394,21 @@ async function dispatch(req: DispatchRequest): Promise<DispatchResult> {
     return { status: 200, data: { ok: deleteExpert(id) } }
   }
 
+  // 六时钟延迟日志与 replay（~/.moe/timing/actions.jsonl）
+  if (p === '/api/timing' && method === 'GET') {
+    const limit = Math.min(2000, Math.max(1, Number(q?.limit) || 100))
+    const records = readTimings(limit)
+    return { status: 200, data: { records, stats: summarizeTimings(records) } }
+  }
+  if (p === '/api/timing/replay' && method === 'GET') {
+    const limit = Math.min(2000, Math.max(1, Number(q?.limit) || 30))
+    const records = readTimings(limit)
+    return { status: 200, data: { table: formatReplay(records, limit), stats: summarizeTimings(records) } }
+  }
+  if (p === '/api/timing/clear' && method === 'POST') {
+    clearTimings()
+    return { status: 200, data: { ok: true } }
+  }
   if (p === '/api/models/usage' && method === 'GET') {
     return { status: 200, data: getUsage() }
   }

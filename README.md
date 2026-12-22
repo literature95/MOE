@@ -232,6 +232,22 @@ npm run dist:win        # = npm run build && build-launcher.mjs && scripts/dist-
 - **管理 API**：`GET /api/routing`（配置 + 网关状态 + 聚合模型目录 + 健康状态 + 事件 + stats/requests）、`PUT /api/routing`（保存并热应用：启动/重启/停止监听）、`POST /api/routing/reset`（清空熔断状态与事件）。配置持久化 `~/.moe/routing.json`（测试可用 `MOE_ROUTING_PATH` 覆盖；模型目标读取 `config.json`，测试可用 `MOE_CONFIG_PATH` 覆盖）。
 - **限制**：回环地址无鉴权；流式响应一旦已向客户端发送内容就无法再换 target（只在首字节前故障转移）；不接管其它工具配置；`stop`/`n` 等 OpenAI 参数与 Anthropic `thinking`/`top_k`/`stop_sequences` 未全部透传；Anthropic `count_tokens` 端点暂未实现。
 
+### 3.4.2 六时钟延迟日志与 replay（参考 Freefall）
+
+> `backend/timing.ts`：agent 主循环每一轮（inner loop 迭代）记一条 `ActionTiming`，六段毫秒数追加落本机 `~/.moe/timing/actions.jsonl`（`MOE_TIMING_PATH` 可覆盖，`MAX_LINES=2000` 环形裁剪；`MOE_TIMING_DISABLED=1` 关闭）。只记时间戳与动作标签，不含请求正文/密钥。
+
+| 时钟 | MoE 对应 | 定位什么 |
+| --- | --- | --- |
+| `observation` | 上轮结果回填 → 本轮请求发出 | steering 注入 / 上下文压缩 / 工具结果预算裁剪耗时 |
+| `transport` | 请求发出 → 响应头 | 网络/DNS/代理连接耗时 |
+| `inference` | 响应头 → 首 token（TTFT） | 模型首字延迟 |
+| `dispatch` | 首 token → 整段生成完成（含 tool_calls 解析）；未收到响应头时兜底从请求发出起算 | 生成速度 / 连接失败卡在哪 |
+| `app_response` | 权限决策 + 工具批执行 | 工具与权限开销 |
+| `feedback` | 工具结果回填 | 结果装填 |
+
+- **采集**：`TimingCollector` 用单调时钟维护锚点，`getLLM` 的 `onHeaders`/`onFirstToken` 回调在 `_streamOpenAI`/`_streamAnthropic` 的 fetch 响应头与首 token 处打点（OpenAI/Anthropic 两格式通用），`runTurn` 在 ③ 应答、⑤ 工具批、回填各阶段打点。
+- **replay**：`npm run timing:replay`（`scripts/replay.mjs`，支持 `--limit/--file/--clear/--json`）打印 Freefall 风格耗时表 + 各阶段 p50/p95/max + 按动作平均总耗时；daemon 侧 `GET /api/timing`、`GET /api/timing/replay`、`POST /api/timing/clear` 供程序查询。
+
 打包布局：`electron-builder.yml` 为唯一配置源；`dist/backend/**` 与其唯一外部依赖 `undici` 解包到 `resources/app.asar.unpacked/`，`skills/` 与 `icon.png` 外置到 `resources/`；主进程以 `app.isPackaged` 区分路径，daemon 经 `MOE_RESOURCES_PATH` 环境变量获知资源根。`scripts/dist-win.mjs` 设置 `ELECTRON_BUILDER_BINARIES_MIRROR` 走 npmmirror，避免 NSIS 工具链直连 GitHub 失败。打包版 DevTools Network 同样不应出现 `127.0.0.1:8720`。
 
 **最小化执行路径**（首次跑通）：
@@ -347,7 +363,7 @@ npm run dev:electron        # 自动 build:backend + build:electron → spawn da
 
 ### 5.1 HTTP 端点（standalone 模式）
 
-daemon 在两种传输层下暴露**同一套路由**（[backend/router.ts](desktop/backend/router.ts) 单一数据源，46 个非流式 + 1 个流式）：
+daemon 在两种传输层下暴露**同一套路由**（[backend/router.ts](desktop/backend/router.ts) 单一数据源，49 个非流式 + 1 个流式）：
 
 | 方法   | 路径                            | 入参                                                                                                                   | 出参                                                                                                                                   |
 | ------ | ------------------------------- | ---------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
@@ -363,6 +379,9 @@ daemon 在两种传输层下暴露**同一套路由**（[backend/router.ts](desk
 | POST   | `/api/experts/cases`            | body: `{ expert_id, cases: ExpertEvalCase[] }`                                                                         | `{ ok, expert }`（设置评测用例）                                                                                                       |
 | DELETE | `/api/experts`                  | query: `id`                                                                                                            | `{ ok }`                                                                                                                               |
 | GET    | `/api/models/usage`             | —                                                                                                                      | `UsageInfo`（by_model/by_provider/total_tokens...）                                                                                    |
+| GET    | `/api/timing`                   | query: `limit`                                                                                                         | `{ records, stats }`（六时钟延迟日志与 p50/p95 汇总，见 §3.4.2）                                                                       |
+| GET    | `/api/timing/replay`            | query: `limit`                                                                                                         | `{ table, stats }`（Freefall 风格 replay 耗时表）                                                                                       |
+| POST   | `/api/timing/clear`             | —                                                                                                                      | `{ ok: true }`（清空延迟日志）                                                                                                         |
 | GET    | `/api/routing`                  | —                                                                                                                      | `{ config, status, models, health, events }`（本地路由状态，见 §3.4.1）                                                                |
 | PUT    | `/api/routing`                  | body: `RoutingConfig`                                                                                                  | `{ ok, config, status, models, health, events }`（保存并热应用）                                                                       |
 | POST   | `/api/routing/reset`            | —                                                                                                                      | 清空熔断状态与事件后返回同上快照                                                                                                       |
@@ -548,7 +567,7 @@ function configureDispatcher(config?: {
 - **供应链硬化**（对齐 Pi 工程纪律）：直接依赖全部精确锁定（`.npmrc` `save-exact=true`，无 `^`/`~`）；`package-lock.json` 是依赖事实基准；`.npmrc` 另设 `min-release-age=2` 拒绝解析"同日发布"的依赖（npm 11 会提示 Unknown config 属正常，行为仍生效）
 - **lockfile 闸门**：暂存 `package-lock.json` 提交时若无 `MOE_ALLOW_LOCKFILE_CHANGE=1` 环境变量则直接拒绝，依赖变更必须有意识提交
 - **hooks 换行**：`.gitattributes` 强制钩子脚本 LF（`eol=lf`），防止 Windows 检出 CRLF 破坏 `/bin/sh`
-- 仓库已配置版本化 pre-commit 钩子（`desktop/scripts/hooks/pre-commit`），提交前自动执行 `check:lockfile` + `check:providers`（seed 与生成产物一致性）+ `build:backend` + 全量测试套件（`test.js` 930 断言 + `verify-tools.js` 361 断言，共 1291）+ `check-baselines`（棘轮基线：最大文件行数/超 800 行文件数/any 数/missions 模块 process.env 直读次数只许下降，P2 工程质量）+ `check-readme-numbers`（文档断言数门禁，P1-5）
+- 仓库已配置版本化 pre-commit 钩子（`desktop/scripts/hooks/pre-commit`），提交前自动执行 `check:lockfile` + `check:providers`（seed 与生成产物一致性）+ `build:backend` + 全量测试套件（`test.js` 944 断言 + `verify-tools.js` 361 断言，共 1305）+ `check-baselines`（棘轮基线：最大文件行数/超 800 行文件数/any 数/missions 模块 process.env 直读次数只许下降，P2 工程质量）+ `check-readme-numbers`（文档断言数门禁，P1-5）
 - 启用方式（克隆后、仓库根目录执行一次）：`git config core.hooksPath desktop/scripts/hooks`
 - 目的：杜绝修订记录"全绿"声明与实际测试结果脱节（历史教训见 TURN-BASED-LOOP.md §20 "修复"行）
 
@@ -677,6 +696,7 @@ desktop/
 │   ├── tsconfig.json       # 后端 TS 编译配置（include backend/**/*.ts，含 vendor/cbor/）
 │   ├── daemon.ts           # 统一入口：--pipe / --port / --token / --tag / --host；启动任务调度器与消息网关；写/清 server.json
 │   ├── service-state.ts    # 后台服务状态文件（~/.moe/server.json）读写 + pid 存活判断
+│   ├── timing.ts           # 六时钟延迟日志（~/.moe/timing/actions.jsonl）+ TimingCollector + replay 汇总（§3.4.2）
 │   ├── web-static.ts       # M4：daemon 托管 Vite 构建产物（SPA fallback / assets 长缓存 / 路径穿越防护）
 │   ├── gateway/            # M4 消息网关：webhook 出站（企微/钉钉/飞书/ntfy）+ Telegram 双向命令
 │   │   ├── types.ts        # GatewayMessage / InboundMessage / MessageGateway 接口
@@ -756,12 +776,12 @@ desktop/
 │       ├── options.ts
 │       └── LICENSE
 ├── tests/                  # 后端测试（tsc 编译到 dist/tests/；源码通过 ../backend 导入）
-│   ├── test.ts             # 后端冒烟测试脚本（930 断言，含多 Agent 并行编排与 worker 合同/决策门、worktree 卫生、记忆维护与只读巡检、事件触发自动化、SQLite 索引镜像与契约指南、daemon 端点所有权、工作模式、文件夹引用、文件树重命名/删除、专家评测、本地路由、模型自管上下文、主对话重试、自治任务目标内核与后台服务/token 鉴权、资源自给工具、入站 webhook 触发、Web 面板静态托管、消息网关测试）
+│   ├── test.ts             # 后端冒烟测试脚本（944 断言，含多 Agent 并行编排与 worker 合同/决策门、worktree 卫生、记忆维护与只读巡检、事件触发自动化、SQLite 索引镜像与契约指南、daemon 端点所有权、工作模式、文件夹引用、文件树重命名/删除、专家评测、本地路由、模型自管上下文、主对话重试、自治任务目标内核与后台服务/token 鉴权、资源自给工具、入站 webhook 触发、Web 面板静态托管、消息网关测试、六时钟延迟日志与 replay）
 │   └── verify-tools.ts     # 工具适配验证脚本（361 断言：元数据一致性 + 动态注册 + 落盘 + MCP 端到端）
 ├── dist/                   # 编译产物（gitignore）：dist/backend/ + dist/tests/ + dist/electron/（tsc -b，含 .js + .d.ts）+ index.html + assets/（vite build）
 ├── dist-package/            # 打包产物（gitignore）：MoE-Setup-<ver>.exe + win-unpacked/（免安装版）
 ├── logs/                    # 本地运行/构建日志归档（gitignore）
-├── scripts/                # generate-providers.mjs + build-launcher.mjs（C# 启动器编译）+ dev-cert.ps1（本地自签名证书）+ electron-sign.cjs（自定义签名钩子）+ dist-win.mjs（Windows 打包入口）+ stop-service.mjs（停止后台常驻服务）+ hooks/pre-commit
+├── scripts/                # generate-providers.mjs + build-launcher.mjs（C# 启动器编译）+ dev-cert.ps1（本地自签名证书）+ electron-sign.cjs（自定义签名钩子）+ dist-win.mjs（Windows 打包入口）+ stop-service.mjs（停止后台常驻服务）+ replay.mjs（六时钟延迟 replay CLI）+ hooks/pre-commit
 ├── resources/              # 应用资源（icon.png 应用图标，BrowserWindow icon 引用）
 ├── skills/                 # 内置技能目录（每个子目录含 SKILL.md；用户自建/安装的技能在 ~/.moe/skills）
 ├── eslint.config.mjs       # ESLint 9 flat config

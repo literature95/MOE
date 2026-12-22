@@ -86,6 +86,9 @@ interface LLMConfig {
   model?: string
   temperature?: number
   max_tokens?: number
+  /** 六时钟打点回调（可选；仅 agent 主循环采集延迟时传入） */
+  onHeaders?: () => void
+  onFirstToken?: () => void
   [key: string]: unknown
 }
 
@@ -155,10 +158,11 @@ function getLLM(config: LLMConfig): LLM {
   return {
     apiFormat,
     astream: async function* (messages, tools, signal) {
+      const opts = { baseUrl, apiKey, model, temperature, maxTokens, messages, tools, signal }
       if (apiFormat === 'anthropic') {
-        yield* _streamAnthropic({ baseUrl, apiKey, model, temperature, maxTokens, messages, tools, signal })
+        yield* _streamAnthropic({ ...opts, onHeaders: config.onHeaders, onFirstToken: config.onFirstToken })
       } else {
-        yield* _streamOpenAI({ baseUrl, apiKey, model, temperature, maxTokens, messages, tools, signal })
+        yield* _streamOpenAI({ ...opts, onHeaders: config.onHeaders, onFirstToken: config.onFirstToken })
       }
     },
   }
@@ -175,10 +179,19 @@ interface StreamConfig {
   messages: LLMMessage[]
   tools?: ToolDef[]
   signal?: AbortSignal
+  onHeaders?: () => void
+  onFirstToken?: () => void
 }
 
 async function* _streamOpenAI(cfg: StreamConfig): AsyncGenerator<LLMEvent> {
-  const { baseUrl, apiKey, model, temperature, maxTokens, messages, tools, signal } = cfg
+  const { baseUrl, apiKey, model, temperature, maxTokens, messages, tools, signal, onHeaders, onFirstToken } = cfg
+  let firstTokenFired = false
+  const markFirstToken = (): void => {
+    if (!firstTokenFired) {
+      firstTokenFired = true
+      onFirstToken?.()
+    }
+  }
   const url = `${baseUrl.replace(/\/$/, '')}/chat/completions`
   const body: {
     model: string
@@ -218,6 +231,7 @@ async function* _streamOpenAI(cfg: StreamConfig): AsyncGenerator<LLMEvent> {
     signal,
   })
 
+  onHeaders?.()
   if (!resp.ok) {
     const errText = await resp.text().catch(() => '')
     const err = new Error(`OpenAI API ${resp.status}: ${errText.slice(0, 500)}`) as Error & {
@@ -281,11 +295,13 @@ async function* _streamOpenAI(cfg: StreamConfig): AsyncGenerator<LLMEvent> {
 
       // token
       if (typeof delta.content === 'string' && delta.content) {
+        markFirstToken()
         fullContent += delta.content
         yield { type: 'token', content: delta.content }
       }
       // tool_calls 分片（按 index 累积 name + arguments）
-      if (Array.isArray(delta.tool_calls)) {
+      if (Array.isArray(delta.tool_calls) && delta.tool_calls.length) {
+        markFirstToken()
         for (const tc of delta.tool_calls) {
           const idx = tc.index ?? 0
           if (!tcAccum[idx]) tcAccum[idx] = { id: '', name: '', argsStr: '' }
@@ -329,7 +345,14 @@ async function* _streamOpenAI(cfg: StreamConfig): AsyncGenerator<LLMEvent> {
 // ===== Anthropic 格式流式调用 =====
 
 async function* _streamAnthropic(cfg: StreamConfig): AsyncGenerator<LLMEvent> {
-  const { baseUrl, apiKey, model, temperature, maxTokens, messages, tools, signal } = cfg
+  const { baseUrl, apiKey, model, temperature, maxTokens, messages, tools, signal, onHeaders, onFirstToken } = cfg
+  let firstTokenFired = false
+  const markFirstToken = (): void => {
+    if (!firstTokenFired) {
+      firstTokenFired = true
+      onFirstToken?.()
+    }
+  }
   const url = `${baseUrl.replace(/\/$/, '')}/v1/messages`
 
   // Anthropic 格式：system 单独字段，messages 只含 user/assistant
@@ -425,6 +448,7 @@ async function* _streamAnthropic(cfg: StreamConfig): AsyncGenerator<LLMEvent> {
     signal,
   })
 
+  onHeaders?.()
   if (!resp.ok) {
     const errText = await resp.text().catch(() => '')
     const err = new Error(`Anthropic API ${resp.status}: ${errText.slice(0, 500)}`) as Error & {
@@ -504,9 +528,11 @@ async function* _streamAnthropic(cfg: StreamConfig): AsyncGenerator<LLMEvent> {
       } else if (evtType === 'content_block_delta') {
         const delta = json.delta || {}
         if (delta.type === 'text_delta' && delta.text) {
+          markFirstToken()
           fullContent += delta.text
           yield { type: 'token', content: delta.text }
         } else if (delta.type === 'input_json_delta' && delta.partial_json) {
+          markFirstToken()
           if (tcAccum[currentIndex]) {
             tcAccum[currentIndex].argsStr += delta.partial_json
           }

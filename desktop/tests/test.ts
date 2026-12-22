@@ -45,6 +45,18 @@ import {
 } from '../backend/tools/registry'
 import { listProviders, getProviderInfo } from '../backend/models/providers'
 import {
+  SessionClock,
+  CLOCKS,
+  deriveClocks,
+  totalMs,
+  appendTiming,
+  readTimings,
+  clearTimings,
+  summarizeTimings,
+  formatReplay,
+  type ActionTiming,
+} from '../backend/timing'
+import {
   fetchProviderModels,
   parseModelListPayload,
   prettifyModelName,
@@ -9026,6 +9038,67 @@ async function main(): Promise<void> {
     assert(noSource, 'OCR：缺少图片来源时给出明确错误')
     const status = await probeOcrStatus()
     assert(typeof status.reachable === 'boolean' && status.hint.length > 0, 'OCR：未启动服务时给出安装提示')
+  }
+
+  // [71] 六时钟延迟日志 + replay（参考 Freefall）
+  console.log('\n[71] 六时钟延迟日志 + replay')
+  {
+    const prevTimingPath = process.env.MOE_TIMING_PATH
+    const timingFile = path.join(tmpDir, 'timing', 'actions.jsonl')
+    process.env.MOE_TIMING_PATH = timingFile
+    try {
+      assert(CLOCKS.length === 6, '六时钟：恰好 6 个阶段')
+      const clock = new SessionClock()
+      const t0 = clock.now()
+      const mk = (index: number, action: string, status: ActionTiming['status'], scale: number): ActionTiming => ({
+        session: 't71',
+        index,
+        action,
+        model: 'test-model',
+        provider: 'openai',
+        status,
+        marks: {
+          obsStart: t0,
+          requestSent: t0 + 0.001 * scale,
+          headers: t0 + 0.010 * scale,
+          firstToken: t0 + 0.100 * scale,
+          streamEnd: t0 + 0.300 * scale,
+          toolEnd: t0 + 0.400 * scale,
+          feedback: t0 + 0.405 * scale,
+        },
+        at: clock.wall(t0),
+      })
+      const derived = deriveClocks(mk(0, 'reply', 'ok', 1).marks)
+      assert(derived.observation === 1 && derived.transport === 9 && derived.inference === 90, '六时钟：observation/transport/inference 派生正确')
+      assert(derived.dispatch === 200 && derived.app_response === 100 && derived.feedback === 5, '六时钟：dispatch/app_response/feedback 派生正确')
+      assert(totalMs(mk(0, 'reply', 'ok', 2)) === 810, '六时钟：总耗时为 405ms×2')
+      assert(deriveClocks({ obsStart: 1, requestSent: 2 }).inference === null, '六时钟：缺失锚点返回 null')
+
+      clearTimings()
+      assert(readTimings().length === 0, '六时钟：清空后无记录')
+      appendTiming(mk(0, 'read_file', 'ok', 1))
+      appendTiming(mk(1, 'write_file', 'ok', 2))
+      appendTiming(mk(2, 'bash', 'error', 3))
+      const loaded = readTimings()
+      assert(loaded.length === 3, '六时钟：JSONL 追加与回读 3 条')
+      const stats = summarizeTimings(loaded)
+      assert(stats.count === 3 && stats.errors === 1, '六时钟：统计总数与错误数正确')
+      assert(stats.byClock.inference.p50 === 180, '六时钟：inference p50 正确（90/180/270）')
+      assert(stats.byAction.length === 3 && stats.byAction[0].action === 'bash', '六时钟：按动作平均总耗时降序')
+      const table = formatReplay(loaded, 30)
+      assert(table.includes('observation') && table.includes('app_response') && table.includes('p95='), '六时钟：replay 表含六段与 p95 汇总')
+
+      // daemon API
+      const api = await dispatch({ method: 'GET', path: '/api/timing', query: { limit: '10' }, body: null })
+      assert(api.status === 200 && (api.data as { records: unknown[] }).records.length === 3, '六时钟：GET /api/timing 返回记录')
+      const replayApi = await dispatch({ method: 'GET', path: '/api/timing/replay', query: {}, body: null })
+      assert(replayApi.status === 200 && String((replayApi.data as { table: string }).table).includes('p95='), '六时钟：GET /api/timing/replay 返回表格')
+      const clearApi = await dispatch({ method: 'POST', path: '/api/timing/clear', query: {}, body: null })
+      assert(clearApi.status === 200 && readTimings().length === 0, '六时钟：POST /api/timing/clear 清空')
+    } finally {
+      if (prevTimingPath === undefined) delete process.env.MOE_TIMING_PATH
+      else process.env.MOE_TIMING_PATH = prevTimingPath
+    }
   }
 
   // 清理（先关闭 SQLite 索引连接，避免 Windows 上文件被占用无法删除临时目录）

@@ -199,6 +199,8 @@ export interface AgentLoopConfig {
   ) => Promise<CompactionResult | undefined>
   getSteeringMessages?: () => Promise<TurnMessage[]>
   getFollowUpMessages?: () => Promise<TurnMessage[]>
+  /** 六时钟延迟采集的会话标识（缺省 'default'；可用环境变量 MOE_TIMING_DISABLED=1 关闭） */
+  timingSession?: string
 }
 
 export type RunTurn = (

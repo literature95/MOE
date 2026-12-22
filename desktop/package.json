@@ -19,6 +19,7 @@
     "refresh:providers": "node scripts/generate-providers.mjs --refresh",
     "check:providers": "node scripts/generate-providers.mjs --check",
     "check:baselines": "node scripts/check-baselines.mjs",
+    "timing:replay": "npm run build:backend && node scripts/replay.mjs",
     "test": "npm run build:backend && node dist/tests/test.js && node dist/tests/verify-tools.js",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",

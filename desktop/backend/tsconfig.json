@@ -24,6 +24,7 @@
     "permissions.ts",
     "daemon.ts",
     "service-state.ts",
+    "timing.ts",
     "web-static.ts",
     "paths.ts",
     "protocol.ts",

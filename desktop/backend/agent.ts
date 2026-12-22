@@ -2,6 +2,7 @@
 // runTurn 是 chat.ts 流式循环的 AgentEvent 化版本，供子 agent / continue / 未来 SDK 复用
 import { getLLM } from './models/llm'
 import type { LLMMessage, ToolDef as LLMToolDef } from './models/llm'
+import { TimingCollector } from './timing'
 import { prepareToolBatch, executePreparedToolBatch } from './tools/pipeline'
 import {
   createPlanModeTools,
@@ -109,7 +110,7 @@ interface StreamResult {
   reason: StreamReason
 }
 
-function buildLlm(config: AgentLoopConfig) {
+function buildLlm(config: AgentLoopConfig, timing?: TimingCollector) {
   return getLLM({
     provider: config.provider,
     base_url: config.base_url,
@@ -117,6 +118,8 @@ function buildLlm(config: AgentLoopConfig) {
     model: config.model,
     temperature: config.temperature ?? 0.7,
     max_tokens: config.max_tokens,
+    onHeaders: timing ? () => timing.mark('headers') : undefined,
+    onFirstToken: timing ? () => timing.mark('firstToken') : undefined,
   })
 }
 
@@ -135,7 +138,8 @@ export const runTurn: RunTurn = async (config, signal, emit) => {
   }
   const maxTurns = config.maxTurns ?? DEFAULT_MAX_TURNS
   const maxRetries = config.maxRetries ?? DEFAULT_MAX_RETRIES
-  let llm = buildLlm(config)
+  const timing = process.env.MOE_TIMING_DISABLED === '1' ? undefined : new TimingCollector(config.timingSession)
+  let llm = buildLlm(config, timing)
   let upgradedTokens = false
   let turnCount = 0
   let lastError = ''
@@ -256,7 +260,7 @@ export const runTurn: RunTurn = async (config, signal, emit) => {
       if (attempt === 0 && !upgradedTokens && (config.max_tokens ?? 0) < MAX_OUTPUT_TOKENS) {
         upgradedTokens = true
         config.max_tokens = MAX_OUTPUT_TOKENS
-        llm = buildLlm(config)
+        llm = buildLlm(config, timing)
       } else {
         msgs.push({ role: 'user', content: RESUME_META_PROMPT } as TurnMessage)
       }
@@ -274,6 +278,8 @@ export const runTurn: RunTurn = async (config, signal, emit) => {
 
   emitEvent({ type: 'agent_start' })
 
+  // 六时钟 observation 起点：turn 开始 / 上轮工具结果回填完成
+  let obsStart = timing?.now
   outer: while (true) {
     emitEvent({ type: 'turn_start' })
     inner: while (true) {
@@ -300,9 +306,13 @@ export const runTurn: RunTurn = async (config, signal, emit) => {
         }
       }
 
-      // ③ 流式应答
+      // ③ 流式应答（六时钟 begin：observation 到此结束，请求发出）
+      timing?.begin('reply', { model: config.model, provider: config.provider }, obsStart)
+      timing?.mark('requestSent')
+      obsStart = undefined
       const out = await drain(streamOnce(messages))
       const { fullContent, wireCalls, reason } = out
+      timing?.mark('streamEnd')
       messages.push({
         role: 'assistant',
         content: fullContent,
@@ -312,10 +322,12 @@ export const runTurn: RunTurn = async (config, signal, emit) => {
       emitEvent({ type: 'message_end', message: messages[messages.length - 1] })
 
       if (reason === 'aborted') {
+        timing?.finish('aborted')
         outcome.stopReason = 'aborted'
         break outer
       }
       if (reason === 'error') {
+        timing?.finish('error', lastError)
         outcome.stopReason = 'error'
         outcome.lastError = lastError
         break outer
@@ -325,11 +337,14 @@ export const runTurn: RunTurn = async (config, signal, emit) => {
       let finalCalls = wireCalls
       if (reason === 'length') {
         const r = await drain(recoverFromLength(messages))
+        timing?.mark('streamEnd')
         if (r.reason === 'aborted') {
+          timing?.finish('aborted')
           outcome.stopReason = 'aborted'
           break outer
         }
         if (r.reason === 'error') {
+          timing?.finish('error', lastError)
           outcome.stopReason = 'error'
           outcome.lastError = lastError
           break outer
@@ -338,7 +353,13 @@ export const runTurn: RunTurn = async (config, signal, emit) => {
       }
 
       const batchCalls = toBatchCalls(finalCalls)
-      if (!batchCalls.length) break inner
+      if (!batchCalls.length) {
+        timing?.mark('toolEnd')
+        timing?.finish('ok')
+        obsStart = timing?.now
+        break inner
+      }
+      timing?.setAction(batchCalls.map((c) => c.name).join(',').slice(0, 120))
 
       // ⑤ 工具批执行（Layer 2 管道，两段式）：先 prepare（含 §10 权限决策）→ 发执行事件 → 执行
       const preparedBatch = await prepareToolBatch(
@@ -363,6 +384,7 @@ export const runTurn: RunTurn = async (config, signal, emit) => {
         (id, chunk) =>
           emitEvent({ type: 'tool_execution_update', toolCallId: id, partial: chunk })
       )
+      timing?.mark('toolEnd')
       for (const r of batch.results) {
         emitEvent({
           type: 'tool_execution_end',
@@ -373,6 +395,10 @@ export const runTurn: RunTurn = async (config, signal, emit) => {
         })
         messages.push({ role: 'tool', content: r.result, tool_call_id: r.toolCallId } as TurnMessage)
       }
+      timing?.mark('feedback')
+      timing?.finish(signal.aborted ? 'aborted' : 'ok')
+      // 下轮 observation 从本轮工具结果回填完成开始
+      obsStart = timing?.now
       if (signal.aborted) {
         outcome.stopReason = 'aborted'
         break outer
