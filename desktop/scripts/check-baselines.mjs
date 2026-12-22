@@ -20,6 +20,8 @@ function walk(dir, exts, out = []) {
       if (['node_modules', 'dist', '.git'].includes(e.name)) continue
       walk(p, exts, out)
     } else if (exts.some((x) => p.endsWith(x))) {
+      // 生成器产出的数据文件（如 providers.generated.ts）禁止手改，体积随数据量增长，不计入手写源码棘轮
+      if (e.name.endsWith('.generated.ts')) continue
       out.push(p)
     }
   }

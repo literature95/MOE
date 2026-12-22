@@ -94,14 +94,14 @@ Layer 9  store/session.ts    JSONL append-only 会话存储 + turn 级 save poin
 
 ### 2.3 模型兼容性
 
-内置 **62 个提供商**（数据源 [backend/models/providers.seed.json](desktop/backend/models/providers.seed.json)），按 `api_format` 分两种调用协议：
+内置 **144 个提供商**（数据源 [backend/models/providers.seed.json](desktop/backend/models/providers.seed.json)，其中 82 家从 CC Switch 预设库按根域名去重迁移、合并同厂商套餐/地区后补充），按 `api_format` 分两种调用协议：
 
 > **提供商目录生成化**（对齐 Pi 的 `generate-models.ts` 模式）：运行时数据唯一来源是 [providers.generated.ts](desktop/backend/models/providers.generated.ts)（**禁止手改**），由 [scripts/generate-providers.mjs](desktop/scripts/generate-providers.mjs) 生成。改提供商编辑 seed JSON 后运行 `npm run generate:providers`；联网刷新易漂移字段（default_model / context_window / capabilities，从 models.dev 实时目录合并，支持 `HTTP_PROXY`/`HTTPS_PROXY` 透传）用 `npm run refresh:providers`；pre-commit 内置 `npm run check:providers` 校验 seed 与生成产物一致性，杜绝手写漂移。
 
 | `api_format`  | 协议                                                           | 代表提供商                                                                |
 | ------------- | -------------------------------------------------------------- | ------------------------------------------------------------------------- |
-| `openai_chat` | OpenAI Chat Completions（`/chat/completions`，SSE `data:` 行） | OpenAI、DeepSeek、Kimi、通义千问、智谱、豆包、OpenRouter、Ollama 等 60 个 |
-| `anthropic`   | Anthropic Messages（`/v1/messages`，`content_block_*` 事件）   | Anthropic 官方                                                            |
+| `openai_chat` | OpenAI Chat Completions（`/chat/completions`，SSE `data:` 行） | OpenAI、DeepSeek、Kimi、通义千问、智谱、豆包、OpenRouter、Ollama 等 62 个 |
+| `anthropic`   | Anthropic Messages（`/v1/messages`，`content_block_*` 事件）   | Anthropic 官方及 CC Switch 迁移的 Anthropic 兼容中转/云厂商等 82 个       |
 
 按 `category` 分类：
 
@@ -695,7 +695,7 @@ desktop/
 │   ├── models/
 │   │   ├── llm.ts          # LLM 工厂（OpenAI/Anthropic 流式）+ undici 全局 Dispatcher
 │   │   ├── providers.ts    # 提供商查询层（类型契约 + getProviderInfo/listProviders，无手写数据）
-│   │   ├── providers.seed.json    # 提供商数据源（62 家专有元数据，手改入口）
+│   │   ├── providers.seed.json    # 提供商数据源（144 家专有元数据，手改入口；含 CC Switch 迁移预设）
 │   │   ├── providers.generated.ts # 生成产物（由 scripts/generate-providers.mjs 生成，禁止手改）
 │   │   ├── model-list.ts   # 获取提供商模型列表（GET /models + 显示名格式化）
 │   │   └── usage.ts        # Token 用量统计

@@ -548,7 +548,7 @@ async function main(): Promise<void> {
   console.log('\n[7] models/providers 提供商配置')
   const allProviders = listProviders()
   const providerKeys = Object.keys(allProviders)
-  assert(providerKeys.length === 62, `62 个提供商（实际 ${providerKeys.length}）`)
+  assert(providerKeys.length === 144, `144 个提供商（实际 ${providerKeys.length}）`)
   assert(
     allProviders.openai && allProviders.openai.api_format === 'openai_chat',
     'openai 是 openai_chat 格式'

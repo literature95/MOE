@@ -77,7 +77,8 @@ function readSeed() {
 function validate(providers) {
   const errors = []
   for (const [id, p] of Object.entries(providers)) {
-    if (!/^[a-z0-9_]+$/.test(id)) errors.push(`${id}: 非法 id（仅小写字母/数字/下划线）`)
+    if (!/^[a-z_][a-z0-9_]*$/.test(id))
+      errors.push(`${id}: 非法 id（须以字母/下划线开头，仅小写字母/数字/下划线，否则生成的 TS 对象键非法）`)
     for (const field of REQUIRED_FIELDS) {
       if (p[field] === undefined || p[field] === '') {
         errors.push(`${id}: 缺少必填字段 ${field}`)
