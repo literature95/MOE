@@ -50,6 +50,9 @@ import {
   type MissionStatus,
 } from '../api'
 import type { AppConfig } from '../store'
+import { useResizablePanel } from '../hooks/useResizablePanel'
+import { LEFT_PANEL_DEFAULT_WIDTH, LEFT_PANEL_MIN_WIDTH } from '../constants'
+import ResizeHandle from '../components/ResizeHandle'
 
 interface Props {
   config: AppConfig
@@ -269,6 +272,11 @@ function summarize(e: MissionEvent, idx: number): EventLine | null {
 }
 
 export default function CollabPage({ visible }: Props) {
+  const { width: leftWidth, onResizeStart: onLeftResizeStart } = useResizablePanel({
+    initialWidth: LEFT_PANEL_DEFAULT_WIDTH,
+    minWidth: LEFT_PANEL_MIN_WIDTH,
+    side: 'left',
+  })
   const [missions, setMissions] = useState<Mission[]>([])
   const [experts, setExperts] = useState<ExpertInfo[]>([])
   const [details, setDetails] = useState<Record<string, MissionEvent[]>>({})
@@ -527,9 +535,10 @@ export default function CollabPage({ visible }: Props) {
       <div className="flex-1 flex min-h-0">
         {/* 左侧：Agent 列表 */}
         <aside
-          className="w-[248px] shrink-0 flex flex-col border-r"
-          style={{ borderColor: 'var(--border)', background: 'var(--bg-secondary)' }}
+          className="shrink-0 flex flex-col border-r relative"
+          style={{ width: leftWidth, borderColor: 'var(--border)', background: 'var(--bg-secondary)' }}
         >
+          <ResizeHandle onMouseDown={onLeftResizeStart} />
           <div className="px-3 pt-3 pb-2 space-y-2">
             <div className="flex items-center gap-2">
               <Bot size={15} style={{ color: 'var(--accent)' }} />

@@ -13,7 +13,8 @@ import FileTree from '../FileTree'
 import { WebPreview } from '../chat/WebPreview'
 import { type AppConfig } from '../../store'
 import { useResizablePanel } from '../../hooks/useResizablePanel'
-import { PANEL_MIN_WIDTH } from '../../constants'
+import { LEFT_PANEL_DEFAULT_WIDTH, LEFT_PANEL_MIN_WIDTH } from '../../constants'
+import ResizeHandle from '../ResizeHandle'
 
 /** 从 webkitRelativePath 列表（如 "MOE/src/index.tsx"）构建 TreeNode 树（浏览器模式 fallback） */
 function buildTreeFromRelativePaths(paths: string[]): TreeNode[] {
@@ -137,8 +138,8 @@ export function EnvironmentPanel({
 
   // 可拖拽宽度：右侧拖拽手柄自由调节面板宽度（不限制最大；仅保留极小下界防止面板拖消失）
   const { width: panelWidth, onResizeStart } = useResizablePanel({
-    initialWidth: 200,
-    minWidth: PANEL_MIN_WIDTH,
+    initialWidth: LEFT_PANEL_DEFAULT_WIDTH,
+    minWidth: LEFT_PANEL_MIN_WIDTH,
     side: 'left',
   })
 
@@ -418,17 +419,7 @@ export function EnvironmentPanel({
       ref={panelRef}
     >
       {/* 右侧拖拽手柄：拖动调节面板宽度 */}
-      <div
-        onMouseDown={onResizeStart}
-        className="absolute right-0 top-0 bottom-0 z-30 cursor-col-resize group"
-        style={{ width: '6px' }}
-        title="拖动调节宽度"
-      >
-        <div
-          className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-0.5 h-8 rounded-full transition-all group-hover:h-12 group-hover:w-1"
-          style={{ background: 'var(--text-tertiary)', opacity: 0.3 }}
-        />
-      </div>
+      <ResizeHandle onMouseDown={onResizeStart} />
       <div className="flex flex-col h-full min-w-0 p-3 gap-2 overflow-y-auto">
         <div className="flex items-center justify-between shrink-0 relative" ref={menuRef}>
           <h2 className="font-semibold text-sm flex items-center gap-1.5">

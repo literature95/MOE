@@ -35,6 +35,9 @@ import {
   type MissionSchedule,
   type MissionStatus,
 } from '../api'
+import { useResizablePanel } from '../hooks/useResizablePanel'
+import { LEFT_PANEL_DEFAULT_WIDTH, LEFT_PANEL_MIN_WIDTH } from '../constants'
+import ResizeHandle from '../components/ResizeHandle'
 
 interface Props {
   config: AppConfig
@@ -322,6 +325,11 @@ function initialForm(workspace: string): DraftForm {
 }
 
 export default function ExpertPage({ config, visible }: Props) {
+  const { width: leftWidth, onResizeStart: onLeftResizeStart } = useResizablePanel({
+    initialWidth: LEFT_PANEL_DEFAULT_WIDTH,
+    minWidth: LEFT_PANEL_MIN_WIDTH,
+    side: 'left',
+  })
   const [missions, setMissions] = useState<Mission[]>([])
   const [inbox, setInbox] = useState<MissionInboxItem[]>([])
   const [experts, setExperts] = useState<ExpertInfo[]>([])
@@ -584,9 +592,10 @@ export default function ExpertPage({ config, visible }: Props) {
     >
       {/* 左栏：任务列表 + 待回复收件箱 */}
       <aside
-        className="w-72 shrink-0 border-r flex flex-col overflow-hidden"
-        style={{ borderColor: 'var(--border)', background: 'var(--bg-secondary)' }}
+        className="shrink-0 border-r relative flex flex-col overflow-hidden"
+        style={{ width: leftWidth, borderColor: 'var(--border)', background: 'var(--bg-secondary)' }}
       >
+        <ResizeHandle onMouseDown={onLeftResizeStart} />
         <div
           className="flex items-center gap-2 px-3 py-2.5 border-b shrink-0"
           style={{ borderColor: 'var(--border)' }}

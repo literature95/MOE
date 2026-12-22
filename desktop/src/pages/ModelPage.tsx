@@ -1,5 +1,8 @@
 import { useState } from 'react'
 import { getActiveModel, type AppConfig } from '../store'
+import { useResizablePanel } from '../hooks/useResizablePanel'
+import { LEFT_PANEL_DEFAULT_WIDTH, LEFT_PANEL_MIN_WIDTH } from '../constants'
+import ResizeHandle from '../components/ResizeHandle'
 import { ModelTab } from '../components/settings/ModelTab'
 import { OcrTab } from '../components/settings/OcrTab'
 import { ModelGuide } from '../components/models/ModelGuide'
@@ -20,6 +23,11 @@ const SECTIONS: Array<{ key: Section; label: string; hint: string }> = [
 ]
 
 export default function ModelPage({ config, setConfig, visible }: Props) {
+  const { width: leftWidth, onResizeStart: onLeftResizeStart } = useResizablePanel({
+    initialWidth: LEFT_PANEL_DEFAULT_WIDTH,
+    minWidth: LEFT_PANEL_MIN_WIDTH,
+    side: 'left',
+  })
   const [section, setSection] = useState<Section>('chat')
   const active = getActiveModel(config)
 
@@ -29,9 +37,10 @@ export default function ModelPage({ config, setConfig, visible }: Props) {
       style={{ display: visible ? 'flex' : 'none' }}
     >
       <aside
-        className="w-56 shrink-0 border-r flex flex-col overflow-hidden"
-        style={{ borderColor: 'var(--border)', background: 'var(--bg-secondary)' }}
+        className="shrink-0 border-r relative flex flex-col overflow-hidden"
+        style={{ width: leftWidth, borderColor: 'var(--border)', background: 'var(--bg-secondary)' }}
       >
+        <ResizeHandle onMouseDown={onLeftResizeStart} />
         <div
           className="px-3 py-3 border-b shrink-0"
           style={{ borderColor: 'var(--border)' }}

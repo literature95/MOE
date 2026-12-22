@@ -13,6 +13,8 @@ import {
   workStream,
 } from '../api'
 import { useResizablePanel } from '../hooks/useResizablePanel'
+import { LEFT_PANEL_DEFAULT_WIDTH, LEFT_PANEL_MIN_WIDTH } from '../constants'
+import ResizeHandle from '../components/ResizeHandle'
 import FilePickerModal from '../components/work/FilePickerModal'
 import HistoryDrawer from '../components/work/HistoryDrawer'
 import RichRefInput, { type RichRefInputHandle } from '../components/work/RichRefInput'
@@ -148,8 +150,8 @@ export default function WorkModePage({ config, setConfig, visible }: Props) {
   imageThumbsRef.current = imageThumbs
 
   const { width: leftWidth, onResizeStart: onLeftResizeStart } = useResizablePanel({
-    initialWidth: 380,
-    minWidth: 180,
+    initialWidth: LEFT_PANEL_DEFAULT_WIDTH,
+    minWidth: LEFT_PANEL_MIN_WIDTH,
     side: 'left',
   })
 
@@ -930,17 +932,7 @@ export default function WorkModePage({ config, setConfig, visible }: Props) {
             className="shrink-0 border-r relative flex flex-col overflow-hidden"
             style={{ width: leftWidth, borderColor: 'var(--border)', background: 'var(--bg)' }}
           >
-            <div
-              className="absolute right-0 top-0 bottom-0 z-30 cursor-col-resize group"
-              style={{ width: '6px' }}
-              onMouseDown={onLeftResizeStart}
-              title="拖动调节宽度"
-            >
-              <div
-                className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-0.5 h-8 rounded-full transition-all group-hover:h-12 group-hover:w-1"
-                style={{ background: 'var(--text-tertiary)', opacity: 0.3 }}
-              />
-            </div>
+            <ResizeHandle onMouseDown={onLeftResizeStart} />
             <header
               className="border-b shrink-0 flex flex-col"
               style={{ borderColor: 'var(--border)', background: 'var(--bg-secondary)' }}
