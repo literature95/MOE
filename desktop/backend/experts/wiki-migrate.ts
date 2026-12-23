@@ -1,4 +1,4 @@
-// 专家目录历史布局迁移 → weiwenlan/llm-wiki 四层协作模型（sources/ notes/ wiki/ schema/ + CLAUDE.md）
+// 专家目录历史布局迁移 → weiwenlan/llm-wiki 四层协作模型（sources/ notes/ wiki/ schema/ + MoE.md）
 // 只在物理层搬移与补齐 frontmatter，不做任何语义改写；迁移后由 manifest 锁定 sources 的 SHA-256。
 import fs from 'fs'
 import path from 'path'
@@ -6,6 +6,7 @@ import { readJson, writeJson } from '../store/io'
 import { newAiProvenance, parseFrontmatter, readProvenance } from './provenance'
 import {
   DEFAULT_PROFILE_RULES,
+  ensureCoreManualFile,
   ensureExpertDirs,
   getExpertDir,
   hashText,
@@ -108,6 +109,7 @@ export function needsLayoutMigration(id: string): boolean {
   const dir = getExpertDir(id)
   return (
     !fs.existsSync(path.join(dir, 'schema', 'profile.json')) ||
+    fs.existsSync(path.join(dir, 'CLAUDE.md')) ||
     fs.existsSync(path.join(dir, 'wiki', 'core.md')) ||
     fs.existsSync(path.join(dir, 'wiki', 'topics')) ||
     fs.existsSync(path.join(dir, 'wiki', 'sources')) ||
@@ -124,7 +126,17 @@ export function migrateKnowledgeLayout(id: string): void {
   const dir = getExpertDir(id)
 
   const oldCore = path.join(dir, 'wiki', 'core.md')
-  if (fs.existsSync(oldCore)) moveFileSafe(oldCore, path.join(dir, 'CLAUDE.md'))
+  if (fs.existsSync(oldCore)) moveFileSafe(oldCore, path.join(dir, 'MoE.md'))
+  ensureCoreManualFile(id)
+  // 若 MoE.md 已存在而旧 CLAUDE.md 仍残留，移除旧名副本避免反复触发迁移
+  const legacyClaude = path.join(dir, 'CLAUDE.md')
+  if (fs.existsSync(path.join(dir, 'MoE.md')) && fs.existsSync(legacyClaude)) {
+    try {
+      fs.unlinkSync(legacyClaude)
+    } catch {
+      /* 忽略 */
+    }
+  }
 
   // usage.json 归入 governance/（不混入只读 sources/）
   const govUsage = path.join(dir, 'governance', 'usage.json')
@@ -218,7 +230,12 @@ export function migrateKnowledgeLayout(id: string): void {
   }
 
   const pf = path.join(dir, 'schema', 'profile.json')
-  if (!fs.existsSync(pf)) writeJson(pf, DEFAULT_PROFILE_RULES)
+  const prevRules = readJson<Record<string, unknown>>(pf, {})
+  writeJson(pf, {
+    ...DEFAULT_PROFILE_RULES,
+    ...prevRules,
+    roles: { ...DEFAULT_PROFILE_RULES.roles },
+  })
   for (const doc of listNoteDocs(id)) ensureDocFrontmatter(id, doc.path, true)
   for (const doc of listWikiDocs(id)) ensureDocFrontmatter(id, doc.path, false)
 }

@@ -1,7 +1,7 @@
 // 使用记录与复盘（接入 llm-wiki 协作层 + ERM + Quipu 写时门控）：
 // - 使用记录落 governance/usage.json，并按运行时真实检索列表 retrieved 做 ERM 选择性归因
-// - 确定性复盘只把教训追加到 notes/lessons.md（review_required: true，待人工确认），不改 CLAUDE.md
-// - LLM 候选手册一律提交修订提案（governance/proposals.json），只有人工采纳才写入 CLAUDE.md
+// - 确定性复盘只把教训追加到 notes/lessons.md（review_required: true，待人工确认），不改 MoE.md
+// - LLM 候选手册一律提交修订提案（governance/proposals.json），只有人工采纳才写入 MoE.md
 import crypto from 'crypto'
 import fs from 'fs'
 import path from 'path'
@@ -207,7 +207,7 @@ export function updateExpertData(
     const prompt = gate.text
     if (prompt !== expert.prompt) {
       const actor = opts.actor || 'human'
-      const pre = preflightExpertWrite('CLAUDE.md', { actor, explicitHuman: actor === 'human' })
+      const pre = preflightExpertWrite('MoE.md', { actor, explicitHuman: actor === 'human' })
       if (!pre.ok) throw new Error(`preflight 拒绝：${pre.reason}`)
       const maxChars = clampMaxChars(Math.max(DEFAULT_EXPERT_MAX_CHARS, prompt.length))
       next.prompt = prompt.slice(0, maxChars)
@@ -323,7 +323,7 @@ export async function trainExpertFromUsage(
     candidatePrompt = stripSkillRouting(await runExpertLLM(opts.llm, system, user, maxChars)).trim()
   }
 
-  // 铁律：CLAUDE.md 永远只由人工直改或人工采纳修订提案写入；AI 绝不直接改写手册。
+  // 铁律：MoE.md 永远只由人工直改或人工采纳修订提案写入；AI 绝不直接改写手册。
   if (candidatePrompt) {
     if (candidatePrompt === expert.prompt) {
       return { applied: false, reason: '候选手册与当前一致', expert, usedEntries: entries.length }
@@ -332,18 +332,18 @@ export async function trainExpertFromUsage(
       title: '使用复盘 LLM 候选手册',
       source: 'train',
       candidate: candidatePrompt,
-      reason: `${note}（AI 生成，需人工采纳后才写入 CLAUDE.md）`,
+      reason: `${note}（AI 生成，需人工采纳后才写入 MoE.md）`,
       baseVersion: expert.version,
     })
     appendExpertAudit(expertId, {
       actor: 'auto',
       action: 'train:proposal',
-      detail: `候选手册进入修订提案 ${proposal.id}，CLAUDE.md 未改动`,
+      detail: `候选手册进入修订提案 ${proposal.id}，MoE.md 未改动`,
       version: expert.version,
     })
     return {
       applied: false,
-      reason: 'LLM 候选手册已提交「门控治理」修订提案，人工采纳后才会写入 CLAUDE.md',
+      reason: 'LLM 候选手册已提交「门控治理」修订提案，人工采纳后才会写入 MoE.md',
       expert,
       usedEntries: entries.length,
       proposalId: proposal.id,
@@ -385,8 +385,8 @@ export async function trainExpertFromUsage(
     applied: added > 0,
     reason:
       added > 0
-        ? `已将 ${added} 条复盘教训写入 notes/lessons.md（review_required: true，待人工确认），CLAUDE.md 未改动`
-        : '这些教训已在 notes/lessons.md 中，未重复写入，CLAUDE.md 未改动',
+        ? `已将 ${added} 条复盘教训写入 notes/lessons.md（review_required: true，待人工确认），MoE.md 未改动`
+        : '这些教训已在 notes/lessons.md 中，未重复写入，MoE.md 未改动',
     expert: getExpert(expertId) || expert,
     usedEntries: entries.length,
   }

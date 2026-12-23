@@ -6,6 +6,7 @@
 import { getExpert, listExperts, type ExpertProfile } from './manager'
 import { buildExpertSystemPrompt } from '../skills/manager'
 import { searchExpertWiki } from './index-evolution'
+import { buildExpertSkillSupplement } from './skill-supplement'
 
 export const EXPERT_AGENT_PREFIX = 'expert:'
 
@@ -41,7 +42,9 @@ export function parseExpertAgentType(type: string): string | null {
 }
 
 export function buildExpertLaunchSpec(expert: ExpertProfile): ExpertLaunchSpec {
-  const systemPrompt = buildExpertSystemPrompt('', expert).replace(CHOICES_HINT_RE, '').trimEnd()
+  const systemPrompt =
+    buildExpertSystemPrompt('', expert).replace(CHOICES_HINT_RE, '').trimEnd() +
+    buildExpertSkillSupplement(expert.id)
   return {
     id: expert.id,
     agentType: expertAgentType(expert.id),
@@ -81,7 +84,7 @@ export function formatExpertCatalog(specs: ExpertLaunchSpec[] = listExpertLaunch
 export const RUNTIME_WIKI_BUDGET = 2500
 
 /**
- * 运行时知识注入：CLAUDE.md（schema 手册）由外层常驻注入，这里只读 KeyStore 检索 notes/wiki 命中页。
+ * 运行时知识注入：MoE.md（schema 手册）由外层常驻注入，这里只读 KeyStore 检索 notes/wiki 命中页。
  * 同时返回本次实际注入的文档路径 retrieved，供 ERM 使用后做精确的选择性归因。
  * 未经人工确认的 AI 笔记/页面显式标注「AI 草稿，未经人工确认」，让模型知道可信等级。
  */

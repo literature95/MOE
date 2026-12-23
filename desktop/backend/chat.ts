@@ -10,6 +10,7 @@ import type { LLMUsage } from './models/llm'
 import type { SessionUsageSummary } from './types'
 import { loadAllSkills, matchTriggers, buildSystemPrompt, buildExpertSystemPrompt } from './skills/manager'
 import { retrieveExpertWiki } from './experts/launch'
+import { buildExpertSkillSupplement } from './experts/skill-supplement'
 import type { Skill } from './skills/manager'
 import { getExpert, evolveExpert } from './experts/manager'
 import { recordExpertUsage } from './experts/training'
@@ -262,7 +263,9 @@ async function* streamChat(
     ? retrieveExpertWiki(expertProfile.id, String(message || ''))
     : { text: '', retrieved: [] as string[] }
   const systemPrompt = expertProfile
-    ? buildExpertSystemPrompt(customPrompt, expertProfile) + expertWikiRetrieval.text
+    ? buildExpertSystemPrompt(customPrompt, expertProfile) +
+      buildExpertSkillSupplement(expertProfile.id) +
+      expertWikiRetrieval.text
     : buildSystemPrompt(customPrompt, activeSkills)
 
   const workspace = config.workspace || ''

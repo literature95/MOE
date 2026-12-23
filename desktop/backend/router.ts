@@ -23,6 +23,7 @@ import { readTimings, summarizeTimings, formatReplay, clearTimings } from './tim
 import { fetchProviderModels } from './models/model-list'
 import { getLLM } from './models/llm'
 import { loadAllSkills } from './skills/manager'
+import { buildSelfImprovingErm } from './skills/self-improving-erm'
 import {
   listExperts,
   compileExpertFromSkill,
@@ -265,7 +266,7 @@ interface DispatchResult {
 async function dispatch(req: DispatchRequest): Promise<DispatchResult> {
   const { method, path: p, query: q, body } = req
 
-  // 专家三层架构路由（知识表示层 / 治理层 / 索引演化层）独立模块
+  // 专家三件套内核路由（llm-wiki 知识底座 + skills 补充 / 门控治理 / ERM 索引演化）独立模块
   const expertLayer = await handleExpertLayerRoutes(req)
   if (expertLayer) return expertLayer
 
@@ -307,6 +308,16 @@ async function dispatch(req: DispatchRequest): Promise<DispatchResult> {
           model: s.model,
         })),
       },
+    }
+  }
+
+  // self-improving 技能 · ERM 只读投影（审计查询，绝不写入记忆文件）
+  if (p === '/api/skills/self-improving/erm' && method === 'GET') {
+    try {
+      const dir = typeof q.dir === 'string' && q.dir.trim() ? q.dir.trim() : undefined
+      return { status: 200, data: { ok: true, erm: buildSelfImprovingErm({ dir }) } }
+    } catch (e) {
+      return { status: 200, data: { ok: false, error: e instanceof Error ? e.message : String(e) } }
     }
   }
 

@@ -1,5 +1,5 @@
 // 专家 · 门控治理（Quipu 写时门控边界）：
-// 写门不变量 · 审核锁 · 版本校验 · 待人工确认笔记队列（review_required） · CLAUDE.md 修订提案 · 审计与删除
+// 写门不变量 · 审核锁 · 版本校验 · 待人工确认笔记队列（review_required） · MoE.md 修订提案 · 审计与删除
 import { useCallback, useEffect, useState } from 'react'
 import {
   createExpertProposalApi,
@@ -44,7 +44,7 @@ const STATUS_LABEL: Record<string, string> = {
 
 const GATE_RULES = [
   'sources/ 只读：原件不可变，manifest 锁定 SHA-256，篡改只报告不掩盖',
-  'CLAUDE.md 仅人工：AI 复盘只写 notes/；候选手册一律进下方修订提案',
+  'MoE.md 仅人工：AI 复盘只写 notes/；候选手册一律进下方修订提案',
   'AI 写必带真实证据：证据须指向库内存在的文件，伪造引用直接拒绝写入',
   'AI 写必标待确认：review_required=true；HYBRID 永不降级为 AI',
   '冲突不覆盖、删除仅人工：AI 不覆盖已确认正文；删除后同步清理检索入口',
@@ -99,7 +99,7 @@ export default function ExpertGovernanceTab({ expert, onSaved, onDeleted, setMes
       setGov((g) => (g ? { ...g, integrity } : g))
       setMessage(
         integrity.ok
-          ? `CLAUDE.md 版本与哈希校验通过：v${integrity.version} · ${integrity.promptHash.slice(0, 12)}`
+          ? `MoE.md 版本与哈希校验通过：v${integrity.version} · ${integrity.promptHash.slice(0, 12)}`
           : `版本校验异常 ${integrity.issues.length} 项：${integrity.issues.join('；')}`
       )
     })
@@ -115,7 +115,7 @@ export default function ExpertGovernanceTab({ expert, onSaved, onDeleted, setMes
     act(`decide:${proposalId}`, async () => {
       const r = await decideExpertProposalApi(expert.id, proposalId, accept)
       if (accept && r.expert) {
-        onSaved(r.expert, `已采纳修订提案，CLAUDE.md 升版到 v${r.expert.version}。`)
+        onSaved(r.expert, `已采纳修订提案，MoE.md 升版到 v${r.expert.version}。`)
       } else {
         await load()
         setMessage(accept ? '已采纳修订提案。' : '已拒绝修订提案。')
@@ -171,7 +171,7 @@ export default function ExpertGovernanceTab({ expert, onSaved, onDeleted, setMes
             </span>
           </div>
           <div className="text-[11px] leading-relaxed" style={{ color: 'var(--text-tertiary)' }}>
-            开启后连 AI 写 notes/ 复盘笔记也被拦截，只能由你手动改或确认提案；CLAUDE.md 无论如何都只由人工改。
+            开启后连 AI 写 notes/ 复盘笔记也被拦截，只能由你手动改或确认提案；MoE.md 无论如何都只由人工改。
           </div>
           <button
             className={BTN}
@@ -191,7 +191,7 @@ export default function ExpertGovernanceTab({ expert, onSaved, onDeleted, setMes
           style={{ background: 'var(--card-bg)', borderColor: 'var(--border)' }}
         >
           <div className="flex items-center justify-between">
-            <div className="text-xs font-medium">CLAUDE.md 版本与哈希校验</div>
+            <div className="text-xs font-medium">MoE.md 版本与哈希校验</div>
             <span className="text-[11px]" style={{ color: integrity?.ok ? 'var(--text-secondary)' : 'var(--accent)' }}>
               {integrity ? (integrity.ok ? '一致' : `异常 ${integrity.issues.length}`) : '—'}
             </span>
@@ -278,14 +278,14 @@ export default function ExpertGovernanceTab({ expert, onSaved, onDeleted, setMes
         )}
       </div>
 
-      {/* CLAUDE.md 修订提案 */}
+      {/* MoE.md 修订提案 */}
       <div>
         <div className="text-xs font-medium mb-2">
-          CLAUDE.md 修订提案（{proposals.filter((p) => p.status === 'pending').length} 待审 / {proposals.length}）
+          MoE.md 修订提案（{proposals.filter((p) => p.status === 'pending').length} 待审 / {proposals.length}）
         </div>
         {proposals.length === 0 ? (
           <div className="text-[11px] mb-2" style={{ color: 'var(--text-tertiary)' }}>
-            暂无修订提案。LLM 生成的手册候选会进入这里，只有你点「采纳」才会写入 CLAUDE.md。
+            暂无修订提案。LLM 生成的手册候选会进入这里，只有你点「采纳」才会写入 MoE.md。
           </div>
         ) : (
           <div className="space-y-2 mb-3">
@@ -325,7 +325,7 @@ export default function ExpertGovernanceTab({ expert, onSaved, onDeleted, setMes
                       onClick={() => void decide(p.id, true)}
                       disabled={busy !== null}
                     >
-                      {busy === `decide:${p.id}` ? '处理中…' : '采纳（写入 CLAUDE.md）'}
+                      {busy === `decide:${p.id}` ? '处理中…' : '采纳（写入 MoE.md）'}
                     </button>
                     <button
                       className={BTN}
@@ -343,7 +343,7 @@ export default function ExpertGovernanceTab({ expert, onSaved, onDeleted, setMes
         )}
 
         <details className="rounded-xl border p-3 text-xs" style={{ background: 'var(--card-bg)', borderColor: 'var(--border)' }}>
-          <summary className="cursor-pointer font-medium">手动提交一份 CLAUDE.md 修订提案</summary>
+          <summary className="cursor-pointer font-medium">手动提交一份 MoE.md 修订提案</summary>
           <div className="space-y-2 mt-3">
             <div className="grid grid-cols-2 gap-2">
               <input

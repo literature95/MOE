@@ -168,7 +168,7 @@ export function verifyExpertIntegrity(expertId: string): ExpertIntegrity {
   const actual = hashText(profile.prompt || '')
   const issues: string[] = []
   if (!schema.prompt_hash) issues.push('schema 缺少 prompt_hash')
-  else if (schema.prompt_hash !== actual) issues.push('CLAUDE.md 与 schema 记录的 prompt_hash 不一致')
+  else if (schema.prompt_hash !== actual) issues.push('MoE.md 与 schema 记录的 prompt_hash 不一致')
   if (typeof schema.version !== 'number' || schema.version < 1) issues.push('schema 缺少合法版本号')
   else if (schema.version !== profile.version) issues.push('schema 版本与档案版本不一致')
   for (const h of profile.history || []) {
@@ -183,7 +183,7 @@ export function verifyExpertIntegrity(expertId: string): ExpertIntegrity {
   }
 }
 
-/** 同步校验：人工直改 CLAUDE.md 后把 schema 的 hash 重新对齐（不改内容/版本） */
+/** 同步校验：人工直改 MoE.md 后把 schema 的 hash 重新对齐（不改内容/版本） */
 export function repairExpertIntegrity(expertId: string): ExpertIntegrity {
   const profile = readExpertProfile(expertId)
   if (!profile) return verifyExpertIntegrity(expertId)
@@ -191,7 +191,7 @@ export function repairExpertIntegrity(expertId: string): ExpertIntegrity {
   appendExpertAudit(expertId, {
     actor: 'human',
     action: 'repair',
-    detail: '重新同步 schema 与 CLAUDE.md 的 prompt_hash',
+    detail: '重新同步 schema 与 MoE.md 的 prompt_hash',
     version: profile.version,
   })
   return verifyExpertIntegrity(expertId)
@@ -258,7 +258,7 @@ export function decideExpertProposal(
     if (p.baseVersion !== cur.version) {
       return {
         ok: false,
-        error: `版本冲突：提案基于 v${p.baseVersion}，当前 CLAUDE.md 已是 v${cur.version}，请基于最新手册重新提交提案`,
+        error: `版本冲突：提案基于 v${p.baseVersion}，当前 MoE.md 已是 v${cur.version}，请基于最新手册重新提交提案`,
       }
     }
     const next = commitPromptChange(expertId, p.candidate, `proposal: ${p.title}`)

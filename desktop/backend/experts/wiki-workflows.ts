@@ -355,7 +355,7 @@ function runChecks(expertId: string): WikiHealthIssue[] {
   const issues: WikiHealthIssue[] = []
   const dir = getExpertDir(expertId)
   if (!readCore(expertId).trim()) {
-    issues.push({ level: 'error', code: 'EMPTY_CORE', detail: 'CLAUDE.md 为空：schema 核心规则不能为空' })
+    issues.push({ level: 'error', code: 'EMPTY_CORE', detail: 'MoE.md 为空：schema 核心规则不能为空' })
   }
   for (const msg of verifyExpertIntegrity(expertId).issues) {
     issues.push({ level: 'error', code: 'INTEGRITY_DRIFT', detail: msg })

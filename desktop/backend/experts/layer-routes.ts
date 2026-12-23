@@ -12,6 +12,7 @@ import {
   type ExpertProposalSource,
 } from './governance'
 import { evolveExpertIndex, indexSnapshot, searchExpertWiki } from './index-evolution'
+import { importSupplementSkillSources, validateAndWriteSupplementSkills } from './skill-supplement'
 import type { ReadStatus } from './provenance'
 import {
   confirmExpertDocumentReview,
@@ -155,6 +156,19 @@ export async function handleExpertLayerRoutes(
         : undefined
       const doc = confirmExpertDocumentReview(expertId, rel, readStatus)
       return ok({ doc, ...docPayload(expertId) })
+    } catch (e) {
+      return fail(errMsg(e))
+    }
+  }
+  if (p === '/api/experts/skills' && method === 'POST') {
+    const miss = needId()
+    if (miss) return miss
+    try {
+      const names = Array.isArray(b.skills) ? b.skills.map(String) : []
+      const skills = validateAndWriteSupplementSkills(expertId, names)
+      const imported = b.import_sources === true ? await importSupplementSkillSources(expertId, skills) : { sourcePaths: [], notePaths: [] }
+      const snapshot = knowledgeSnapshot(expertId)
+      return ok({ skills, ...imported, snapshot, ...docPayload(expertId) })
     } catch (e) {
       return fail(errMsg(e))
     }

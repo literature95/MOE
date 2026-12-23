@@ -9,6 +9,7 @@ import {
   rollbackExpert,
   evolveExpert,
 } from '../../api'
+import { SelfImprovingErmModal } from '../SelfImprovingErmModal'
 
 export interface SkillTabProps {
   config: AppConfig
@@ -23,6 +24,8 @@ export function SkillTab({ config, setConfig, skills }: SkillTabProps) {
   const [busy, setBusy] = useState<string | null>(null)
   const [message, setMessage] = useState('')
   const [notes, setNotes] = useState('')
+  const [ermOpen, setErmOpen] = useState(false)
+  const hasSelfImproving = skills.some((s) => /self-improving/i.test(s.name))
 
   useEffect(() => {
     let cancelled = false
@@ -238,6 +241,19 @@ export function SkillTab({ config, setConfig, skills }: SkillTabProps) {
         </div>
       )}
 
+      {!hasSelfImproving && (
+        <div className="p-3 rounded-xl border text-xs flex items-center justify-between gap-2" style={{ background: 'var(--card-bg)', borderColor: 'var(--border)' }}>
+          <span style={{ color: 'var(--text-secondary)' }}>self-improving ERM 实体关系只读审计视图</span>
+          <button
+            onClick={() => setErmOpen(true)}
+            className="shrink-0 px-2.5 py-1 rounded-lg font-medium"
+            style={{ background: 'rgba(168,130,255,0.16)', color: 'var(--accent)' }}
+          >
+            ERM 关系图
+          </button>
+        </div>
+      )}
+
       {skills.length === 0 && (
         <div className="text-xs" style={{ color: 'var(--text-tertiary)' }}>
           暂无技能可作为训练材料
@@ -247,6 +263,7 @@ export function SkillTab({ config, setConfig, skills }: SkillTabProps) {
       {skills.map((s) => {
         const expert = expertOf(s.name)
         const isActive = !!expert && config.expertId === expert.id
+        const isSelfImproving = /self-improving/i.test(s.name)
         return (
           <div
             key={s.name}
@@ -329,7 +346,20 @@ export function SkillTab({ config, setConfig, skills }: SkillTabProps) {
                     color: isActive ? '#fff' : 'var(--text)',
                   }}
                 >
-                  {busy === `evolve:${expert.id}` ? '评测中…' : '评测进化'}
+                {busy === `evolve:${expert.id}` ? '评测中…' : '评测进化'}
+              </button>
+              )}
+              {isSelfImproving && (
+                <button
+                  onClick={() => setErmOpen(true)}
+                  className="px-2 py-1 rounded-lg font-medium"
+                  style={{
+                    background: isActive ? 'rgba(255,255,255,0.2)' : 'rgba(168,130,255,0.16)',
+                    color: isActive ? '#fff' : 'var(--accent)',
+                  }}
+                  title="打开 self-improving 的 ERM 实体关系只读审计图谱（Obsidian 原生图谱风格）"
+                >
+                  ERM 关系图
                 </button>
               )}
             </div>
@@ -355,6 +385,7 @@ export function SkillTab({ config, setConfig, skills }: SkillTabProps) {
           </div>
         )
       })}
+      {ermOpen && <SelfImprovingErmModal onClose={() => setErmOpen(false)} />}
     </div>
   )
 }

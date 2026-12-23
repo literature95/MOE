@@ -2,7 +2,7 @@
 // 三道防线，全部通过才允许落盘：
 //   1) preflight 目录角色保护（weiwenlan/llm-wiki policy.py）：
 //      - sources/ 只读不可写；未声明的未分类路径拒绝写入；wiki/index.md、_log.md、_graph.json 仅系统重建
-//      - CLAUDE.md / schema/ 仅人工明确指令（actor='human' 且 explicitHuman=true）可写，AI 写 schema 一律拒绝
+//      - MoE.md / schema/ 仅人工明确指令（actor='human' 且 explicitHuman=true）可写，AI 写 schema 一律拒绝
 //   2) Quipu 写时不变量（SPEC.md）：
 //      - 派生记忆必须链接证据（EVIDENCED_BY），且证据引用必须在库中真实存在（确定性核验，不信模型自报）
 //      - 内容经 schema/长度/技能路由校验（gateExpertWrite）后才执行确定性写入
@@ -63,8 +63,9 @@ export function preflightExpertWrite(
   relPath: string,
   opts: { actor: GateActor; explicitHuman?: boolean }
 ): PreflightResult {
-  const norm = normalizeVaultRelPath(relPath)
-  if (!norm) return { ok: false, reason: `非法路径（拒绝路径穿越/绝对路径）：${relPath}` }
+  const rawNorm = normalizeVaultRelPath(relPath)
+  if (!rawNorm) return { ok: false, reason: `非法路径（拒绝路径穿越/绝对路径）：${relPath}` }
+  const norm = rawNorm === 'CLAUDE.md' ? 'MoE.md' : rawNorm
   const role = resolveVaultRole(norm)
   if (!role) return { ok: false, reason: `未分类路径（需先在 schema/profile.json 扩展角色）：${norm}` }
   if (role === 'sources') return { ok: false, reason: 'sources/ 为只读原始证据层，禁止通过写门修改或删除' }
@@ -72,11 +73,11 @@ export function preflightExpertWrite(
     return { ok: false, reason: `${norm} 由系统根据知识库自动重建，不接受直接写入` }
   }
   if (role === 'schema') {
-    if (norm !== 'CLAUDE.md') {
+    if (norm !== 'MoE.md') {
       return { ok: false, reason: `schema/ 元数据不接受通用文档写门写入：${norm}` }
     }
     if (opts.actor !== 'human' || !opts.explicitHuman) {
-      return { ok: false, reason: 'CLAUDE.md 属于 schema 角色：仅允许人工明确指令写入，AI 不得自动改写' }
+      return { ok: false, reason: 'MoE.md 属于 schema 角色：仅允许人工明确指令写入，AI 不得自动改写' }
     }
   }
   return { ok: true, role, relPath: norm }
@@ -92,17 +93,23 @@ function fileNonEmpty(file: string): boolean {
 
 /**
  * Quipu 不变量 8 的确定性证据核验：证据列表非空，且每条引用都真实指向库内存在的文件。
- * 支持：sources/<file>、notes/<file>.md、wiki/<dir>/<file>.md、CLAUDE.md、governance/usage.json（可带 #条目id 锚点）
+ * 支持：sources/<file>、notes/<file>.md、wiki/<dir>/<file>.md、MoE.md、governance/usage.json（可带 #条目id 锚点）
  */
+function normalizeEvidenceList(evidence?: string[]): string[] {
+  return [...new Set((evidence || []).map((e) => String(e || '').trim()).filter(Boolean))].map((e) =>
+    e === 'CLAUDE.md' ? 'MoE.md' : e
+  )
+}
+
 export function verifyEvidenceRefs(expertId: string, evidence: string[]): string | null {
-  const refs = [...new Set((evidence || []).map((e) => String(e || '').trim()).filter(Boolean))]
+  const refs = normalizeEvidenceList(evidence)
   if (!refs.length) return 'Quipu 写时门控拒绝：派生知识必须链接至少一条证据（sources/... 或治理记录）'
   const dir = getExpertDir(expertId)
   for (const ref of refs) {
     if (ref.includes('..')) return `证据引用含非法路径：${ref}`
     const base = ref.split('#')[0]
     let ok = false
-    if (base === 'CLAUDE.md') ok = !!readCore(expertId).trim()
+    if (base === 'MoE.md') ok = !!readCore(expertId).trim()
     else if (base === 'governance/usage.json') ok = fileNonEmpty(path.join(dir, 'governance', 'usage.json'))
     else if (base.startsWith('sources/')) {
       ok = readSource(expertId, base).length > 0 || fileNonEmpty(path.join(dir, base))
@@ -192,7 +199,7 @@ export function saveKnowledgeDocGated(expertId: string, input: KnowledgeWriteInp
     const prov = applyAiEditProvenance(
       prev?.provenance || null,
       now,
-      input.evidence || [],
+      normalizeEvidenceList(input.evidence),
       prev ? 'EDIT' : pre.role === 'wiki' ? 'FULL' : 'DRAFT'
     )
     ensureProvenanceValid(prov, prev?.provenance.authorship)
@@ -248,7 +255,7 @@ export function appendNoteLines(
     if (isExpertLocked(expertId)) throw new Error('审核锁已开启：拦截 AI 自动写入笔记')
     const evErr = verifyEvidenceRefs(expertId, opts?.evidence || [])
     if (evErr) throw new Error(evErr)
-    const prov = applyAiEditProvenance(prev?.provenance || null, now, opts?.evidence || [], 'EDIT')
+    const prov = applyAiEditProvenance(prev?.provenance || null, now, normalizeEvidenceList(opts?.evidence), 'EDIT')
     ensureProvenanceValid(prov, prev?.provenance.authorship)
     const block = prev
       ? `${prev.body}\n\n### AI 追加（待人工确认 · ${now.toISOString().slice(0, 10)}）\n${fresh.join('\n')}`
@@ -322,7 +329,7 @@ export function deleteKnowledgeDocGated(
   return deleted
 }
 
-/** schema 核心手册 CLAUDE.md 的人工写入（带 baseVersion 乐观锁校验） */
+/** schema 核心手册 MoE.md 的人工写入（带 baseVersion 乐观锁校验） */
 export function saveCoreManualGated(
   expertId: string,
   prompt: string,
@@ -330,11 +337,11 @@ export function saveCoreManualGated(
 ): ReturnType<typeof commitPromptChange> {
   const expert = readExpertProfile(expertId)
   if (!expert) throw new Error(`未找到专家：${expertId}`)
-  const pre = preflightExpertWrite('CLAUDE.md', {
+  const pre = preflightExpertWrite('MoE.md', {
     actor: opts.actor,
     explicitHuman: opts.explicitHuman,
   })
-  if (!pre.ok || pre.role !== 'schema') throw new Error(`preflight 拒绝：${pre.ok ? 'CLAUDE.md' : pre.reason}`)
+  if (!pre.ok || pre.role !== 'schema') throw new Error(`preflight 拒绝：${pre.ok ? 'MoE.md' : pre.reason}`)
   if (typeof opts.baseVersion === 'number' && opts.baseVersion !== expert.version) {
     throw new Error(
       `版本冲突：专家手册已更新到 v${expert.version}（提交基于 v${opts.baseVersion}），请刷新后重试`

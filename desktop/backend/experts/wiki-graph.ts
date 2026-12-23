@@ -44,7 +44,7 @@ export function renderWikiIndexMarkdown(
   const lines: string[] = [
     `# ${expertName || id} · 知识底座索引`,
     '',
-    '> 流向：sources/（只读原始证据）→ notes/（AI 起草、人工修订的协作层）→ wiki/（编译知识）· 核心规则见 CLAUDE.md',
+    '> 流向：sources/（只读原始证据）→ notes/（AI 起草、人工修订的协作层）→ wiki/（编译知识）· 核心规则见 MoE.md',
     '',
   ]
   const groups = ['notes/', 'wiki/concepts/', 'wiki/entities/', 'wiki/comparisons/']
@@ -70,7 +70,7 @@ export function buildWikiGraphData(
   docs: WikiGraphItem[]
 ): ExpertGraphData {
   const nodes: ExpertGraphData['nodes'] = [
-    { id: 'CLAUDE.md', label: expertName || id, group: 'schema/' },
+    { id: 'MoE.md', label: expertName || id, group: 'schema/' },
     ...docs.map((d) => ({ id: d.path, label: d.title, group: d.group })),
   ]
   const byKey = new Map<string, string>()
@@ -102,7 +102,7 @@ export function buildWikiGraphData(
   }
   for (const d of docs) {
     if (d.group === 'wiki/concepts/' && d.title.length >= 2 && prompt.includes(d.title)) {
-      pushEdge('CLAUDE.md', d.path)
+      pushEdge('MoE.md', d.path)
     }
   }
   return { updatedAt: new Date().toISOString(), nodes, edges }

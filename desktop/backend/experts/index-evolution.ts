@@ -1,5 +1,5 @@
 // ERM 索引演化引擎：KeyStore + 正确性门控 + 选择性归因 + 渐进演化
-// 铁律：只维护检索入口 index.json，绝不修改 sources/ notes/ wiki/ CLAUDE.md 任何正文。
+// 铁律：只维护检索入口 index.json，绝不修改 sources/ notes/ wiki/ MoE.md 任何正文。
 //   KeyStore      协作层笔记 + 编译知识页（以 vault 相对路径 doc.path 为唯一键）→ 检索键 + 权重/命中/对错计数
 //   正确性门控    新检索键须出现在标题或至少 2 份文档中；权重只按明确结果（success/fail/corrected）调整
 //   选择性归因    优先按运行时实际注入的检索条目列表（retrieved）精确归因，只调这些条目的权重；

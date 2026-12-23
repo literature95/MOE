@@ -25,6 +25,7 @@ import {
   _parseSimpleYaml,
   buildSystemPrompt,
 } from '../backend/skills/manager'
+import { buildSelfImprovingErm } from '../backend/skills/self-improving-erm'
 import {
   compileExpertFromSkill,
   refineExpert,
@@ -60,6 +61,7 @@ import {
   readSourcesManifest,
 } from '../backend/experts/wiki'
 import { validateProvenance } from '../backend/experts/provenance'
+import { validateAndWriteSupplementSkills, buildExpertSkillSupplement } from '../backend/experts/skill-supplement'
 import {
   appendNoteLines,
   confirmExpertDocumentReview,
@@ -5971,7 +5973,7 @@ async function main(): Promise<void> {
         trained.expert.prompt === editedPrompt.prompt &&
         trained.expert.version === editedPrompt.version &&
         listNotes(editor.id).some((n) => n.text.includes('对白不要太长')),
-      '使用复盘只写 notes/lessons.md（含反馈教训），不改 CLAUDE.md 不升版'
+      '使用复盘只写 notes/lessons.md（含反馈教训），不改 MoE.md 不升版'
     )
     const updateApi = await dispatch({
       method: 'POST',
@@ -9528,7 +9530,7 @@ async function main(): Promise<void> {
     const id = layerExpert.id
     const layerDir = getExpertDir(id)
     assert(
-      fs.existsSync(path.join(layerDir, 'CLAUDE.md')) &&
+      fs.existsSync(path.join(layerDir, 'MoE.md')) &&
         fs.existsSync(path.join(layerDir, 'sources', 'skill.md')) &&
         fs.existsSync(path.join(layerDir, 'sources', 'manifest.json')) &&
         fs.existsSync(path.join(layerDir, 'notes')) &&
@@ -9539,19 +9541,25 @@ async function main(): Promise<void> {
         fs.existsSync(path.join(layerDir, 'schema', 'profile.json')) &&
         fs.existsSync(path.join(layerDir, 'governance')) &&
         !fs.existsSync(path.join(layerDir, 'raw')) &&
-        !fs.existsSync(path.join(expDir73, id + '.json')),
-      '四层布局：sources/ notes/ wiki/ schema/ + CLAUDE.md + governance/ 落盘'
+        !fs.existsSync(path.join(expDir73, id + '.json')) &&
+        legacyClaudeRenameOk73(expDir73, layerDir) &&
+        skillSupplementOk73(id, layerDir) &&
+        selfImprovingErmOk73(),
+      '四层布局（MoE.md）：旧 CLAUDE.md 改名迁移 + schema/skills.json 补充技能去路由限量注入 + self-improving ERM 只读投影'
     )
 
     // preflight 目录角色保护
+    const legacyPreflightOk = preflightExpertWrite('CLAUDE.md', { actor: 'human', explicitHuman: true })
     assert(
       !preflightExpertWrite('sources/skill.md', { actor: 'human', explicitHuman: true }).ok &&
         !preflightExpertWrite('misc/random.md', { actor: 'human', explicitHuman: true }).ok &&
         !preflightExpertWrite('../escape.md', { actor: 'human', explicitHuman: true }).ok &&
         !preflightExpertWrite('wiki/_log.md', { actor: 'human', explicitHuman: true }).ok &&
+        !preflightExpertWrite('MoE.md', { actor: 'auto' }).ok &&
         !preflightExpertWrite('CLAUDE.md', { actor: 'auto' }).ok &&
-        preflightExpertWrite('CLAUDE.md', { actor: 'human', explicitHuman: true }).ok,
-      'preflight：sources 只读 / 未分类拒写 / 防路径穿越 / AI 写 schema 拒绝 / 人工明确指令可写 CLAUDE.md'
+        preflightExpertWrite('MoE.md', { actor: 'human', explicitHuman: true }).ok &&
+        legacyPreflightOk.ok && legacyPreflightOk.relPath === 'MoE.md',
+      'preflight：sources 只读 / 未分类拒写 / 防路径穿越 / AI 写 schema 拒绝 / 人工明确指令可写 MoE.md（兼容旧名）'
     )
 
     // Quipu 证据核验 + provenance 单一写门
@@ -9823,7 +9831,7 @@ async function main(): Promise<void> {
         lessonsDoc.body.includes('人物动机要前置') &&
         lessonsDoc.provenance.review_required === true &&
         lessonsDoc.provenance.sources.includes('governance/usage.json'),
-      '自训练复盘：教训写入 notes/lessons.md 待审，绝不自动改写 CLAUDE.md 或升版'
+      '自训练复盘：教训写入 notes/lessons.md 待审，绝不自动改写 MoE.md 或升版'
     )
 
     setExpertReviewLock(id, true)
@@ -9885,12 +9893,12 @@ async function main(): Promise<void> {
       accepted.ok &&
         getExpert(id)!.prompt.includes('场景节奏要更快') &&
         verifyExpertIntegrity(id).ok,
-      '人工采纳修订提案：写入 CLAUDE.md 升版且 prompt_hash 校验一致'
+      '人工采纳修订提案：写入 MoE.md 升版且 prompt_hash 校验一致'
     )
 
-    fs.writeFileSync(path.join(layerDir, 'CLAUDE.md'), '# 外部直改手册\n- 未登记改动')
+    fs.writeFileSync(path.join(layerDir, 'MoE.md'), '# 外部直改手册\n- 未登记改动')
     const drift = verifyExpertIntegrity(id)
-    assert(!drift.ok && drift.issues.some((x) => x.includes('prompt_hash')), '版本校验：检出外部直改 CLAUDE.md')
+    assert(!drift.ok && drift.issues.some((x) => x.includes('prompt_hash')), '版本校验：检出外部直改 MoE.md')
     assert(repairExpertIntegrity(id).ok, '同步 hash 后版本校验恢复')
 
     // 体检 lint 与 repair 不掩盖篡改
@@ -10038,7 +10046,7 @@ async function main(): Promise<void> {
     assert(
       !!migratedLegacy &&
         migratedLegacy.prompt === legacySingle.prompt &&
-        fs.existsSync(path.join(getExpertDir('legacy-json-only'), 'CLAUDE.md')) &&
+        fs.existsSync(path.join(getExpertDir('legacy-json-only'), 'MoE.md')) &&
         !fs.existsSync(path.join(expDir73, 'legacy-json-only.json')),
       '迁移：旧版 <id>.json 自动迁移为四层目录布局'
     )
@@ -10060,7 +10068,7 @@ async function main(): Promise<void> {
       promptNote: 'test',
     })
     const midDir = getExpertDir(midId)
-    fs.rmSync(path.join(midDir, 'CLAUDE.md'))
+    fs.rmSync(path.join(midDir, 'MoE.md'))
     fs.mkdirSync(path.join(midDir, 'wiki', 'topics'), { recursive: true })
     fs.mkdirSync(path.join(midDir, 'wiki', 'sources'), { recursive: true })
     fs.mkdirSync(path.join(midDir, 'raw', 'articles'), { recursive: true })
@@ -10115,3 +10123,67 @@ main().catch((e) => {
   console.error('验证脚本异常:', e)
   process.exit(1)
 })
+
+function legacyClaudeRenameOk73(expDir: string, layerDir: string): boolean {
+  const legacyNameDir = path.join(expDir, 'legacy-claude-name')
+  fs.mkdirSync(path.join(legacyNameDir, 'schema'), { recursive: true })
+  const metaRaw = fs.readFileSync(path.join(layerDir, 'schema', 'expert.json'), 'utf-8')
+  fs.writeFileSync(path.join(legacyNameDir, 'schema', 'expert.json'), metaRaw.replace(/"id"\s*:\s*"[^"]+"/, '"id":"legacy-claude-name"'))
+  const body = ['# 旧 CLAUDE 手册正文', '- 保持不变'].join(String.fromCharCode(10))
+  fs.writeFileSync(path.join(legacyNameDir, 'CLAUDE.md'), body)
+  const legacyRenamed = getExpert('legacy-claude-name')
+  return !!(legacyRenamed && legacyRenamed.prompt.includes('旧 CLAUDE 手册正文') && fs.existsSync(path.join(legacyNameDir, 'MoE.md')) && !fs.existsSync(path.join(legacyNameDir, 'CLAUDE.md')))
+}
+
+function skillSupplementOk73(id: string, layerDir: string): boolean {
+  const fakeAvail = [{ name: 'sup-skill-x', description: '补充技能描述X', instructions: ['补充技巧：节奏克制。', '请先加载技能完成工作。'].join(String.fromCharCode(10)) }]
+  const savedSup = validateAndWriteSupplementSkills(id, ['sup-skill-x', 'not-exist-skill'], fakeAvail)
+  const supSeg = buildExpertSkillSupplement(id, { skills: fakeAvail })
+  const snap73 = knowledgeSnapshot(id)
+  const okWrite = savedSup.length === 1 && savedSup[0] === 'sup-skill-x' && fs.existsSync(path.join(layerDir, 'schema', 'skills.json')) && !!snap73 && snap73.supplementSkills.includes('sup-skill-x')
+  const okSeg = supSeg.includes('## 技能补充') && supSeg.includes('MoE.md') && supSeg.includes('补充技巧：节奏克制') && !supSeg.includes('请先加载技能')
+  const cleared = validateAndWriteSupplementSkills(id, [], fakeAvail).length === 0 && buildExpertSkillSupplement(id, { skills: fakeAvail }) === ''
+  return okWrite && okSeg && cleared
+}
+
+function selfImprovingErmOk73(): boolean {
+  const nl = String.fromCharCode(10)
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moe-erm-audit-'))
+  try {
+    fs.mkdirSync(path.join(root, 'projects'), { recursive: true })
+    fs.mkdirSync(path.join(root, 'archive'), { recursive: true })
+    const files: Record<string, string> = {
+      'memory.md': ['# HOT', '## Confirmed Preferences', '- Global no semicolons (confirmed) (used 4x)', '## Active Patterns', '- Single emoji ack (used 2x)', '## Recent (last 7 days)', '- Prefer pnpm workspace install (1/3)'].join(nl),
+      'corrections.md': ['# Corrections', '## 2026-03-02', '- [09:30] Prefer pnpm workspace install', '  Type: technical', '  Context: pnpm workspace install log', '  Confirmed: pending (1/3)'].join(nl),
+      'projects/my-app.md': ['# my-app', 'Inherits: global', '## Patterns', '- Use Tailwind grid layout', '## Overrides', '- Use semicolons overrides global no semicolons'].join(nl),
+      'archive/old.md': ['# archive', '- Legacy formatting rule archived'].join(nl),
+      'heartbeat-state.md': ['last_heartbeat_started_at: 2026-03-02T08:00:00Z', 'last_heartbeat_result: HEARTBEAT_OK', '## Last actions', '- none yet'].join(nl),
+    }
+    for (const [rel, body] of Object.entries(files)) fs.writeFileSync(path.join(root, rel), body)
+    const before = Object.fromEntries(Object.keys(files).map((rel) => [rel, fs.readFileSync(path.join(root, rel), 'utf8')]))
+    const live = buildSelfImprovingErm({ dir: root })
+    const groups = new Set(live.nodes.map((n) => n.group))
+    const kinds = new Set(live.edges.map((e) => e.kind))
+    const ids = new Set(live.nodes.map((n) => n.id))
+    const afterOk = Object.keys(files).every((rel) => fs.readFileSync(path.join(root, rel), 'utf8') === before[rel])
+    const defaultSnap = buildSelfImprovingErm()
+    let threwOnBadDir = false
+    try {
+      buildSelfImprovingErm({ dir: path.join(root, 'missing-dir') })
+    } catch {
+      threwOnBadDir = true
+    }
+    return (
+      live.source === 'live' &&
+      ['confirmed', 'pattern', 'pending', 'warm', 'cold', 'namespace', 'event'].every((g) => groups.has(g as never)) &&
+      ['scoped_to', 'derived_from', 'overrides', 'inherited', 'from_source'].every((k) => kinds.has(k)) &&
+      live.edges.every((e) => ids.has(e.source) && ids.has(e.target)) &&
+      live.nodes.some((n) => n.entityType === 'MemoryItem' && n.sourceFile === 'memory.md' && n.line === 3 && n.deg > 0) &&
+      afterOk &&
+      defaultSnap.nodes.length > 0 &&
+      threwOnBadDir
+    )
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+}

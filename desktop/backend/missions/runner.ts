@@ -10,6 +10,7 @@ import { getExpert } from '../experts/manager'
 import { recordExpertUsage } from '../experts/training'
 import { buildExpertSystemPrompt } from '../skills/manager'
 import { buildExpertWikiContext } from '../experts/launch'
+import { buildExpertSkillSupplement } from '../experts/skill-supplement'
 import type { AgentEvent, AgentLoopConfig, PermissionMode, ToolDef, TurnMessage } from '../types'
 import { runWithMission } from './context'
 import { formatGateFailures, runGates, type GatesOutcome } from './gates'
@@ -101,6 +102,7 @@ export function buildMissionSystemPrompt(mission: Mission): string {
         .map(
           (e) =>
             stripChoicesHint(buildExpertSystemPrompt('', e)) +
+            buildExpertSkillSupplement(e.id) +
             buildExpertWikiContext(e.id, `${mission.title || ''} ${mission.objective || ''}`)
         )
         .join('\n\n') +

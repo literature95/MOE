@@ -3,7 +3,7 @@
 //   sources/             原始证据层：只读不可变，manifest.json 记录每份证据的 SHA-256
 //   notes/               协作层：AI 起草 / 经验复盘笔记，带 provenance frontmatter，待人审
 //   wiki/                知识层：concepts/ entities/ comparisons/ 编译知识页 + index.md / _log.md / _graph.json
-//   CLAUDE.md            schema 层核心手册（角色归 schema，仅人工指令可写，常驻注入）
+//   MoE.md            schema 层核心手册（角色归 schema，仅人工指令可写，常驻注入）
 //   schema/              expert.json（档案元数据 + prompt_hash）与 profile.json（目录角色与写门规则）
 //   governance/          治理数据：audit.json、proposals.json、usage.json（使用记录）
 //   index.json           ERM KeyStore：只存检索入口，绝不存正文、不碰知识文件
@@ -81,6 +81,8 @@ export interface ExpertKnowledgeSnapshot {
   graphJson: string
   schema: Record<string, unknown>
   profileRules: Record<string, unknown>
+  /** schema/skills.json：人工挂载的补充技能清单（与 llm-wiki 协作层共同组成完整专家） */
+  supplementSkills: string[]
 }
 
 export { slugifyWiki }
@@ -110,8 +112,42 @@ function legacyUsageFile(id: string): string {
 function schemaFile(id: string): string {
   return path.join(getExpertDir(id), 'schema', 'expert.json')
 }
+export const CORE_MANUAL_FILENAME = 'MoE.md'
+export const LEGACY_CORE_MANUAL_FILENAME = 'CLAUDE.md'
+
 function coreFile(id: string): string {
-  return path.join(getExpertDir(id), 'CLAUDE.md')
+  return path.join(getExpertDir(id), CORE_MANUAL_FILENAME)
+}
+
+/** 旧名 CLAUDE.md 自动改名为 MoE.md（若 MoE.md 尚不存在则迁移过去；两者都在时以 MoE.md 为准） */
+export function ensureCoreManualFile(id: string): void {
+  const target = coreFile(id)
+  const legacy = path.join(getExpertDir(id), LEGACY_CORE_MANUAL_FILENAME)
+  if (!fs.existsSync(target) && fs.existsSync(legacy)) {
+    ensureExpertDirs(id)
+    writeTextFile(target, readTextFile(legacy))
+    try {
+      fs.unlinkSync(legacy)
+    } catch {
+      /* 忽略删除失败 */
+    }
+  }
+}
+
+/** 读取 schema/skills.json 中登记的补充技能名（去重、字符串化） */
+export function readExpertSupplementSkills(id: string): string[] {
+  const raw = readJson<unknown>(path.join(getExpertDir(id), 'schema', 'skills.json'), null)
+  const list = Array.isArray(raw)
+    ? raw
+    : raw && typeof raw === 'object' && Array.isArray((raw as { skills?: unknown }).skills)
+      ? ((raw as { skills: unknown[] }).skills)
+      : []
+  const out: string[] = []
+  for (const item of list) {
+    const s = String(item || '').trim()
+    if (s && !out.includes(s)) out.push(s)
+  }
+  return out
 }
 function sourcesManifestFile(id: string): string {
   return path.join(getExpertDir(id), 'sources', 'manifest.json')
@@ -151,7 +187,7 @@ export const DEFAULT_PROFILE_RULES = {
     'notes/': 'notes',
     'wiki/': 'wiki',
     'schema/': 'schema',
-    'CLAUDE.md': 'schema',
+    'MoE.md': 'schema',
   },
   writeGate: {
     sourcesImmutable: true,
@@ -170,7 +206,7 @@ export function resolveVaultRole(relPath: string): VaultRole | null {
     .replace(/^\.\//, '')
     .normalize('NFC')
   const lower = norm.toLowerCase()
-  if (lower === 'claude.md') return 'schema'
+  if (lower === 'moe.md' || lower === 'claude.md') return 'schema'
   if (lower.startsWith('schema/')) return 'schema'
   if (lower.startsWith('sources/')) return 'sources'
   if (lower.startsWith('notes/')) return 'notes'
@@ -219,6 +255,7 @@ export function readExpertProfile(id: string): import('./manager').ExpertProfile
     }
     const meta = readJson<Record<string, unknown> | null>(sf, null)
     if (!meta || typeof meta.id !== 'string') return null
+    ensureCoreManualFile(safe)
     const { prompt_hash: _h, prompt_chars: _c, ...rest } = meta
     const core = readTextFile(coreFile(safe))
     return { ...(rest as unknown as import('./manager').ExpertProfile), prompt: core }
@@ -353,7 +390,7 @@ export function commitPromptChange(
     ].slice(-MAX_HISTORY),
   }
   writeExpertProfile(next)
-  appendWikiLog(expertId, 'core', `人工更新核心手册 CLAUDE.md → v${next.version}（${note}）`)
+  appendWikiLog(expertId, 'core', `人工更新核心手册 MoE.md → v${next.version}（${note}）`)
   return next
 }
 
@@ -665,6 +702,7 @@ export function appendWikiLog(id: string, action: string, detail: string, files?
 }
 
 export function readCore(id: string): string {
+  ensureCoreManualFile(id)
   return readTextFile(coreFile(id))
 }
 
@@ -719,7 +757,7 @@ export function knowledgeSnapshot(id: string): ExpertKnowledgeSnapshot | null {
       'sources/（原始证据，只读，SHA-256 manifest 锁定）',
       'notes/（协作层：AI 起草与复盘，人工修订/确认）',
       'wiki/（编译知识：concepts / entities / comparisons）',
-      'schema/（角色 profile 与核心规则 CLAUDE.md）',
+      'schema/（角色 profile 与核心规则 MoE.md）',
     ],
     core,
     coreChars: core.length,
@@ -732,6 +770,11 @@ export function knowledgeSnapshot(id: string): ExpertKnowledgeSnapshot | null {
     logMd: readTextFile(path.join(dir, 'wiki', '_log.md')),
     graphJson: readTextFile(path.join(dir, 'wiki', '_graph.json')) || '{}',
     schema: { ...schema, historyCount: (profile.history || []).length },
-    profileRules: readJson(path.join(dir, 'schema', 'profile.json'), DEFAULT_PROFILE_RULES),
+    profileRules: {
+      ...DEFAULT_PROFILE_RULES,
+      ...(readJson(path.join(dir, 'schema', 'profile.json'), DEFAULT_PROFILE_RULES) as Record<string, unknown>),
+      roles: { ...DEFAULT_PROFILE_RULES.roles },
+    },
+    supplementSkills: readExpertSupplementSkills(id),
   }
 }

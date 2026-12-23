@@ -12,6 +12,7 @@ import {
   type SearchHit,
 } from '../../api'
 import { type AppConfig } from '../../store'
+import { SelfImprovingErmModal } from '../SelfImprovingErmModal'
 
 const PAGE_SIZE = 20
 
@@ -35,6 +36,7 @@ export function MemoryTab({ config, setConfig }: MemoryTabProps) {
   // T1.5 全文搜索：query 状态 + 结果列表
   const [searchQuery, setSearchQuery] = useState('')
   const [searchResults, setSearchResults] = useState<SearchHit[] | null>(null)
+  const [ermOpen, setErmOpen] = useState(false)
 
   const loadSessions = async (reset: boolean) => {
     try {
@@ -155,6 +157,33 @@ export function MemoryTab({ config, setConfig }: MemoryTabProps) {
 
   return (
     <div className="space-y-3">
+      <div
+        className="p-3 rounded-xl border text-xs"
+        style={{ background: 'var(--card-bg)', borderColor: 'var(--border)' }}
+      >
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0">
+            <div className="font-medium flex items-center gap-1.5" style={{ color: 'var(--text)' }}>
+              <span
+                className="w-2 h-2 rounded-full inline-block"
+                style={{ background: '#a882ff' }}
+              />
+              Self-Improving 记忆关系图谱
+            </div>
+            <div className="mt-1 text-[11px] leading-relaxed" style={{ color: 'var(--text-tertiary)' }}>
+              ERM 实体关系只读审计：节点按 HOT/WARM/COLD/Pending 着色，边表达 scoped_to / derived_from / overrides / inherited 关系。
+            </div>
+          </div>
+          <button
+            onClick={() => setErmOpen(true)}
+            className="shrink-0 px-2.5 py-1.5 rounded-lg font-medium"
+            style={{ background: 'rgba(168,130,255,0.16)', color: 'var(--accent)' }}
+          >
+            ERM 关系图
+          </button>
+        </div>
+      </div>
+      {ermOpen && <SelfImprovingErmModal onClose={() => setErmOpen(false)} />}
       <div>
         <div className="text-xs font-medium mb-1.5" style={{ color: 'var(--text-tertiary)' }}>
           选择记忆

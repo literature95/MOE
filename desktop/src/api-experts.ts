@@ -120,6 +120,7 @@ export interface WikiHealthResult {
 export interface ExpertKnowledgeSnapshot {
   layout: string[]
   core: string
+  supplementSkills: string[]
   coreChars: number
   coreHash: string
   sources: Array<{ path: string; chars: number; sha256?: string; addedAt?: string }>
@@ -519,6 +520,23 @@ export async function saveExpertDoc(
   const saved = data.doc || data.page
   if (!data.ok || !saved) throw new Error(data.error || '保存知识文档失败')
   return saved
+}
+
+/** 人工设置补充技能清单（写 schema/skills.json），可选把技能原文导入 sources/ + notes/ 待审 */
+export async function saveExpertSupplementSkills(
+  id: string,
+  skills: string[],
+  importSources = false
+): Promise<{ skills: string[]; sourcePaths: string[]; notePaths: string[] }> {
+  const data = await request<{
+    ok?: boolean
+    skills?: string[]
+    sourcePaths?: string[]
+    notePaths?: string[]
+    error?: string
+  }>('POST', '/api/experts/skills', { body: { expert_id: id, skills, import_sources: importSources } })
+  if (!data.ok) throw new Error(data.error || '保存技能补充失败')
+  return { skills: data.skills || [], sourcePaths: data.sourcePaths || [], notePaths: data.notePaths || [] }
 }
 
 export async function deleteExpertDoc(id: string, path: string): Promise<boolean> {
