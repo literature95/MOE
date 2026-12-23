@@ -33,7 +33,16 @@ import {
   sanitizeExpertId,
   evolveExpert,
   setExpertCases,
+  saveExpert,
 } from '../backend/experts/manager'
+import { forgeExpert } from '../backend/experts/forge'
+import {
+  expertAgentType,
+  expertLaunchSpecFor,
+  formatExpertCatalog,
+  listExpertLaunchSpecs,
+} from '../backend/experts/launch'
+import { normalizeExpertIds } from '../backend/missions/store'
 import { setWorkspace, executeToolCall as syncExec, getWorkspace } from '../backend/tools/workspace'
 import {
   executeToolCall as registryExec,
@@ -530,6 +539,14 @@ async function main(): Promise<void> {
   assert(yamlResult.name === 'test', 'YAML 标量解析')
   assert(Array.isArray(yamlResult.triggers) && yamlResult.triggers.length === 2, 'YAML 块数组解析')
   assert(Array.isArray(yamlResult.tools) && yamlResult.tools.length === 2, 'YAML 内联数组解析')
+  const blockScalar = _parseSimpleYaml(
+    'name: novel\ndescription: |\n  第一句说明\n  第二句说明\nmetadata:\n  trigger: 写小说'
+  )
+  const blockMeta = blockScalar.metadata as Record<string, unknown> | undefined
+  assert(
+    blockScalar.description === '第一句说明\n第二句说明' && blockMeta?.trigger === '写小说',
+    'YAML 块标量（description: |）正确展开且不吞后续嵌套键'
+  )
 
   // 6. workspace
   console.log('\n[6] tools/workspace 文件工具')
@@ -5702,6 +5719,229 @@ async function main(): Promise<void> {
   }
   if (prevExpertsDir === undefined) delete process.env.MOE_EXPERTS_DIR
   else process.env.MOE_EXPERTS_DIR = prevExpertsDir
+
+  // [72] 专家与任务分离：多专家协作（expertIds）+ 按需构建专家（forge / expert_forge）
+  console.log('\n[72] 多专家协作与按需构建专家')
+  const prevExp72 = process.env.MOE_EXPERTS_DIR
+  const prevMis72 = process.env.MOE_MISSIONS_DIR
+  const expDir72 = fs.mkdtempSync(path.join(os.tmpdir(), 'moe-exp72-'))
+  const misDir72 = fs.mkdtempSync(path.join(os.tmpdir(), 'moe-mis72-'))
+  process.env.MOE_EXPERTS_DIR = expDir72
+  process.env.MOE_MISSIONS_DIR = misDir72
+  try {
+    // 归一化：去重、过滤空值、兼容旧单专家字段
+    assert(
+      JSON.stringify(normalizeExpertIds(['a', 'b', 'a', '', 'c'], 'a')) === JSON.stringify(['a', 'b', 'c']),
+      '多专家归一化去重并兼容旧字段'
+    )
+    assert(normalizeExpertIds(undefined, 'single').join(',') === 'single', '旧单专家字段回退')
+
+    // 按需构建两位专家（无 LLM 时确定性生成手册）
+    const writer = await forgeExpert({ name: '小说家', role: '长篇叙事与人物弧光', useLLM: false })
+    const editor = await forgeExpert({ name: '审稿编辑', role: '逻辑校验与节奏诊断', useLLM: false })
+    assert(writer.version === 1 && writer.prompt.includes('长篇叙事与人物弧光'), 'forge 确定性生成专家手册')
+    assert(!/技能|加载|skill_/.test(writer.prompt), 'forge 手册不含技能路由指令')
+    const writerAgain = await forgeExpert({ name: '小说家', role: '长篇叙事与人物弧光', useLLM: false })
+    assert(writerAgain.id === writer.id && writerAgain.version === 2, '同名 forge 递增版本并保留历史')
+    assert(writerAgain.history.length === 1, 'forge 升版写入历史快照')
+
+    // 任务绑定多个专家：创建 + 系统提示拼接 + 工具过滤
+    const coMission = createMission({
+      objective: '写一部长篇并自审',
+      expertIds: [writer.id, editor.id],
+    })
+    assert(
+      coMission.expertId === writer.id && coMission.expertIds?.length === 2,
+      '创建任务保留多专家列表且兼容 expertId'
+    )
+    const prompt = buildMissionSystemPrompt(coMission)
+    assert(
+      prompt.includes('内化专家：小说家') && prompt.includes('内化专家：审稿编辑'),
+      '多专家系统提示拼接所有内化手册'
+    )
+    assert(prompt.includes('多专家协作'), '多专家提示包含协作分工段落')
+    assert(!getMissionTools(coMission).some((t) => t.category === 'skill'), '绑定专家后过滤 skill 路由工具')
+
+    // 专家启动规格（借鉴 Orca launch spec）：目录 + 按 id/派发名查表
+    const writerSpec = expertLaunchSpecFor(`expert:${writer.id}`)
+    assert(
+      !!writerSpec &&
+        writerSpec.agentType === `expert:${writer.id}` &&
+        writerSpec.systemPrompt.includes('内化专家：小说家'),
+      '专家启动规格：expert:<id> 查表并注入内化手册'
+    )
+    assert(
+      !!writerSpec && !writerSpec.systemPrompt.includes('```choices'),
+      '子智能体系统提示去掉交互式 choices 输出要求'
+    )
+    assert(expertLaunchSpecFor(editor.id)?.id === editor.id, '支持裸专家 id 查启动规格')
+    assert(
+      expertAgentType(editor.id) === `expert:${editor.id}` &&
+        listExpertLaunchSpecs().some((s) => s.id === editor.id) &&
+        formatExpertCatalog().includes(`expert:${editor.id}`),
+      '专家目录列出全部可派发专家'
+    )
+    const launchApi = await dispatch({ method: 'GET', path: '/api/experts/launch', query: {}, body: null })
+    const launchData = launchApi.data as {
+      ok?: boolean
+      specs?: Array<{ id: string; agent_type: string }>
+      catalog?: string
+    }
+    assert(
+      launchApi.status === 200 &&
+        !!launchData.ok &&
+        (launchData.specs || []).some((s) => s.agent_type === `expert:${writer.id}`) &&
+        String(launchData.catalog || '').includes(`expert:${writer.id}`),
+      'GET /api/experts/launch 返回专家启动规格目录'
+    )
+
+    // agent 工具加载专家作为独立子智能体：注入手册 + allowedTools 白名单 + 模型覆盖
+    saveExpert({ ...writerAgain, allowedTools: ['read_file'], model: 'expert-model' })
+    const expertReplies: string[] = []
+    const expertBodies: string[] = []
+    const expertServer = http.createServer((req, res) => {
+      let raw = ''
+      req.on('data', (c) => (raw += c))
+      req.on('end', () => {
+        expertBodies.push(raw)
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+        res.write(expertReplies.shift() || finalResp('EXPERT-EMPTY'))
+        res.end()
+      })
+    })
+    await new Promise<void>((r) => expertServer.listen(0, '127.0.0.1', r))
+    const expertUrl = `http://127.0.0.1:${(expertServer.address() as { port: number }).port}`
+    const expertAgentTool = createAgentTool({
+      llm: {
+        provider: 'openai',
+        base_url: expertUrl,
+        api_key: 'mock',
+        model: 'parent-model',
+        temperature: 0,
+      },
+      tools: [
+        { name: 'read_file', description: 'r', parameters: {}, concurrent: true, invoke: () => 'R' },
+        { name: 'bash', description: 'b', parameters: {}, invoke: () => 'B' },
+      ],
+      workspace: expDir72,
+    })
+    assert(
+      String(expertAgentTool.description).includes(`expert:${writerAgain.id}`),
+      'agent 工具描述列出可派发专家目录'
+    )
+    expertReplies.push(toolCallResp('eb1', 'bash', { command: 'echo hi' }), finalResp('EXPERT-DONE'))
+    const expertRes = String(
+      await expertAgentTool.invoke({
+        description: 'd',
+        prompt: '写一段开头',
+        subagent_type: `expert:${writerAgain.id}`,
+      })
+    )
+    assert(
+      expertRes.includes('EXPERT-DONE') &&
+        expertRes.includes('bash: FAIL') &&
+        expertRes.includes(`subagent_type=expert:${writerAgain.id}`),
+      '专家子智能体按 allowedTools 限制工具并标注派发名'
+    )
+    const expertBody = expertBodies[0] || ''
+    assert(
+      expertBody.includes('内化专家：小说家') && expertBody.includes('"model":"expert-model"'),
+      '专家子智能体注入内化手册并覆盖模型'
+    )
+    expertReplies.push(finalResp('EXPERT-BY-ID'))
+    const expertRes2 = String(
+      await expertAgentTool.invoke({
+        description: 'd',
+        prompt: '审一下',
+        subagent_type: 'expert',
+        expert_id: editor.id,
+      })
+    )
+    assert(
+      expertRes2.includes('EXPERT-BY-ID') && expertRes2.includes(`subagent_type=expert:${editor.id}`),
+      'subagent_type=expert + expert_id 加载专家'
+    )
+    const expertRes3 = String(
+      await expertAgentTool.invoke({ description: 'd', prompt: 'p', subagent_type: 'expert' })
+    )
+    assert(expertRes3.includes('expert_id'), 'expert 缺少 expert_id 报错')
+    const expertRes4 = String(
+      await expertAgentTool.invoke({ description: 'd', prompt: 'p', subagent_type: 'expert:ghost' })
+    )
+    assert(expertRes4.includes('Unknown expert'), '未知专家报错')
+    await new Promise<void>((r) => expertServer.close(() => r()))
+
+    // mission_spawn：子任务继承父任务多专家，也可单独指定 expert_ids
+    const spawnParent = createMission({ objective: '派发子任务加载专家', expertIds: [writer.id, editor.id] })
+    const spawnOut1 = String(
+      await runWithMission(spawnParent.id, () =>
+        missionSpawnTool.invoke({ subtasks: [{ objective: '子任务继承专家' }] })
+      )
+    )
+    assert(spawnOut1.includes('专家 2 位'), 'mission_spawn 继承父任务多专家')
+    await runWithMission(spawnParent.id, () =>
+      missionSpawnTool.invoke({
+        subtasks: [{ objective: '子任务指定专家', expert_ids: [editor.id] }],
+      })
+    )
+    const spawnKids = listMissions().filter((m) => m.parentId === spawnParent.id)
+    assert(
+      spawnKids.length === 2 &&
+        spawnKids.some((k) => (k.expertIds || []).join(',') === [writer.id, editor.id].join(',')),
+      '子任务继承父任务 expertIds'
+    )
+    assert(
+      spawnKids.some((k) => k.expertIds?.length === 1 && k.expertIds[0] === editor.id),
+      '子任务可单独指定 expert_ids'
+    )
+
+    // PATCH 更新协作专家列表（增补 + 清空）
+    const patched = updateMission(coMission.id, {
+      expertIds: [writer.id, editor.id, writerAgain.id],
+    })!
+    assert(patched.expertIds?.length === 2, 'PATCH 更新协作专家列表去重')
+    const cleared = updateMission(coMission.id, { expertIds: [] })!
+    assert(!cleared.expertIds && !cleared.expertId, 'PATCH 清空协作专家列表')
+
+    // router：/api/experts/forge 带 mission_id 自动挂载；/api/missions POST/PATCH 支持 expert_ids
+    const forgeApi = await dispatch({
+      method: 'POST',
+      path: '/api/experts/forge',
+      query: {},
+      body: { name: '校对员', role: '错别字与标点校对', use_llm: false, mission_id: coMission.id },
+    })
+    const forgeData = forgeApi.data as { ok?: boolean; expert?: { id: string }; mission?: { expertIds?: string[] } }
+    assert(
+      forgeApi.status === 200 && !!forgeData.ok && !!forgeData.expert,
+      'POST /api/experts/forge 按需构建专家'
+    )
+    assert(
+      !!forgeData.mission?.expertIds?.includes(forgeData.expert!.id),
+      'forge 带 mission_id 自动加入任务协作列表'
+    )
+    const createApi = await dispatch({
+      method: 'POST',
+      path: '/api/missions',
+      query: {},
+      body: { objective: '协作写书', expert_ids: [writer.id, editor.id] },
+    })
+    const createData = createApi.data as { ok?: boolean; mission?: { expertIds?: string[] } }
+    assert(
+      createApi.status === 200 && !!createData.ok && createData.mission?.expertIds?.length === 2,
+      'POST /api/missions 接受 expert_ids'
+    )
+  } finally {
+    try {
+      fs.rmSync(expDir72, { recursive: true, force: true })
+      fs.rmSync(misDir72, { recursive: true, force: true })
+    } catch {
+      /* 忽略 */
+    }
+    if (prevExp72 === undefined) delete process.env.MOE_EXPERTS_DIR
+    else process.env.MOE_EXPERTS_DIR = prevExp72
+    if (prevMis72 === undefined) delete process.env.MOE_MISSIONS_DIR
+    else process.env.MOE_MISSIONS_DIR = prevMis72
+  }
 
   // [52] 专家自动进化门禁：评测用例 + 候选/当前对比，退化或未提升的候选不采纳
   console.log('\n[52] 专家自动进化门禁（评测用例 + evolve）')

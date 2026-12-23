@@ -32,6 +32,13 @@ import {
   evolveExpert,
   setExpertCases,
 } from './experts/manager'
+import { forgeExpert } from './experts/forge'
+import {
+  expertAgentType,
+  expertLaunchSpecFor,
+  formatExpertCatalog,
+  listExpertLaunchSpecs,
+} from './experts/launch'
 import type { ExpertLLMConfig, ExpertEvalCase } from './experts/manager'
 import { respondPermission, getPermissionManager } from './permissions'
 import { releasePlanState } from './tools/plan-mode'
@@ -65,6 +72,7 @@ import {
   readEvents,
   getMissionStats,
   rebuildMissionIndex,
+  normalizeExpertIds,
 } from './missions/store'
 import type { UpdateMissionPatch } from './missions/store'
 import {
@@ -296,9 +304,41 @@ async function dispatch(req: DispatchRequest): Promise<DispatchResult> {
       data: {
         experts: listExperts().map((e) => ({
           ...e,
+          // 派发名：可作为 agent 工具 subagent_type（expert:<id>）加载使用
+          agent_type: expertAgentType(e.id),
           // 列表不返回历史版本的全文（避免响应过大），只保留版本元数据
           history: e.history.map((h) => ({ version: h.version, at: h.at, note: h.note })),
         })),
+      },
+    }
+  }
+  // 专家启动规格目录（对应 Orca 的 launch spec 目录）：列出/按 id 查询可派发智能体规格
+  if (p === '/api/experts/launch' && method === 'GET') {
+    const lq = (q || {}) as { expert_id?: string }
+    if (lq.expert_id) {
+      const spec = expertLaunchSpecFor(String(lq.expert_id))
+      return spec
+        ? { status: 200, data: { ok: true, spec } }
+        : { status: 200, data: { ok: false, error: `expert not found: ${lq.expert_id}` } }
+    }
+    const specs = listExpertLaunchSpecs()
+    return {
+      status: 200,
+      data: {
+        ok: true,
+        specs: specs.map((s) => ({
+          id: s.id,
+          agent_type: s.agentType,
+          name: s.name,
+          description: s.description,
+          allowed_tools: s.allowedTools,
+          model: s.model || null,
+          version: s.version,
+          source_skill: s.sourceSkill,
+          triggers: s.triggers,
+          prompt_chars: s.systemPrompt.length,
+        })),
+        catalog: formatExpertCatalog(specs),
       },
     }
   }
@@ -320,6 +360,36 @@ async function dispatch(req: DispatchRequest): Promise<DispatchResult> {
         generateCases: b.generate_cases !== false,
       })
       return { status: 200, data: { ok: true, expert } }
+    } catch (e) {
+      return { status: 200, data: { ok: false, error: String((e as Error).message || e) } }
+    }
+  }
+  // 按需构建专家：凭角色名 + 职责现场内化；带 mission_id 时顺带加入该任务的协作专家列表
+  if (p === '/api/experts/forge' && method === 'POST') {
+    const b = (body || {}) as {
+      name?: string
+      role?: string
+      constraints?: string
+      llm?: ExpertLLMConfig
+      use_llm?: boolean
+      max_chars?: number
+      mission_id?: string
+    }
+    try {
+      const expert = await forgeExpert({
+        name: String(b.name || ''),
+        role: String(b.role || ''),
+        constraints: b.constraints ? String(b.constraints) : undefined,
+        llm: b.llm,
+        useLLM: b.use_llm !== false,
+        maxChars: typeof b.max_chars === 'number' ? b.max_chars : undefined,
+      })
+      let mission = null
+      if (b.mission_id) {
+        const m = loadMission(String(b.mission_id))
+        if (m) mission = updateMission(m.id, { expertIds: normalizeExpertIds([...(m.expertIds || [])], expert.id) })
+      }
+      return { status: 200, data: { ok: true, expert, mission } }
     } catch (e) {
       return { status: 200, data: { ok: false, error: String((e as Error).message || e) } }
     }
@@ -1101,6 +1171,11 @@ async function dispatch(req: DispatchRequest): Promise<DispatchResult> {
         objective: String(b.objective || ''),
         title: b.title ? String(b.title) : undefined,
         expertId: b.expert_id ? String(b.expert_id) : b.expertId ? String(b.expertId) : undefined,
+        expertIds: Array.isArray(b.expert_ids)
+          ? b.expert_ids.map(String)
+          : Array.isArray(b.expertIds)
+            ? b.expertIds.map(String)
+            : undefined,
         acceptance: b.acceptance,
         schedule: b.schedule,
         budget: b.budget,
@@ -1235,6 +1310,8 @@ async function dispatch(req: DispatchRequest): Promise<DispatchResult> {
       if (b.objective !== undefined) patch.objective = String(b.objective)
       if (b.expert_id !== undefined) patch.expertId = b.expert_id ? String(b.expert_id) : null
       if (b.expertId !== undefined) patch.expertId = b.expertId ? String(b.expertId) : null
+      if (Array.isArray(b.expert_ids)) patch.expertIds = b.expert_ids.map(String)
+      else if (Array.isArray(b.expertIds)) patch.expertIds = b.expertIds.map(String)
       if (b.acceptance !== undefined) patch.acceptance = b.acceptance
       if (b.schedule !== undefined) patch.schedule = b.schedule
       if (b.budget !== undefined) patch.budget = b.budget

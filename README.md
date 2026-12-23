@@ -74,7 +74,7 @@ Layer 4  agent.ts            runTurn 纯函数 + TurnAgent（steering/followUp �
 Layer 5  permissions.ts      权限决策链（危险命令硬规则 / 元数据推导 / getPath 精确越界 / isReadOnly 自动放行 / 弹窗 / auto classifier）
 Layer 6  tools/plan-mode.ts  plan mode（enter/exit 两工具：只读探索 + 计划落盘资产 + allowedPrompts 类级预授权 + resume 联动）
 Layer 7  store/compaction.ts 上下文压缩（T2.2 三层：microCompact 50% / autoCompact 80% + 熔断 + 反应式 413 重试 + 压缩后 plan/files/skills 重注入）
-Layer 8  tools/agent-tool.ts 子 agent（递归 runTurn + explore/verification/general-purpose 内置 + 后台化 + 状态/取消）
+Layer 8  tools/agent-tool.ts 子 agent（递归 runTurn + explore/verification/general-purpose 内置 + 加载专家 expert:<id> + 后台化 + 状态/取消）
 Layer 9  store/session.ts    JSONL append-only 会话存储 + turn 级 save point + 崩溃恢复（resume）+ permissionMode 联动 + P2-2 树形 fork（parentId）+ P2-4 压缩帧（zlib gzip）
 ```
 
@@ -119,7 +119,7 @@ Layer 9  store/session.ts    JSONL append-only 会话存储 + turn 级 save poin
 
 ### 2.4 专家内化（Expert cultivation）
 
-> 一句话：**技能是训练数据，专家是最终形态**。一个会话只启用一个专家；把技能蒸馏成一份紧凑的「内化手册」直接注入系统提示，不再每次对话都去调用 `skill_*` 工具，也不再叠加多个 skills 把上下文撑爆。
+> 一句话：**技能是训练数据，专家是最终形态**。专家是拥有内化知识与能力的角色，回答「谁来做」，与「任务」（目标 + 验收，回答「做什么」）分离：主 tab「专家」是专家库，主 tab「任务」才是任务列表。一个会话只启用一个对话专家；把技能蒸馏成一份紧凑的「内化手册」直接注入系统提示，不再每次对话都去调用 `skill_*` 工具，也不再叠加多个 skills 把上下文撑爆。任务则可绑定多位专家协作（`expertIds`），或按需要现场构建新专家（`forge` / `expert_forge`）。
 
 - **数据来源**：`skills/<dir>/SKILL.md`（frontmatter + 正文/`## inject`）+ 目录内 `references/*.md` 等训练材料（总计 ≤ 80K 字符参与蒸馏，文件清单落 `referenceIndex`）。
 - **compile（内化）**：`POST /api/experts/compile { skill_name, llm?, use_llm?, max_chars? }`。有完整 LLM 配置时用 LLM 蒸馏成内化手册（第二人称、可执行规则/流程/检查清单/输出规范/禁忌，禁提“技能/加载 skill_*”）；LLM 不可用或失败自动退回确定性压缩（按标题/关键词优先级截取）。产出统一经 `stripSkillRouting()` 剥离“必须先加载/调用某 skill”这类路由指令，确保专家不依赖外部技能。手册硬上限默认 8000 字符（可调 1000–20000），相同内容重复内化不涨版本，内容变化则 `version+1`。
@@ -128,6 +128,7 @@ Layer 9  store/session.ts    JSONL append-only 会话存储 + turn 级 save poin
 - **eval gate（评测门禁）**：`POST /api/experts/evolve { expert_id, llm, session_id?, notes? }`。先生成候选手册，再用专家自带的评测用例（`cases`：`input` + `mustInclude`/`mustNotInclude` 子串断言）分别跑当前版与候选版；**候选通过数严格大于当前版才采纳**（升版 + 旧版进 history），否则拒绝并写 `evolutionLog`（保留最近 10 条）。LLM 内化（compile）时会自动生成 3–5 条评测用例；也可用 `POST /api/experts/cases` 手动设置。无评测用例时 evolve 直接采纳（等价 refine，仅手动触发）。
 - **自动进化**：会话配置 `expert_auto_evolve`（前端 `config.expertAutoEvolve`，默认关）。开启后，若本轮出现错误或用户纠正信号（正则 `EXPERT_CORRECTION_RE`）且专家已有评测用例，后台异步调用 `evolveExpert`（不阻塞当前流、不额外 yield 事件），结果写入专家 `evolutionLog` 与后端日志；没有评测用例则跳过自动进化，避免无门禁改提示词。
 - **持久化**：`~/.moe/experts/<id>.json`（id = 名称 slug + 6 位 hash，稳定可复现；可用 `MOE_EXPERTS_DIR` 覆盖目录）。专家记录包含 `prompt/version/sourceSkill/referenceIndex/allowedTools/triggers/model/history`。
+- **加载使用（启动规格）**：[experts/launch.ts](desktop/backend/experts/launch.ts) 借鉴 Orca 的 `AcpLaunchSpec`，把每位专家抽象成统一的「可派发智能体规格」`ExpertLaunchSpec`（系统提示=内化手册、`allowedTools` 白名单、`model` 覆盖、派发名 `expert:<id>`），目录 `listExpertLaunchSpecs()` / `expertLaunchSpecFor()` 供上层按 id 查表加载。`GET /api/experts/launch` 返回目录与规格；`agent` 工具支持 `subagent_type="expert"` + `expert_id` 或 `subagent_type="expert:<id>"` 把专家作为独立子智能体派发（注入内化手册、按 `allowedTools` 限制工具、可覆盖模型）；任务运行中同样装配 `agent` 工具，`mission_spawn` 的子任务默认继承父任务 `expertIds`，也可用 `expert_ids` 单独指定。
 - **运行时**：会话配置 `expert_id`（前端 `config.expertId` 单一字段）。命中专家时：
   - 系统提示由 `buildExpertSystemPrompt()` 直接拼入「内化专家 + 内化手册」；
   - 不再按 `active_skills` / triggers 叠加技能摘要（单一专家，旧字段被忽略），日志 `[expert] active: <name> v<N> | internalized <chars> chars`；
@@ -271,7 +272,10 @@ npm run dev:electron        # 自动 build:backend + build:electron → spawn da
 
 ### 3.5 工作模式（输入文档 → AI 改写输出文档）
 
-- 顶部模式栏切换 `对话 | 工作 | 专家 | 模型 | 协作`；五个主 tab 的左侧栏统一默认宽度 `288px`（`LEFT_PANEL_DEFAULT_WIDTH`），最小 `180px`，均可拖拽边缘调节（`useResizablePanel` + 共享 `ResizeHandle`），切换 tab 时不再出现宽度跳变。
+- 顶部模式栏切换 `对话 | 工作 | 任务 | 专家 | 模型 | 协作`；六个主 tab 的左侧栏统一默认宽度 `288px`（`LEFT_PANEL_DEFAULT_WIDTH`），最小 `180px`，均可拖拽边缘调节（`useResizablePanel` + 共享 `ResizeHandle`），切换 tab 时不再出现宽度跳变。
+- **专家与任务分离**：「专家」是拥有内化知识与能力的角色，回答「谁来做」，对应主 tab「专家」（[ExpertLibraryPage.tsx](desktop/src/pages/ExpertLibraryPage.tsx) 专家库：展示内化手册/版本/评测用例/关联任务，可从技能内化、按角色现场构建、设为对话专家、用对话进化、评测门禁、回滚历史、删除）；「任务」是目标 + 验收，回答「做什么」，对应主 tab「任务」（[ExpertPage.tsx](desktop/src/pages/ExpertPage.tsx)）。
+  - **一个任务多个专家协作**：`Mission.expertIds`（兼容旧 `expertId`）可绑定多位专家，`buildMissionSystemPrompt()` 拼接所有专家的内化手册并附「多专家协作」分工段落；任务向导与详情支持多选专家、解除绑定（`/api/missions` POST/PATCH 接受 `expert_ids`）。
+  - **按需构建专家**：`POST /api/experts/forge` 凭角色名 + 职责描述现场内化专家（有 LLM 用 LLM 蒸馏，否则确定性生成），带 `mission_id` 时自动加入该任务协作列表；任务执行中 agent 可调用 `expert_forge` 工具（`forge`/`list`/`attach`）自己构建或挂载专家；任务向导、任务详情、专家库均提供「+ 构建新专家」入口。
 - 左侧选择一份项目输入文档（其中写明编辑要求），输入内容**自动保存但不自动触发 AI**，必须点击「立即运行」才保存并启动 AI；运行期间再次点击会排队并在当前运行结束后用最新输入重跑。选择/更换本地工作区时会自动把工作区划分为 `input/`（输入文件夹）与 `output/`（输出文件夹）并创建 `input/input.md`（已存在不覆盖；新建时内容为空文件，旧版未编辑的占位模板会自动清空；若工作区根目录存在旧版 `input.md` 会自动迁移到 `input/input.md`）并自动设为输入文档；根目录其他旧文件保留原地可读。
 - **输入文档标签页**：左侧输入文档区采用与右侧编辑区一致的标签页样式，可同时打开多份输入文档标签；点击标签切换（切换/关闭前会先保存当前输入文档未落盘的改动），点标签上的 ✕ 关闭（关闭当前标签自动切到相邻标签，全部关闭后显示选择输入文档空状态），点「＋」通过系统文件选择器/文件弹窗打开新的输入文档标签；重命名/删除资源管理器中的输入文档时标签列表同步更新。
 - 输入文档在桌面端直接从**系统文件选择器**选择（`dialog:openFile`）；所选文件不在当前工作区时自动以其所在目录作为工作区（并初始化 `input/` 与 `output/`）；未选工作区时工作模式页面内也提供「选择工作区文件夹」入口。
@@ -372,7 +376,9 @@ daemon 在两种传输层下暴露**同一套路由**（[backend/router.ts](desk
 | POST   | `/api/models/list`              | body: `{ provider, base_url, api_key }`                                                                                | `{ ok, models: [{ id, name }], error }`（请求提供商 `/models`）                                                                        |
 | GET    | `/api/skills`                   | —                                                                                                                      | `{ skills: Skill[] }`                                                                                                                  |
 | GET    | `/api/experts`                  | —                                                                                                                      | `{ experts: ExpertInfo[] }`（内化专家列表，见 §2.4）                                                                                   |
+| GET    | `/api/experts/launch`           | query: `expert_id?`                                                                                                    | `{ ok, specs?, catalog?, spec? }`（专家启动规格目录 / 单个专家派发规格）                                                              |
 | POST   | `/api/experts/compile`          | body: `{ skill_name, llm?, use_llm?, max_chars? }`                                                                     | `{ ok, expert }`（技能 → 内化手册）                                                                                                    |
+| POST   | `/api/experts/forge`            | body: `{ name, role, constraints?, llm?, use_llm?, max_chars?, mission_id? }`                                          | `{ ok, expert, mission? }`（按角色现场构建专家；带 mission_id 自动加入任务协作列表）                                                       |
 | POST   | `/api/experts/refine`           | body: `{ expert_id, llm, session_id?, notes?, max_chars? }`                                                            | `{ ok, expert }`（对话/反馈 → 新版本）                                                                                                 |
 | POST   | `/api/experts/rollback`         | body: `{ expert_id, version }`                                                                                         | `{ ok, expert }`（恢复到历史版本内容）                                                                                                 |
 | POST   | `/api/experts/evolve`           | body: `{ expert_id, llm, session_id?, notes? }`                                                                        | `{ ok, applied, reason, expert, currentPassed?, candidatePassed?, total? }`                                                            |
@@ -567,7 +573,7 @@ function configureDispatcher(config?: {
 - **供应链硬化**（对齐 Pi 工程纪律）：直接依赖全部精确锁定（`.npmrc` `save-exact=true`，无 `^`/`~`）；`package-lock.json` 是依赖事实基准；`.npmrc` 另设 `min-release-age=2` 拒绝解析"同日发布"的依赖（npm 11 会提示 Unknown config 属正常，行为仍生效）
 - **lockfile 闸门**：暂存 `package-lock.json` 提交时若无 `MOE_ALLOW_LOCKFILE_CHANGE=1` 环境变量则直接拒绝，依赖变更必须有意识提交
 - **hooks 换行**：`.gitattributes` 强制钩子脚本 LF（`eol=lf`），防止 Windows 检出 CRLF 破坏 `/bin/sh`
-- 仓库已配置版本化 pre-commit 钩子（`desktop/scripts/hooks/pre-commit`），提交前自动执行 `check:lockfile` + `check:providers`（seed 与生成产物一致性）+ `build:backend` + 全量测试套件（`test.js` 944 断言 + `verify-tools.js` 361 断言，共 1305）+ `check-baselines`（棘轮基线：最大文件行数/超 800 行文件数/any 数/missions 模块 process.env 直读次数只许下降，P2 工程质量）+ `check-readme-numbers`（文档断言数门禁，P1-5）
+- 仓库已配置版本化 pre-commit 钩子（`desktop/scripts/hooks/pre-commit`），提交前自动执行 `check:lockfile` + `check:providers`（seed 与生成产物一致性）+ `build:backend` + 全量测试套件（`test.js` 974 断言 + `verify-tools.js` 366 断言，共 1340）+ `check-baselines`（棘轮基线：最大文件行数/超 800 行文件数/any 数/missions 模块 process.env 直读次数只许下降，P2 工程质量）+ `check-readme-numbers`（文档断言数门禁，P1-5）
 - 启用方式（克隆后、仓库根目录执行一次）：`git config core.hooksPath desktop/scripts/hooks`
 - 目的：杜绝修订记录"全绿"声明与实际测试结果脱节（历史教训见 TURN-BASED-LOOP.md §20 "修复"行）
 
@@ -682,7 +688,7 @@ desktop/
 │   ├── roles.ts            # 内置角色定义
 │   ├── utils/              # contextAnalysis（上下文分析）+ modelConfig（同密钥模型组合并）+ modelName（模型显示名格式化）
 │   ├── hooks/              # useResizablePanel（三处面板拖拽去重）+ useChatStream（流式收发/权限/恢复）
-│   ├── pages/              # ChatPage：模式切换（对话/工作/专家/模型/协作）+ 对话编排（流式逻辑在 useChatStream）；WorkModePage：工作模式（资源管理器拖拽引用 + 输入文档自动保存/点击立即运行 + 截图粘贴/拖拽/插入 + 多标签编辑页 + 排队运行 + 全量/增量提示）；ExpertPage：自治专家（任务列表 + 待回复收件箱 + 详情/验收 gate 输出/时间线 + 新建向导 + AI 补全验收标准）；ModelPage：模型中心（对话模型 / 本地运行时 / OCR / 选型指南四个分区）；CollabPage：仿 Orca 多 Agent 协作工作台（并排面板/活动流/回复）
+│   ├── pages/              # ChatPage：模式切换（对话/工作/任务/专家/模型/协作）+ 对话编排（流式逻辑在 useChatStream）；WorkModePage：工作模式（资源管理器拖拽引用 + 输入文档自动保存/点击立即运行 + 截图粘贴/拖拽/插入 + 多标签编辑页 + 排队运行 + 全量/增量提示）；ExpertPage：任务页（任务列表 + 待回复收件箱 + 详情/验收 gate 输出/时间线 + 多专家协作与按需构建 + 新建向导 + AI 补全验收标准）；ExpertLibraryPage：专家库（内化手册/能力/关联任务 + 内化/构建/进化/回滚）；ModelPage：模型中心（对话模型 / 本地运行时 / OCR / 选型指南四个分区）；CollabPage：仿 Orca 多 Agent 协作工作台（并排面板/活动流/回复）
 │   └── components/
 │       ├── setup/          # SetupWizard（4 步设置向导组件，保留但启动不再自动弹出）
 │       ├── chat/           # InputArea / MessageBubble / MemoryRing / WebPreview / PermissionDialog / SessionRestore
@@ -721,6 +727,7 @@ desktop/
 │   │   └── usage.ts        # Token 用量统计
 │   ├── skills/manager.ts   # 技能加载（YAML frontmatter + markdown）+ 触发匹配 + 旧模式系统提示
 │   ├── experts/manager.ts  # 专家内化：技能→内化手册（LLM/确定性压缩）+ refine/rollback + 版本历史
+│   ├── experts/launch.ts   # 专家启动规格（ExpertLaunchSpec）+ 目录查表：专家作为可派发智能体加载使用
 │   ├── missions/           # 自治专家（Mission）：目标 + 验收合同 → 自动多轮/定时推进（见 §2.5）
 │   │   ├── types.ts        # Mission / 验收合同 / 计划 / 预算 / escalation 类型与归一化
 │   │   ├── store.ts        # ~/.moe/missions 原子写 + 事件流（MOE_MISSIONS_DIR 可覆盖）
@@ -734,7 +741,7 @@ desktop/
 │   │   ├── notify.ts       # webhook 通知（MOE_MISSION_WEBHOOK / config.missionWebhookUrl）
 │   │   ├── runner.ts       # MissionRunner：跑一轮 → gate → judge → 状态/续跑/升级 + 状态控制 API
 │   │   └── scheduler.ts    # 无人值守调度器（tick 扫描到期任务，并发上限默认 4 可配，任务级 inFlight 防重入）
-│   ├── tools/                  # 内置工具集（registry 注册 52 个：含任务 4 工具、OCR 4 工具，技能工具随目录动态；见 §11）
+│   ├── tools/                  # 内置工具集（registry 注册 53 个：含任务 4 工具、OCR 4 工具、expert_forge 按需构建专家，技能工具随目录动态；见 §11）
 │   │   ├── registry.ts         # 工具注册表（registerTool 动态注册 + getAllTools 门控装配）
 │   │   ├── pipeline.ts         # prepare→execute→finalize 管道 + 大输出落盘
 │   │   ├── workspace.ts        # write_file / edit_file（路径校验 + mtime 陈旧拒绝 + diff）
@@ -776,8 +783,8 @@ desktop/
 │       ├── options.ts
 │       └── LICENSE
 ├── tests/                  # 后端测试（tsc 编译到 dist/tests/；源码通过 ../backend 导入）
-│   ├── test.ts             # 后端冒烟测试脚本（944 断言，含多 Agent 并行编排与 worker 合同/决策门、worktree 卫生、记忆维护与只读巡检、事件触发自动化、SQLite 索引镜像与契约指南、daemon 端点所有权、工作模式、文件夹引用、文件树重命名/删除、专家评测、本地路由、模型自管上下文、主对话重试、自治任务目标内核与后台服务/token 鉴权、资源自给工具、入站 webhook 触发、Web 面板静态托管、消息网关测试、六时钟延迟日志与 replay）
-│   └── verify-tools.ts     # 工具适配验证脚本（361 断言：元数据一致性 + 动态注册 + 落盘 + MCP 端到端）
+│   ├── test.ts             # 后端冒烟测试脚本（974 断言，含多 Agent 并行编排与 worker 合同/决策门、worktree 卫生、记忆维护与只读巡检、事件触发自动化、SQLite 索引镜像与契约指南、daemon 端点所有权、工作模式、文件夹引用、文件树重命名/删除、专家评测、本地路由、模型自管上下文、主对话重试、自治任务目标内核与后台服务/token 鉴权、资源自给工具、入站 webhook 触发、Web 面板静态托管、消息网关测试、六时钟延迟日志与 replay、多专家协作与按需构建专家、专家启动规格与派发加载）
+│   └── verify-tools.ts     # 工具适配验证脚本（366 断言：元数据一致性 + 动态注册 + 落盘 + MCP 端到端）
 ├── dist/                   # 编译产物（gitignore）：dist/backend/ + dist/tests/ + dist/electron/（tsc -b，含 .js + .d.ts）+ index.html + assets/（vite build）
 ├── dist-package/            # 打包产物（gitignore）：MoE-Setup-<ver>.exe + win-unpacked/（免安装版）
 ├── logs/                    # 本地运行/构建日志归档（gitignore）

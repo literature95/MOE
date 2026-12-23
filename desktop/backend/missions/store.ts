@@ -146,12 +146,26 @@ export function readEvents(id: string, limit?: number): MissionEvent[] {
   return out
 }
 
+/** 归一化协作专家列表：去重、过滤空值；同时兼容旧单专家字段 expertId */
+export function normalizeExpertIds(expertIds?: unknown, expertId?: unknown): string[] {
+  const out: string[] = []
+  const add = (v: unknown): void => {
+    if (typeof v !== 'string') return
+    const s = v.trim()
+    if (s && !out.includes(s)) out.push(s)
+  }
+  if (Array.isArray(expertIds)) expertIds.forEach(add)
+  add(expertId)
+  return out
+}
+
 export interface CreateMissionInput {
   id?: string
   title?: string
   objective: string
   parentId?: string
   expertId?: string
+  expertIds?: string[]
   acceptance?: unknown
   schedule?: unknown
   budget?: unknown
@@ -172,10 +186,12 @@ export function createMission(input: CreateMissionInput): Mission {
   const now = new Date().toISOString()
   const schedule = normalizeSchedule(input.schedule)
   const title = String(input.title || '').trim() || objective.slice(0, 40)
+  const expertIds = normalizeExpertIds(input.expertIds, input.expertId)
   const m: Mission = {
     id: input.id || missionId(),
     parentId: input.parentId || undefined,
-    expertId: input.expertId || undefined,
+    expertId: expertIds[0] || undefined,
+    expertIds: expertIds.length ? expertIds : undefined,
     title,
     objective,
     acceptance: normalizeAcceptance(input.acceptance, objective),
@@ -217,6 +233,7 @@ export interface UpdateMissionPatch {
   title?: string
   objective?: string
   expertId?: string | null
+  expertIds?: string[]
   acceptance?: unknown
   schedule?: unknown
   budget?: unknown
@@ -239,7 +256,15 @@ export function updateMission(id: string, patch: UpdateMissionPatch): Mission | 
   if (patch.objective !== undefined && String(patch.objective).trim()) {
     m.objective = String(patch.objective).trim()
   }
-  if (patch.expertId !== undefined) m.expertId = patch.expertId || undefined
+  if (patch.expertIds !== undefined || patch.expertId !== undefined) {
+    const ids = patch.expertIds !== undefined
+      ? normalizeExpertIds(patch.expertIds, patch.expertId ?? undefined)
+      : patch.expertId === null
+        ? []
+        : normalizeExpertIds(m.expertIds, patch.expertId)
+    m.expertId = ids[0] || undefined
+    m.expertIds = ids.length ? ids : undefined
+  }
   if (patch.acceptance !== undefined) {
     // 保留旧 gate 的运行态（按 id 对齐），避免编辑合同时丢掉冻结快照与失败计数
     const prev = m.acceptance?.gates || []

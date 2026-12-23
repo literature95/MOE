@@ -60,7 +60,28 @@ function _parseSimpleYaml(text: string): Record<string, unknown> {
     }
     const key = m[1]
     const val = m[2].trim()
-    if (val) {
+    if (/^[|>][-+]?$/.test(val)) {
+      // YAML 块标量（description: | / >），聚合后续缩进行；| 保留换行，> 折叠为空格
+      const fold = val.startsWith('>')
+      const keepTrailing = val.endsWith('+')
+      i++
+      const block: string[] = []
+      while (i < lines.length) {
+        const l = lines[i]
+        if (!l.trim()) {
+          block.push('')
+          i++
+          continue
+        }
+        if (!l.startsWith(' ') && !l.startsWith('\t')) break
+        block.push(l.trim())
+        i++
+      }
+      while (block.length && block[block.length - 1] === '') block.pop()
+      let text = fold ? block.join(' ').replace(/\s+/g, ' ').trim() : block.join('\n')
+      if (!keepTrailing) text = text.trim()
+      result[key] = text
+    } else if (val) {
       result[key] = _parseScalar(val)
       i++
     } else {

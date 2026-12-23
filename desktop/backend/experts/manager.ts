@@ -102,7 +102,7 @@ export interface EvolveResult {
 export const DEFAULT_EXPERT_MAX_CHARS = 8000
 const MIN_EXPERT_MAX_CHARS = 1000
 const MAX_EXPERT_MAX_CHARS = 20000
-const MAX_HISTORY = 5
+export const MAX_HISTORY = 5
 const MAX_MATERIAL_FILES = 60
 const MAX_MATERIAL_CHARS = 80000
 const MAX_LLM_SOURCE_CHARS = 60000
@@ -164,7 +164,7 @@ export function deleteExpert(id: string): boolean {
   return true
 }
 
-function clampMaxChars(v?: number): number {
+export function clampMaxChars(v?: number): number {
   const n = Number.isFinite(v as number) ? Number(v) : DEFAULT_EXPERT_MAX_CHARS
   return Math.min(MAX_EXPERT_MAX_CHARS, Math.max(MIN_EXPERT_MAX_CHARS, Math.trunc(n)))
 }
@@ -305,7 +305,7 @@ function condenseDeterministic(
  * 技能手册里的这类条目在内化后没有意义（专家没有"技能清单"可查），留着只会诱导模型去调用
  * skill_* 工具、重新依赖外部技能。
  */
-function stripSkillRouting(text: string): string {
+export function stripSkillRouting(text: string): string {
   const kept = String(text)
     .split('\n')
     .filter(
@@ -318,7 +318,7 @@ function stripSkillRouting(text: string): string {
   return kept.join('\n').replace(/\n{3,}/g, '\n\n').trim()
 }
 
-async function runExpertLLM(
+export async function runExpertLLM(
   llmCfg: ExpertLLMConfig | undefined,
   system: string,
   user: string,

@@ -5,6 +5,13 @@
 import type { AgentEvent, AgentLoopConfig, ToolDef, TurnMessage } from '../types'
 import { runForkedAgent } from '../forked-agent'
 import { runNotaEmit } from '../hooks/nota'
+import {
+  EXPERT_AGENT_PREFIX,
+  expertLaunchSpecFor,
+  formatExpertCatalog,
+  listExpertLaunchSpecs,
+  type ExpertLaunchSpec,
+} from '../experts/launch'
 
 export const AGENT_TOOL_NAME = 'agent'
 const MAX_BG_AGENTS = 3
@@ -100,16 +107,30 @@ export interface AgentToolOptions {
 // 信任边界：父级工具已过 Layer 5 权限，子循环内其余放行（§13 说明）
 
 export function createAgentTool(opts: AgentToolOptions): ToolDef {
+  // 专家目录：每位已内化专家都可通过 expert:<id> 作为独立子智能体被加载派发
+  const expertCatalog = formatExpertCatalog(listExpertLaunchSpecs())
   return {
     name: AGENT_TOOL_NAME,
     description:
-      'Delegates a subtask to a subagent that runs independently (explore: read-only codebase exploration; verification: verify changes; general-purpose: generic subtask). Returns key conclusions.',
+      'Delegates a subtask to a subagent that runs independently. Built-in types: explore (read-only codebase exploration), ' +
+      'verification (verify changes), general-purpose (generic subtask). ' +
+      'Load an internalized expert as a subagent: subagent_type="expert" with expert_id, or subagent_type="expert:<id>"; ' +
+      'the expert handbook is injected as its system prompt and its allowedTools restrict the toolset. Returns key conclusions.\n' +
+      `Available experts:\n${expertCatalog}`,
     parameters: {
       type: 'object',
       properties: {
         description: { type: 'string', description: 'Subtasks summary (brief context, no prompt)' },
         prompt: { type: 'string', description: 'Full instructions for the subagent' },
-        subagent_type: { type: 'string', enum: ['explore', 'verification', 'general-purpose'] },
+        subagent_type: {
+          type: 'string',
+          description:
+            'explore | verification | general-purpose | expert | expert:<id>（加载已内化专家作为独立子智能体）',
+        },
+        expert_id: {
+          type: 'string',
+          description: '专家 id（subagent_type=expert 时必填；也可直接用 subagent_type=expert:<id>）',
+        },
         model: { type: 'string', description: '覆盖默认模型(可选)' },
         name: { type: 'string', description: '子任务显示名(可选,记录用)' },
         run_in_background: {
@@ -123,13 +144,39 @@ export function createAgentTool(opts: AgentToolOptions): ToolDef {
     concurrent: false,
     truncate: 'tail',
     invoke: async (args, signal, onPartial) => {
-      const def = SUBAGENT_TYPES[String(args.subagent_type || 'general-purpose')]
-      if (!def) return `Unknown subagent_type: ${args.subagent_type}. Use: explore, verification, general-purpose`
+      const rawType = String(args.subagent_type || 'general-purpose')
+      let def: SubAgentDef | undefined
+      let spec: ExpertLaunchSpec | null = null
+      if (rawType === 'expert' || rawType.startsWith(EXPERT_AGENT_PREFIX)) {
+        // 加载专家：subagent_type=expert + expert_id，或 subagent_type=expert:<id>
+        const expertId = rawType.startsWith(EXPERT_AGENT_PREFIX)
+          ? rawType.slice(EXPERT_AGENT_PREFIX.length)
+          : String(args.expert_id || '').trim()
+        if (!expertId) {
+          return 'Error: subagent_type=expert 需要 expert_id（或直接使用 subagent_type=expert:<id>）'
+        }
+        spec = expertLaunchSpecFor(expertId)
+        if (!spec) {
+          const avail = listExpertLaunchSpecs().map((s) => s.id).join(', ') || '(无)'
+          return `Unknown expert: ${expertId}. Available: ${avail}`
+        }
+        def = {
+          name: spec.agentType,
+          description: spec.description,
+          tools: spec.allowedTools.length ? spec.allowedTools : 'all',
+          systemPrompt: spec.systemPrompt,
+        }
+      } else {
+        def = SUBAGENT_TYPES[rawType]
+      }
+      if (!def) {
+        return `Unknown subagent_type: ${args.subagent_type}. Use: explore, verification, general-purpose, expert (with expert_id) or expert:<id>`
+      }
       // T2.4 cache-safe：父工具集全量透传（不裁剪 schema），类型白名单/mcp 隐藏运行时拒绝
       const allowedToolNames = def.tools === 'all' ? undefined : def.tools
       const messages: TurnMessage[] = [{ role: 'user', content: String(args.prompt || '') }]
       const transcript: AgentEvent[] = []
-      const model = args.model ? String(args.model) : opts.llm.model
+      const model = args.model ? String(args.model) : spec?.model || opts.llm.model
       const emit = (event: AgentEvent): void => {
         transcript.push(event)
         // 子 agent token 实时转发给父循环（tool_update 流式展示）

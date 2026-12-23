@@ -38,6 +38,8 @@ import {
 import { useResizablePanel } from '../hooks/useResizablePanel'
 import { LEFT_PANEL_DEFAULT_WIDTH, LEFT_PANEL_MIN_WIDTH } from '../constants'
 import ResizeHandle from '../components/ResizeHandle'
+import TaskExpertPicker from '../components/TaskExpertPicker'
+import MissionExpertsCard from '../components/MissionExpertsCard'
 
 interface Props {
   config: AppConfig
@@ -288,6 +290,7 @@ interface DraftForm {
   objective: string
   title: string
   expertId: string
+  expertIds: string[]
   workspace: string
   tier: 'readonly' | 'workspace' | 'full'
   scheduleKind: 'once' | 'self-paced' | 'interval' | 'cron'
@@ -308,6 +311,7 @@ function initialForm(workspace: string): DraftForm {
     objective: '',
     title: '',
     expertId: '',
+    expertIds: [],
     workspace: workspace || '',
     tier: 'workspace',
     scheduleKind: 'once',
@@ -539,6 +543,7 @@ export default function ExpertPage({ config, visible }: Props) {
         objective,
         title: form.title.trim() || undefined,
         expert_id: form.expertId || undefined,
+        expert_ids: form.expertIds.length ? form.expertIds : undefined,
         workspace: form.workspace.trim() || undefined,
         permission_tier: form.tier,
         schedule,
@@ -600,7 +605,7 @@ export default function ExpertPage({ config, visible }: Props) {
           className="flex items-center gap-2 px-3 py-2.5 border-b shrink-0"
           style={{ borderColor: 'var(--border)' }}
         >
-          <span className="text-sm font-medium flex-1">专家任务</span>
+          <span className="text-sm font-medium flex-1">任务</span>
           <button
             onClick={() => void loadList()}
             className="p-1.5 rounded-lg hover:opacity-70"
@@ -816,6 +821,9 @@ export default function ExpertPage({ config, visible }: Props) {
             answer={answer}
             setAnswer={setAnswer}
             busy={busy}
+            experts={experts}
+            llm={activeLlm()}
+            onExpertsChanged={() => void refreshAll()}
             onAction={runAction}
             onRespond={handleRespond}
             onDelete={handleDelete}
@@ -882,21 +890,17 @@ export default function ExpertPage({ config, visible }: Props) {
                     className="block text-xs mb-1.5"
                     style={{ color: 'var(--text-secondary)' }}
                   >
-                    专家
+                    协作专家
                   </label>
-                  <select
-                    value={form.expertId}
-                    onChange={(e) => setF('expertId', e.target.value)}
-                    className={INPUT_CLS}
-                    style={INPUT_STYLE}
-                  >
-                    <option value="">默认助手</option>
-                    {experts.map((ex) => (
-                      <option key={ex.id} value={ex.id}>
-                        {ex.name}
-                      </option>
-                    ))}
-                  </select>
+                  <TaskExpertPicker
+                    experts={experts}
+                    value={form.expertIds}
+                    onChange={(ids) => setF('expertIds', ids)}
+                    llm={activeLlm()}
+                    onForged={(ex) => {
+                      setExperts((prev) => (prev.some((e) => e.id === ex.id) ? prev : [ex, ...prev]))
+                    }}
+                  />
                 </div>
               </div>
 
@@ -1185,6 +1189,9 @@ interface DetailProps {
   answer: string
   setAnswer: (v: string) => void
   busy: string | null
+  experts: ExpertInfo[]
+  llm?: MissionLLMRequest
+  onExpertsChanged: (mission?: Mission | null) => void
   onAction: (label: string, fn: () => Promise<unknown>) => Promise<void>
   onRespond: (id: string) => Promise<void>
   onDelete: (m: Mission) => Promise<void>
@@ -1196,6 +1203,9 @@ function MissionDetail({
   answer,
   setAnswer,
   busy,
+  experts,
+  llm,
+  onExpertsChanged,
   onAction,
   onRespond,
   onDelete,
@@ -1297,6 +1307,14 @@ function MissionDetail({
           </button>
         </div>
       </div>
+
+      {/* 协作专家：一个任务可多位专家共同完成，也可按需要现场构建 */}
+      <MissionExpertsCard
+        mission={m}
+        experts={experts}
+        llm={llm}
+        onChanged={onExpertsChanged}
+      />
 
       {/* 目标：任务的核心，放在最前面最显眼的位置 */}
       <div

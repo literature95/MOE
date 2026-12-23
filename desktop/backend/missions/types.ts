@@ -190,8 +190,10 @@ export interface Mission {
   id: string
   /** 父任务 id：由父任务经 mission_spawn 派生的并行子 Agent */
   parentId?: string
-  /** 专家 id（experts/manager.ts）；缺省用默认助手提示 */
+  /** 专家 id（experts/manager.ts）；缺省用默认助手提示（兼容旧单专家字段） */
   expertId?: string
+  /** 协作专家 id 列表：一个任务可由多个专家共同参与；缺省时回退到 expertId */
+  expertIds?: string[]
   title: string
   /** 用户只写这个：一句话目标 */
   objective: string

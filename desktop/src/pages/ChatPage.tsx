@@ -27,6 +27,7 @@ import { PermissionDialog } from '../components/chat/PermissionDialog'
 import { SessionRestore } from '../components/chat/SessionRestore'
 import WorkModePage from './WorkModePage'
 import ExpertPage from './ExpertPage'
+import ExpertLibraryPage from './ExpertLibraryPage'
 import CollabPage from './CollabPage'
 import ModelPage from './ModelPage'
 
@@ -74,7 +75,7 @@ export default function ChatPage() {
   const store = useStore()
   const { config, setConfig, messages, streaming, resetMessages } = store
 
-  const [mode, setMode] = useState<'chat' | 'work' | 'expert' | 'model' | 'collab'>('chat')
+  const [mode, setMode] = useState<'chat' | 'work' | 'task' | 'expert' | 'model' | 'collab'>('chat')
   const [leftOpen, setLeftOpen] = useState(false)
   const [rightOpen, setRightOpen] = useState(false)
   const [workOpen, setWorkOpen] = useState(false)
@@ -438,6 +439,7 @@ export default function ChatPage() {
           [
             ['chat', '对话'],
             ['work', '工作'],
+            ['task', '任务'],
             ['expert', '专家'],
             ['model', '模型'],
             ['collab', '协作'],
@@ -686,7 +688,8 @@ export default function ChatPage() {
           )}
         </div>
         <WorkModePage config={config} setConfig={setConfig} visible={mode === 'work'} />
-        <ExpertPage config={config} visible={mode === 'expert'} />
+        <ExpertPage config={config} visible={mode === 'task'} />
+        <ExpertLibraryPage config={config} setConfig={setConfig} visible={mode === 'expert'} />
         <ModelPage config={config} setConfig={setConfig} visible={mode === 'model'} />
         <CollabPage config={config} visible={mode === 'collab'} />
         {mode === 'chat' && rightOpen && (

@@ -89,9 +89,20 @@ function stripChoicesHint(text: string): string {
 }
 
 export function buildMissionSystemPrompt(mission: Mission): string {
-  const expert = mission.expertId ? getExpert(mission.expertId) : null
-  const base = expert
-    ? stripChoicesHint(buildExpertSystemPrompt('', expert))
+  // 协作专家：优先 expertIds，兼容旧单专家 expertId；按 id 去重并过滤已删除的专家
+  const ids = mission.expertIds?.length ? mission.expertIds : mission.expertId ? [mission.expertId] : []
+  const experts = [...new Set(ids)]
+    .map((id) => getExpert(id))
+    .filter((e): e is NonNullable<typeof e> => !!e)
+  const base = experts.length
+    ? experts
+        .map((e) => stripChoicesHint(buildExpertSystemPrompt('', e)))
+        .join('\n\n') +
+      (experts.length > 1
+        ? `\n\n## 多专家协作\n本任务同时内化了 ${experts.length} 位专家：${experts
+            .map((e) => e.name)
+            .join('、')}。根据当前子问题的性质调用对应专家的本能与准则；涉及交叉环节时让不同视角互相校验，产出统一、自洽的结果，不要自相矛盾。`
+        : '')
     : '你是一个可靠、务实的智能助手，擅长自己查找资料、使用工具并把事情做完。'
   const isWorker = !!mission.parentId
   const hasChildren = !isWorker && listChildMissions(mission.id).length > 0
@@ -124,7 +135,7 @@ export function buildMissionSystemPrompt(mission: Mission): string {
 export function getMissionTools(mission: Mission): ToolDef[] {
   let tools = getAllTools(mission.workspace || undefined)
   tools = tools.filter((t) => !MISSION_EXCLUDED_TOOLS.has(t.name))
-  if (mission.expertId) tools = tools.filter((t) => t.category !== 'skill')
+  if (mission.expertIds?.length || mission.expertId) tools = tools.filter((t) => t.category !== 'skill')
   return tools
 }
 
@@ -403,7 +414,32 @@ export async function runMissionTurn(id: string, opts: RunMissionOptions = {}): 
       console.warn('[mission] workspace/mcp init:', (e as Error).message)
     }
   }
-  const tools = getMissionTools(mission)
+  const baseTools = getMissionTools(mission)
+  // Layer 8 子智能体：任务内也可派发子 agent（含 expert:<id> 加载已内化专家作为独立智能体）
+  // 延迟 require：与 agent.ts 相同，避免 registry 提前加载造成循环依赖拿到未初始化导出
+  let tools = baseTools
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { createAgentTool } = require('../tools/agent-tool') as typeof import('../tools/agent-tool')
+    tools = [
+      ...baseTools,
+      createAgentTool({
+        llm: {
+          provider: llm.provider,
+          base_url: llm.base_url,
+          api_key: llm.api_key,
+          model: llm.model,
+          temperature: llm.temperature,
+          max_tokens: llm.max_tokens,
+        },
+        tools: baseTools,
+        workspace: workspace || undefined,
+        maxTurns: 60,
+      }),
+    ]
+  } catch (e) {
+    console.warn('[mission] agent tool init failed:', (e as Error).message)
+  }
   const tier = mission.permissionTier
   const mode: PermissionMode = tier === 'readonly' ? 'plan' : 'bypass'
   const beforeToolCall = createPermissionHook(getPermissionManager(), {

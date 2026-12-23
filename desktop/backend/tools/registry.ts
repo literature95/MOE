@@ -32,6 +32,7 @@ import { syncSkillTools } from './skill-tool'
 import { MEMDIR_TOOLS } from './memdir-tools'
 import { MISSION_TOOLS } from './mission-tools'
 import { RESOURCE_TOOLS } from './resource-tools'
+import { EXPERT_TOOLS } from './expert-tools'
 import { OCR_TOOLS } from './ocr'
 
 // 旧 grep/list_files/read_file 被新版同名替换,从旧数组剔除避免重复
@@ -79,6 +80,7 @@ const baseTools: ToolDef[] = [
   ...MEMDIR_TOOLS, // remember/forget/memories（T2.1 持久记忆库）
   ...MISSION_TOOLS, // mission_create / mission_update / resource_request（自治专家）
   ...RESOURCE_TOOLS, // skill_manage / skill_install / mcp_install（资源自给）
+  ...EXPERT_TOOLS, // expert_forge（按需构建专家 / 多专家协作）
   ...OCR_TOOLS, // ocr_status / ocr_image / ocr_kie / ocr_vqa（Xiaomi-OCR-0 本地识别）
 ]
 

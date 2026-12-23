@@ -9,7 +9,7 @@
 import { randomUUID } from 'crypto'
 import type { ToolDef } from './workspace'
 import { getCurrentMissionId } from '../missions/context'
-import { appendEvent, createMission, loadMission, missionId, saveMission } from '../missions/store'
+import { appendEvent, createMission, loadMission, missionId, normalizeExpertIds, saveMission } from '../missions/store'
 import { recordManualMilestone } from '../missions/milestones'
 import { createSubtaskWorkspace } from '../missions/subtasks'
 import {
@@ -40,7 +40,7 @@ export const missionCreateTool: ToolDef = {
   name: 'mission_create',
   description:
     '创建一个自治任务（专家只给一个目标 + 验收结果，之后会自动多轮/定时推进直到达成）。' +
-    '参数：objective（一句话目标，必填）、title、expert_id、verification（怎么算达成）、gates（验收命令数组，退出码 0 通过）、' +
+    '参数：objective（一句话目标，必填）、title、expert_id（单个专家）、expert_ids（多个专家协作）、verification（怎么算达成）、gates（验收命令数组，退出码 0 通过）、' +
     'schedule（once=一次做到完 / self-paced=自定步调 / interval+cron 定时）、max_turns、workspace、permission_tier。',
   parameters: {
     type: 'object',
@@ -48,6 +48,11 @@ export const missionCreateTool: ToolDef = {
       objective: { type: 'string', description: '一句话目标' },
       title: { type: 'string', description: '任务标题（缺省取目标前 40 字）' },
       expert_id: { type: 'string', description: '专家 id（可选）' },
+      expert_ids: {
+        type: 'array',
+        items: { type: 'string' },
+        description: '多个协作专家 id（可选；与 expert_id 合并去重）',
+      },
       verification: { type: 'string', description: '验收方式说明' },
       gates: { type: 'array', items: { type: 'string' }, description: '验收命令列表（退出码 0 通过）' },
       schedule: {
@@ -84,6 +89,9 @@ export const missionCreateTool: ToolDef = {
       objective,
       title: args.title ? String(args.title) : undefined,
       expertId: args.expert_id ? String(args.expert_id) : undefined,
+      expertIds: Array.isArray(args.expert_ids)
+        ? args.expert_ids.map((x) => String(x)).filter((x) => x.trim())
+        : undefined,
       acceptance: {
         outcome: objective,
         verification: String(args.verification || ''),
@@ -235,8 +243,8 @@ export const missionSpawnTool: ToolDef = {
   description:
     '把当前目标拆成多个可并行的子任务，交给子 Agent 执行：每个子任务是一个独立任务（有自己的验收/轮次/工作区，' +
     '父工作区为 git 仓库时自动建独立 git worktree 与分支，否则复制独立目录副本），会与其他子任务并行推进；全部完成后父任务会被唤醒汇总。' +
-    '参数：subtasks（数组，每项 { objective（必填）, title?, verification?, gates?（验收命令数组）, base_ref?（worktree 起点 ref）, model?（覆盖模型）, temperature?（覆盖推理温度）}）、' +
-    'expert_id（可选，默认继承父任务专家）、base_ref（可选，所有子任务默认起点）。',
+    '参数：subtasks（数组，每项 { objective（必填）, title?, verification?, gates?（验收命令数组）, base_ref?（worktree 起点 ref）, model?（覆盖模型）, temperature?（覆盖推理温度）, expert_ids?（该子任务加载的协作专家，缺省继承父任务）}）、' +
+    'expert_id / expert_ids（可选，默认继承父任务专家）、base_ref（可选，所有子任务默认起点）。',
   parameters: {
     type: 'object',
     properties: {
@@ -252,11 +260,21 @@ export const missionSpawnTool: ToolDef = {
             base_ref: { type: 'string', description: 'worktree 起点 ref（分支/commit，缺省 HEAD）' },
             model: { type: 'string', description: '覆盖子任务模型（缺省继承父任务/当前配置）' },
             temperature: { type: 'number', description: '覆盖子任务推理温度（0-2，缺省继承）' },
+            expert_ids: {
+              type: 'array',
+              items: { type: 'string' },
+              description: '该子任务加载的协作专家 id（缺省继承父任务的 expert_ids）',
+            },
           },
           required: ['objective'],
         },
       },
       expert_id: { type: 'string', description: '子任务专家 id（可选，默认继承父任务）' },
+      expert_ids: {
+        type: 'array',
+        items: { type: 'string' },
+        description: '子任务协作专家 id 列表（可选，默认继承父任务的 expert_ids）',
+      },
       base_ref: { type: 'string', description: '所有子任务默认 worktree 起点 ref（可选）' },
     },
     required: ['subtasks'],
@@ -286,6 +304,9 @@ export const missionSpawnTool: ToolDef = {
           typeof o.temperature === 'number' && Number.isFinite(o.temperature)
             ? Math.min(2, Math.max(0, o.temperature))
             : undefined,
+        expertIds: Array.isArray(o.expert_ids)
+          ? o.expert_ids.map((x) => String(x)).filter((x) => x.trim())
+          : undefined,
       }))
       .filter((o) => o.objective)
     if (!items.length) return 'Error: subtasks 至少需要一个带 objective 的子任务'
@@ -304,6 +325,12 @@ export const missionSpawnTool: ToolDef = {
             }
           : undefined
       })()
+    const parentExpertIds = normalizeExpertIds(parent.expertIds, parent.expertId)
+    const spawnExpertIds = normalizeExpertIds(
+      Array.isArray(args.expert_ids) ? args.expert_ids.map((x) => String(x)) : undefined,
+      args.expert_id ? String(args.expert_id) : undefined
+    )
+    const baseExpertIds = spawnExpertIds.length ? spawnExpertIds : parentExpertIds
     const lines: string[] = []
     for (const it of items) {
       const childId = missionId()
@@ -329,7 +356,8 @@ export const missionSpawnTool: ToolDef = {
         id: childId,
         objective: it.objective,
         title: it.title || it.objective.slice(0, 40),
-        expertId: args.expert_id ? String(args.expert_id) : parent.expertId,
+        expertId: (it.expertIds?.length ? it.expertIds : baseExpertIds)[0],
+        expertIds: it.expertIds?.length ? it.expertIds : baseExpertIds,
         acceptance: {
           outcome: it.objective,
           verification: it.verification || '由判定器确认子目标达成',
@@ -373,7 +401,7 @@ export const missionSpawnTool: ToolDef = {
             ? ' · 独立副本'
             : '（共享父目录）'
       lines.push(
-        `- ${child.title}（${child.id}）· 工作区 ${child.workspace || '（共享）'}${modeText}${ws.warning ? ` ⚠ ${ws.warning}` : ''}`
+        `- ${child.title}（${child.id}）· 工作区 ${child.workspace || '（共享）'}${modeText}${child.expertIds?.length ? ` · 专家 ${child.expertIds.length} 位` : ''}${ws.warning ? ` ⚠ ${ws.warning}` : ''}`
       )
     }
     return `已派生 ${lines.length} 个并行子 Agent（各自独立任务，完成后会自动唤醒你汇总）：\n${lines.join('\n')}`
