@@ -12,6 +12,7 @@ import {
   listExpertLaunchSpecs,
   type ExpertLaunchSpec,
 } from '../experts/launch'
+import { recordExpertUsage } from '../experts/training'
 
 export const AGENT_TOOL_NAME = 'agent'
 const MAX_BG_AGENTS = 3
@@ -196,6 +197,20 @@ export function createAgentTool(opts: AgentToolOptions): ToolDef {
         contextWindow: opts.contextWindow,
         onEvent: emit,
       }
+      // 训练层：专家作为子代理被派发时记录本次使用（输入/输出/结果）
+      const recordExpertUse = (outcome: 'success' | 'fail', out: string): void => {
+        if (!spec) return
+        try {
+          recordExpertUsage(spec.id, {
+            source: 'agent',
+            outcome,
+            input: String(args.prompt || ''),
+            output: out,
+          })
+        } catch (_e) {
+          /* 忽略记录失败 */
+        }
+      }
 
       // ===== 后台模式：立即返回 agent_id =====
       if (args.run_in_background === true) {
@@ -222,10 +237,12 @@ export function createAgentTool(opts: AgentToolOptions): ToolDef {
             const newMessages = await runForkedAgent(forkedOpts, String(args.prompt || ''), bgSignal)
             rec.result = formatSubAgentResult(def.name, newMessages, transcript)
             rec.status = 'done'
+            recordExpertUse('success', rec.result)
             await runNotaEmit('subagent_end', { ...subCtx, ok: true })
           } catch (e) {
             rec.result = `Subagent failed: ${(e as Error).message}`
             rec.status = 'error'
+            recordExpertUse('fail', rec.result)
             await runNotaEmit('subagent_end', { ...subCtx, ok: false })
           }
           rec.finishedAt = Date.now()
@@ -244,6 +261,7 @@ export function createAgentTool(opts: AgentToolOptions): ToolDef {
         // 否则闭包里的 messages 永远只有初始 prompt，结论回传为空（§13.1）
         const newMessages = await runForkedAgent(forkedOpts, String(args.prompt || ''), signal || new AbortController().signal)
         const result = formatSubAgentResult(def.name, newMessages, transcript)
+        recordExpertUse('success', result)
         await runNotaEmit('subagent_end', { subagent_type: def.name, ok: true })
         return result
       } catch (e) {
@@ -251,6 +269,7 @@ export function createAgentTool(opts: AgentToolOptions): ToolDef {
           type: 'agent_end',
           messages,
         } as AgentEvent)
+        recordExpertUse('fail', (e as Error).message)
         await runNotaEmit('subagent_end', { subagent_type: def.name, ok: false })
         const err = e as Error
         return `Subagent failed: ${err.message}`

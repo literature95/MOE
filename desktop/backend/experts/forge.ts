@@ -12,6 +12,8 @@ import {
   type ExpertProfile,
   type ExpertLLMConfig,
 } from './manager'
+import { writeSource } from './wiki'
+import { appendExpertAudit } from './governance'
 
 export interface ForgeOptions {
   name: string
@@ -64,6 +66,9 @@ export async function forgeExpert(opts: ForgeOptions): Promise<ExpertProfile> {
 
   const id = sanitizeExpertId(name)
   const existing = getExpert(id)
+  if (existing?.reviewLock) {
+    throw new Error('审核锁已开启：同名专家已被锁定，请先解锁或更换名称')
+  }
   const now = new Date().toISOString()
   const profile: ExpertProfile = {
     id,
@@ -92,5 +97,11 @@ export async function forgeExpert(opts: ForgeOptions): Promise<ExpertProfile> {
       : [],
   }
   saveExpert(profile)
+  try {
+    writeSource(id, 'role.md', `# ${name}\n\n${role}${opts.constraints ? `\n\n## 补充约束\n${opts.constraints}` : ''}`)
+  } catch {
+    /* 角色材料落盘失败不影响构建 */
+  }
+  appendExpertAudit(id, { actor: 'human', action: 'forge', detail: promptNote, version: profile.version })
   return profile
 }

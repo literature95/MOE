@@ -5,13 +5,13 @@
 // 上下文纪律：一个会话只认一个专家（config.expert_id），手册长度有硬上限（默认 8000 字符）。
 import crypto from 'crypto'
 import fs from 'fs'
-import os from 'os'
 import path from 'path'
 import { getLLM } from '../models/llm'
-import { readJson, writeJson } from '../store/io'
 import { loadMessages } from '../store/memory'
 import { loadAllSkills, loadSkillsFromDir } from '../skills/manager'
 import type { Skill } from '../skills/manager'
+import { MAX_HISTORY, getExpertsDir, listExpertProfiles, readExpertProfile, removeExpertDir, writeExpertProfile, writeSource } from './wiki'
+import { appendExpertAudit, createExpertProposal, stripSkillRouting } from './governance'
 
 export interface ExpertVersion {
   version: number
@@ -59,6 +59,8 @@ export interface ExpertProfile {
   cases?: ExpertEvalCase[]
   /** 进化尝试记录（最近 10 条，含被评测门禁拒绝的候选） */
   evolutionLog?: ExpertEvolutionEntry[]
+  /** 治理层审核锁：开启后拦截自动改写（自训练/进化/回滚），只能提修订提案等人工审核 */
+  reviewLock?: boolean
 }
 
 export interface ExpertLLMConfig {
@@ -102,14 +104,9 @@ export interface EvolveResult {
 export const DEFAULT_EXPERT_MAX_CHARS = 8000
 const MIN_EXPERT_MAX_CHARS = 1000
 const MAX_EXPERT_MAX_CHARS = 20000
-export const MAX_HISTORY = 5
 const MAX_MATERIAL_FILES = 60
 const MAX_MATERIAL_CHARS = 80000
 const MAX_LLM_SOURCE_CHARS = 60000
-
-export function getExpertsDir(): string {
-  return process.env.MOE_EXPERTS_DIR || path.join(os.homedir(), '.moe', 'experts')
-}
 
 /** 稳定、可读且无路径风险的专家 id（非 ASCII 名称回退 hash） */
 export function sanitizeExpertId(name: string): string {
@@ -123,46 +120,23 @@ export function sanitizeExpertId(name: string): string {
   return slug ? `${slug}-${hash}` : `expert-${hash}`
 }
 
-function safeExpertId(id: string): string {
-  return String(id).replace(/[^A-Za-z0-9_-]/g, '')
-}
-
-function expertFile(id: string): string {
-  return path.join(getExpertsDir(), `${safeExpertId(id)}.json`)
-}
-
 export function listExperts(): ExpertProfile[] {
-  const dir = getExpertsDir()
-  if (!fs.existsSync(dir)) return []
-  const out: ExpertProfile[] = []
-  for (const f of fs.readdirSync(dir)) {
-    if (!f.endsWith('.json')) continue
-    const p = readJson<ExpertProfile | null>(path.join(dir, f), null)
-    if (p && typeof p.id === 'string' && typeof p.prompt === 'string') out.push(p)
-  }
-  return out.sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)))
+  return listExpertProfiles()
 }
 
 export function getExpert(id: string): ExpertProfile | null {
-  const safe = safeExpertId(id)
-  if (!safe) return null
-  const p = readJson<ExpertProfile | null>(expertFile(safe), null)
-  if (!p || typeof p.prompt !== 'string') return null
-  return p
+  return readExpertProfile(id)
 }
 
 export function saveExpert(profile: ExpertProfile): void {
-  writeJson(expertFile(profile.id), profile)
+  writeExpertProfile(profile)
 }
 
 export function deleteExpert(id: string): boolean {
-  const safe = safeExpertId(id)
-  if (!safe) return false
-  const file = expertFile(safe)
-  if (!fs.existsSync(file)) return false
-  fs.unlinkSync(file)
-  return true
+  return removeExpertDir(id)
 }
+
+export { getExpertsDir, MAX_HISTORY, stripSkillRouting }
 
 export function clampMaxChars(v?: number): number {
   const n = Number.isFinite(v as number) ? Number(v) : DEFAULT_EXPERT_MAX_CHARS
@@ -300,24 +274,6 @@ function condenseDeterministic(
   return `${header}\n\n${body}${footer}`.slice(0, maxChars)
 }
 
-/**
- * 内化纪律：去掉"先加载/调用某个 skill"之类的路由指令。
- * 技能手册里的这类条目在内化后没有意义（专家没有"技能清单"可查），留着只会诱导模型去调用
- * skill_* 工具、重新依赖外部技能。
- */
-export function stripSkillRouting(text: string): string {
-  const kept = String(text)
-    .split('\n')
-    .filter(
-      (line) =>
-        !/(加载|调用|激活|启用|查阅|查看|阅读|读取|执行|遵循|使用).{0,24}(skill|技能)/i.test(line) &&
-        !/skill_[a-z0-9_-]+/i.test(line) &&
-        !/skills\//i.test(line) &&
-        !/<skill>/i.test(line)
-    )
-  return kept.join('\n').replace(/\n{3,}/g, '\n\n').trim()
-}
-
 export async function runExpertLLM(
   llmCfg: ExpertLLMConfig | undefined,
   system: string,
@@ -439,6 +395,20 @@ async function generateEvalCases(
   return parseEvalCases(text)
 }
 
+/** 知识表示层 sources/：把技能原文与训练材料落盘，供审计与后续索引演化 */
+function persistSources(
+  id: string,
+  skill: Skill,
+  materials: Array<{ name: string; text: string }>
+): void {
+  try {
+    writeSource(id, 'skill.md', String(skill.instructions || ''))
+    for (const m of materials) writeSource(id, `materials/${m.name}`, m.text)
+  } catch {
+    /* 训练材料落盘失败不影响内化结果 */
+  }
+}
+
 /**
  * 把技能内化为专家（compile）：
  * - 有完整 LLM 配置且 useLLM !== false 时用 LLM 蒸馏，失败自动回退确定性压缩
@@ -497,6 +467,7 @@ export async function compileExpertFromSkill(
       updatedAt: now,
     }
     saveExpert(refreshed)
+    persistSources(id, skill, materials)
     return refreshed
   }
 
@@ -528,6 +499,7 @@ export async function compileExpertFromSkill(
       : [],
   }
   saveExpert(profile)
+  persistSources(id, skill, materials)
   return profile
 }
 
@@ -585,6 +557,9 @@ export async function refineExpert(
 ): Promise<ExpertProfile> {
   const expert = getExpert(expertId)
   if (!expert) throw new Error(`未找到专家：${expertId}`)
+  if (expert.reviewLock) {
+    throw new Error('审核锁已开启：禁止自动改写，请到治理层解锁或提交修订提案')
+  }
   const candidate = await proposeRefinement(expert, opts)
   const nextPrompt = candidate.prompt
   if (nextPrompt === expert.prompt) return expert
@@ -608,6 +583,12 @@ export async function refineExpert(
     ].slice(-MAX_HISTORY),
   }
   saveExpert(profile)
+  appendExpertAudit(expertId, {
+    actor: 'auto',
+    action: 'refine',
+    detail: note,
+    version: profile.version,
+  })
   return profile
 }
 
@@ -643,7 +624,7 @@ interface EvalRun {
   results: Array<{ caseId: string; ok: boolean; failed: string[] }>
 }
 
-async function evaluateExpertPrompt(
+export async function evaluateExpertPrompt(
   expert: ExpertProfile,
   prompt: string,
   cases: ExpertEvalCase[],
@@ -687,6 +668,20 @@ export async function evolveExpert(
   const now = new Date().toISOString()
   if (candidate.prompt === expert.prompt) {
     return { applied: false, reason: '候选手册与当前一致', expert }
+  }
+  if (expert.reviewLock) {
+    const proposal = createExpertProposal(expertId, {
+      title: '评测门禁进化候选',
+      source: 'evolve',
+      candidate: candidate.prompt,
+      reason: candidate.note,
+      baseVersion: expert.version,
+    })
+    return {
+      applied: false,
+      reason: `审核锁已开启：候选已转为修订提案（${proposal.id}），等待人工审核`,
+      expert,
+    }
   }
   const cases = expert.cases || []
   let currentPassed: number | undefined
@@ -751,6 +746,12 @@ export async function evolveExpert(
     ].slice(-10),
   }
   saveExpert(profile)
+  appendExpertAudit(expertId, {
+    actor: 'auto',
+    action: 'evolve',
+    detail: `${candidate.note} · ${reason}`,
+    version: profile.version,
+  })
   return { applied: true, reason, expert: profile, currentPassed, candidatePassed, total }
 }
 
@@ -758,6 +759,7 @@ export async function evolveExpert(
 export function rollbackExpert(expertId: string, targetVersion: number): ExpertProfile {
   const expert = getExpert(expertId)
   if (!expert) throw new Error(`未找到专家：${expertId}`)
+  if (expert.reviewLock) throw new Error('审核锁已开启：禁止自动回滚，请到治理层解锁后再操作')
   const entry = expert.history.find((h) => h.version === targetVersion)
   if (!entry) throw new Error(`未找到历史版本：v${targetVersion}`)
   const now = new Date().toISOString()
@@ -778,5 +780,11 @@ export function rollbackExpert(expertId: string, targetVersion: number): ExpertP
     ].slice(-MAX_HISTORY),
   }
   saveExpert(profile)
+  appendExpertAudit(expertId, {
+    actor: 'auto',
+    action: 'rollback',
+    detail: `rollback to v${targetVersion} → v${profile.version}`,
+    version: profile.version,
+  })
   return profile
 }

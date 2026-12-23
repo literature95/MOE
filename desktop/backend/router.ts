@@ -33,12 +33,22 @@ import {
   setExpertCases,
 } from './experts/manager'
 import { forgeExpert } from './experts/forge'
+import { handleExpertLayerRoutes } from './experts/layer-routes'
 import {
   expertAgentType,
   expertLaunchSpecFor,
   formatExpertCatalog,
   listExpertLaunchSpecs,
 } from './experts/launch'
+import {
+  listExpertUsage,
+  recordExpertUsage,
+  trainExpertFromUsage,
+  updateExpertData,
+  type ExpertDataPatch,
+  type ExpertUsageOutcome,
+  type ExpertUsageSource,
+} from './experts/training'
 import type { ExpertLLMConfig, ExpertEvalCase } from './experts/manager'
 import { respondPermission, getPermissionManager } from './permissions'
 import { releasePlanState } from './tools/plan-mode'
@@ -255,6 +265,10 @@ interface DispatchResult {
 async function dispatch(req: DispatchRequest): Promise<DispatchResult> {
   const { method, path: p, query: q, body } = req
 
+  // 专家三层架构路由（知识表示层 / 治理层 / 索引演化层）独立模块
+  const expertLayer = await handleExpertLayerRoutes(req)
+  if (expertLayer) return expertLayer
+
   // ===== 基础 =====
   if (p === '/api/health') return { status: 200, data: { status: 'ok' } }
 
@@ -340,6 +354,99 @@ async function dispatch(req: DispatchRequest): Promise<DispatchResult> {
         })),
         catalog: formatExpertCatalog(specs),
       },
+    }
+  }
+  // 数据层：编辑专家数据（名称/描述/手册/工具白名单/模型/触发场景），改手册自动升版留历史
+  if (p === '/api/experts/update' && method === 'POST') {
+    const b = (body || {}) as {
+      expert_id?: string
+      name?: string
+      description?: string
+      prompt?: string
+      allowed_tools?: string[]
+      model?: string | null
+      triggers?: string[]
+      base_version?: number
+    }
+    const id = String(b.expert_id || '').trim()
+    if (!id) return { status: 200, data: { ok: false, error: 'expert_id required' } }
+    const patch: ExpertDataPatch = {}
+    if (b.name !== undefined) patch.name = b.name
+    if (b.description !== undefined) patch.description = b.description
+    if (b.prompt !== undefined) patch.prompt = b.prompt
+    if (b.allowed_tools !== undefined) patch.allowedTools = b.allowed_tools
+    if (b.model !== undefined) patch.model = b.model
+    if (b.triggers !== undefined) patch.triggers = b.triggers
+    try {
+      const expert = updateExpertData(id, patch, {
+        baseVersion: typeof b.base_version === 'number' ? b.base_version : undefined,
+      })
+      return { status: 200, data: { ok: true, expert } }
+    } catch (e) {
+      return { status: 200, data: { ok: false, error: String((e as Error).message || e) } }
+    }
+  }
+  // 训练层：使用记录（每次使用的输入/输出/结果/反馈）
+  if (p === '/api/experts/usage' && method === 'GET') {
+    const uq = (q || {}) as { expert_id?: string; limit?: string }
+    const id = String(uq.expert_id || '').trim()
+    if (!id) return { status: 200, data: { ok: false, error: 'expert_id required' } }
+    const limit = Number(uq.limit) || 50
+    return { status: 200, data: { ok: true, usage: listExpertUsage(id, limit) } }
+  }
+  if (p === '/api/experts/usage' && method === 'POST') {
+    const b = (body || {}) as {
+      expert_id?: string
+      source?: string
+      outcome?: string
+      input?: string
+      output?: string
+      feedback?: string
+      session_id?: string
+      mission_id?: string
+      retrieved?: string[]
+    }
+    const id = String(b.expert_id || '').trim()
+    if (!id) return { status: 200, data: { ok: false, error: 'expert_id required' } }
+    const sources: ExpertUsageSource[] = ['chat', 'mission', 'agent', 'manual']
+    const outcomes: ExpertUsageOutcome[] = ['success', 'fail', 'corrected', 'unknown']
+    const entry = recordExpertUsage(id, {
+      source: sources.includes(b.source as ExpertUsageSource) ? (b.source as ExpertUsageSource) : 'manual',
+      outcome: outcomes.includes(b.outcome as ExpertUsageOutcome)
+        ? (b.outcome as ExpertUsageOutcome)
+        : 'unknown',
+      input: String(b.input || ''),
+      output: String(b.output || ''),
+      feedback: b.feedback ? String(b.feedback) : undefined,
+      sessionId: b.session_id ? String(b.session_id) : undefined,
+      missionId: b.mission_id ? String(b.mission_id) : undefined,
+      retrieved: Array.isArray(b.retrieved) ? b.retrieved.map(String) : undefined,
+    })
+    return entry
+      ? { status: 200, data: { ok: true, entry } }
+      : { status: 200, data: { ok: false, error: `expert not found: ${id}` } }
+  }
+  // 训练层：根据使用记录自训练（生成候选手册 + 评测门禁；无 LLM 时确定性复盘沉淀）
+  if (p === '/api/experts/train' && method === 'POST') {
+    const b = (body || {}) as {
+      expert_id?: string
+      llm?: ExpertLLMConfig
+      use_llm?: boolean
+      max_entries?: number
+      note?: string
+    }
+    const id = String(b.expert_id || '').trim()
+    if (!id) return { status: 200, data: { ok: false, error: 'expert_id required' } }
+    try {
+      const r = await trainExpertFromUsage(id, {
+        llm: b.llm,
+        useLLM: b.use_llm !== false,
+        maxEntries: typeof b.max_entries === 'number' ? b.max_entries : undefined,
+        note: b.note,
+      })
+      return { status: 200, data: { ok: true, ...r } }
+    } catch (e) {
+      return { status: 200, data: { ok: false, error: String((e as Error).message || e) } }
     }
   }
   if (p === '/api/experts/compile' && method === 'POST') {

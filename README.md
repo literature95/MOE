@@ -119,7 +119,7 @@ Layer 9  store/session.ts    JSONL append-only 会话存储 + turn 级 save poin
 
 ### 2.4 专家内化（Expert cultivation）
 
-> 一句话：**技能是训练数据，专家是最终形态**。专家是拥有内化知识与能力的角色，回答「谁来做」，与「任务」（目标 + 验收，回答「做什么」）分离：主 tab「专家」是专家库，主 tab「任务」才是任务列表。一个会话只启用一个对话专家；把技能蒸馏成一份紧凑的「内化手册」直接注入系统提示，不再每次对话都去调用 `skill_*` 工具，也不再叠加多个 skills 把上下文撑爆。任务则可绑定多位专家协作（`expertIds`），或按需要现场构建新专家（`forge` / `expert_forge`）。
+> 一句话：**技能是训练数据，专家是最终形态**。专家是拥有内化知识与能力的角色，回答「谁来做」，与「任务」（目标 + 验收，回答「做什么」）分离：主 tab「专家」是专家列表，主 tab「任务」才是任务列表。一个会话只启用一个对话专家；把技能蒸馏成一份紧凑的「内化手册」直接注入系统提示，不再每次对话都去调用 `skill_*` 工具，也不再叠加多个 skills 把上下文撑爆。任务则可绑定多位专家协作（`expertIds`），或按需要现场构建新专家（`forge` / `expert_forge`）。
 
 - **数据来源**：`skills/<dir>/SKILL.md`（frontmatter + 正文/`## inject`）+ 目录内 `references/*.md` 等训练材料（总计 ≤ 80K 字符参与蒸馏，文件清单落 `referenceIndex`）。
 - **compile（内化）**：`POST /api/experts/compile { skill_name, llm?, use_llm?, max_chars? }`。有完整 LLM 配置时用 LLM 蒸馏成内化手册（第二人称、可执行规则/流程/检查清单/输出规范/禁忌，禁提“技能/加载 skill_*”）；LLM 不可用或失败自动退回确定性压缩（按标题/关键词优先级截取）。产出统一经 `stripSkillRouting()` 剥离“必须先加载/调用某 skill”这类路由指令，确保专家不依赖外部技能。手册硬上限默认 8000 字符（可调 1000–20000），相同内容重复内化不涨版本，内容变化则 `version+1`。
@@ -127,7 +127,17 @@ Layer 9  store/session.ts    JSONL append-only 会话存储 + turn 级 save poin
 - **rollback（回滚）**：`POST /api/experts/rollback { expert_id, version }`。恢复历史版本内容并生成一个新版本号，便于继续向前演进。
 - **eval gate（评测门禁）**：`POST /api/experts/evolve { expert_id, llm, session_id?, notes? }`。先生成候选手册，再用专家自带的评测用例（`cases`：`input` + `mustInclude`/`mustNotInclude` 子串断言）分别跑当前版与候选版；**候选通过数严格大于当前版才采纳**（升版 + 旧版进 history），否则拒绝并写 `evolutionLog`（保留最近 10 条）。LLM 内化（compile）时会自动生成 3–5 条评测用例；也可用 `POST /api/experts/cases` 手动设置。无评测用例时 evolve 直接采纳（等价 refine，仅手动触发）。
 - **自动进化**：会话配置 `expert_auto_evolve`（前端 `config.expertAutoEvolve`，默认关）。开启后，若本轮出现错误或用户纠正信号（正则 `EXPERT_CORRECTION_RE`）且专家已有评测用例，后台异步调用 `evolveExpert`（不阻塞当前流、不额外 yield 事件），结果写入专家 `evolutionLog` 与后端日志；没有评测用例则跳过自动进化，避免无门禁改提示词。
-- **持久化**：`~/.moe/experts/<id>.json`（id = 名称 slug + 6 位 hash，稳定可复现；可用 `MOE_EXPERTS_DIR` 覆盖目录）。专家记录包含 `prompt/version/sourceSkill/referenceIndex/allowedTools/triggers/model/history`。
+- **持久化与底层内核（三件套）**：每位专家一个目录 `~/.moe/experts/<id>/`（id = 名称 slug + 6 位 hash，稳定可复现；可用 `MOE_EXPERTS_DIR` 覆盖目录；旧版 `<id>.json` / `<id>.usage.json` 以及旧 `raw/`、`wiki/core.md`、`wiki/topics/`、`wiki/sources/` 布局首次读取自动迁移）。专家底层内核严格由三部分组成，专家页也只保留 `知识底座 / 索引演化 / 门控治理` 三个 tab：
+  - **① 知识底座（`weiwenlan/llm-wiki` 协作层）**：四层单向协作模型 `sources/ → notes/ → wiki/ → schema(CLAUDE.md)`：
+    - `sources/`：不可变原始证据 + `manifest.json`（SHA-256 锁定；同名同内容幂等复用，同名不同内容另存 `name-2.md` 不覆盖原件）。
+    - `notes/`：AI 起草/复盘的协作笔记层，全部带 provenance frontmatter（`authorship: AI|HUMAN|HYBRID`、`provenance.sources` 证据引用、`read_status`、`review_required`、`human_reviewed_at` 等）；AI 写入一律 `review_required: true`。
+    - `wiki/`：`concepts/` `entities/` `comparisons/` + 系统维护的 `index.md` `_log.md` `_graph.json`；只接收**已人工确认**（`review_required: false`）的笔记经 `POST /api/experts/wiki/compile` 编译而来（编译产物仍保留溯源链并默认待审）。
+    - `schema`（`CLAUDE.md` + `schema/`）：给 LLM 的核心操作手册与角色规则，`CLAUDE.md` 常驻系统提示；**只允许人工明确编辑**（`updateExpertData` 带 `baseVersion` 乐观锁）或**人工采纳修订提案**修改，AI 自训练绝不直写 `CLAUDE.md`（无 LLM 时教训只写 `notes/lessons.md` 待审，LLM 候选只生成修订提案）。`wiki/_meta` 不再使用，运行时治理数据存 `governance/`（`usage.json` `audit.json` `proposals.json`）。实现见 [experts/wiki.ts](desktop/backend/experts/wiki.ts)、[experts/wiki-migrate.ts](desktop/backend/experts/wiki-migrate.ts)、[experts/provenance.ts](desktop/backend/experts/provenance.ts)、[experts/wiki-graph.ts](desktop/backend/experts/wiki-graph.ts) 与 [experts/wiki-workflows.ts](desktop/backend/experts/wiki-workflows.ts)。
+  - **② 索引演化引擎（ERM）**：根目录 `index.json` 作为 KeyStore 只存 `notes/` 与 `wiki/` 文档的检索入口（`slug = doc.path`、`layer`、检索键、权重/命中/正确/错误统计），**绝不改正文**。**正确性门控**：标题键与正文显式标记术语（加粗/行内代码/引号）直接准入，其余键需在至少 2 份文档中出现。**真·选择性归因**：运行时 `retrieveExpertWiki()` 按 KeyStore 检索命中（最多 3 篇 / 预算 2500 字，未确认笔记标注「（AI 草稿，未经人工确认）」）并返回实际注入的 `retrieved` 路径列表；对话收尾 `recordExpertUsage` 把 `retrieved` 传给 `attributeExpertUsage`，**只对实际检索注入的条目调权**（`success +0.1`、`fail`/`corrected` 降权，`retrieved: []` 不动任何权重），不再靠输出文本模糊匹配伪造归因。**渐进演化** `evolveExpertIndex()` 支持按文档增删同步（自动同步不衰减）与手动全量演化（权重衰减）。实现见 [experts/index-evolution.ts](desktop/backend/experts/index-evolution.ts) 与 [experts/launch.ts](desktop/backend/experts/launch.ts)。
+  - **③ 治理边界（Quipu 式写时门控 + 治理工具）**：`write-gate.ts` 是所有业务写入的**唯一门**（`wiki.ts` 只做物理存储），三防线：
+    1. *preflight 路径与角色*：`normalizeVaultRelPath`（NFC、拒 `..`/绝对路径）+ `resolveVaultRole`；`sources/` 不可经通用门改、`wiki/index.md|_log.md|_graph.json` 系统保留、`CLAUDE.md` 须 `actor==='human' && explicitHuman===true`；
+    2. *Quipu 证据核验*：`verifyEvidenceRefs` 要求派生记忆必须带证据且每条引用真实存在（`sources/` `notes/` `wiki/` `CLAUDE.md` `governance/usage.json`），伪造证据直接拒写；冲突不静默覆盖——已确认文档被 AI 写时保留原正文并追加 `## AI 补充（待人工确认）` 段；AI 修改 HUMAN 稿标 `HYBRID` 永不降级为纯 AI；审核锁 `reviewLock` 开启时拦截 AI 写 notes/wiki；
+    3. *provenance 单一写门 + 遗忘传播*：AI 写强制 `review_required: true`，人工确认评审（`POST /api/experts/review`）清标记；人工删除文档后同步重建目录/图谱并清理 KeyStore 条目（遗忘传播到索引）。另保留审核锁、版本校验 `verifyExpertIntegrity`（`CLAUDE.md` 哈希）、修订提案 `proposals.json`（采纳前 `baseVersion` 冲突校验）与 `audit.json` 审计日志。实现见 [experts/write-gate.ts](desktop/backend/experts/write-gate.ts) 与 [experts/governance.ts](desktop/backend/experts/governance.ts)。
 - **加载使用（启动规格）**：[experts/launch.ts](desktop/backend/experts/launch.ts) 借鉴 Orca 的 `AcpLaunchSpec`，把每位专家抽象成统一的「可派发智能体规格」`ExpertLaunchSpec`（系统提示=内化手册、`allowedTools` 白名单、`model` 覆盖、派发名 `expert:<id>`），目录 `listExpertLaunchSpecs()` / `expertLaunchSpecFor()` 供上层按 id 查表加载。`GET /api/experts/launch` 返回目录与规格；`agent` 工具支持 `subagent_type="expert"` + `expert_id` 或 `subagent_type="expert:<id>"` 把专家作为独立子智能体派发（注入内化手册、按 `allowedTools` 限制工具、可覆盖模型）；任务运行中同样装配 `agent` 工具，`mission_spawn` 的子任务默认继承父任务 `expertIds`，也可用 `expert_ids` 单独指定。
 - **运行时**：会话配置 `expert_id`（前端 `config.expertId` 单一字段）。命中专家时：
   - 系统提示由 `buildExpertSystemPrompt()` 直接拼入「内化专家 + 内化手册」；
@@ -273,9 +283,9 @@ npm run dev:electron        # 自动 build:backend + build:electron → spawn da
 ### 3.5 工作模式（输入文档 → AI 改写输出文档）
 
 - 顶部模式栏切换 `对话 | 工作 | 任务 | 专家 | 模型 | 协作`；六个主 tab 的左侧栏统一默认宽度 `288px`（`LEFT_PANEL_DEFAULT_WIDTH`），最小 `180px`，均可拖拽边缘调节（`useResizablePanel` + 共享 `ResizeHandle`），切换 tab 时不再出现宽度跳变。
-- **专家与任务分离**：「专家」是拥有内化知识与能力的角色，回答「谁来做」，对应主 tab「专家」（[ExpertLibraryPage.tsx](desktop/src/pages/ExpertLibraryPage.tsx) 专家库：展示内化手册/版本/评测用例/关联任务，可从技能内化、按角色现场构建、设为对话专家、用对话进化、评测门禁、回滚历史、删除）；「任务」是目标 + 验收，回答「做什么」，对应主 tab「任务」（[ExpertPage.tsx](desktop/src/pages/ExpertPage.tsx)）。
+- **专家与任务分离**：「专家」是拥有内化知识与能力的角色，回答「谁来做」，对应主 tab「专家」（[ExpertLibraryPage.tsx](desktop/src/pages/ExpertLibraryPage.tsx) 专家页：左侧仅列专家名，右侧严格对应底层三件套内核，只分 `知识底座 / 索引演化 / 门控治理` 三个 tab——`知识底座` 左侧四层目录树（`sources/` 含 manifest · `notes/` · `wiki/` 三类页与 `index.md`/`_log.md` · `schema/` 的 `CLAUDE.md`/`profile.json`）+ 右侧单文档 provenance/证据跳转/确认评审/编辑，顶部提供录入（`sources → notes`）、编译已确认笔记（`notes → wiki`）与体检；`索引演化` 展示 ERM KeyStore、检索预演与使用后选择性归因反馈；`门控治理` 展示门控规则、审核锁、`CLAUDE.md` 版本校验、待人工确认队列、修订提案与审计日志。头部不再展示 `expert:xxx` 派发名或「当前对话专家」标签，也不再拆对话专家/任务写作/子代理派发等外围 tab；技能（训练材料）管理与「内化为专家」入口在设置 → 技能页）；「任务」是目标 + 验收，回答「做什么」，对应主 tab「任务」（[ExpertPage.tsx](desktop/src/pages/ExpertPage.tsx)）。
   - **一个任务多个专家协作**：`Mission.expertIds`（兼容旧 `expertId`）可绑定多位专家，`buildMissionSystemPrompt()` 拼接所有专家的内化手册并附「多专家协作」分工段落；任务向导与详情支持多选专家、解除绑定（`/api/missions` POST/PATCH 接受 `expert_ids`）。
-  - **按需构建专家**：`POST /api/experts/forge` 凭角色名 + 职责描述现场内化专家（有 LLM 用 LLM 蒸馏，否则确定性生成），带 `mission_id` 时自动加入该任务协作列表；任务执行中 agent 可调用 `expert_forge` 工具（`forge`/`list`/`attach`）自己构建或挂载专家；任务向导、任务详情、专家库均提供「+ 构建新专家」入口。
+  - **按需构建专家**：`POST /api/experts/forge` 凭角色名 + 职责描述现场内化专家（有 LLM 用 LLM 蒸馏，否则确定性生成），带 `mission_id` 时自动加入该任务协作列表；任务执行中 agent 可调用 `expert_forge` 工具（`forge`/`list`/`attach`）自己构建或挂载专家；任务向导、任务详情、专家页均提供「+ 构建新专家」入口。
 - 左侧选择一份项目输入文档（其中写明编辑要求），输入内容**自动保存但不自动触发 AI**，必须点击「立即运行」才保存并启动 AI；运行期间再次点击会排队并在当前运行结束后用最新输入重跑。选择/更换本地工作区时会自动把工作区划分为 `input/`（输入文件夹）与 `output/`（输出文件夹）并创建 `input/input.md`（已存在不覆盖；新建时内容为空文件，旧版未编辑的占位模板会自动清空；若工作区根目录存在旧版 `input.md` 会自动迁移到 `input/input.md`）并自动设为输入文档；根目录其他旧文件保留原地可读。
 - **输入文档标签页**：左侧输入文档区采用与右侧编辑区一致的标签页样式，可同时打开多份输入文档标签；点击标签切换（切换/关闭前会先保存当前输入文档未落盘的改动），点标签上的 ✕ 关闭（关闭当前标签自动切到相邻标签，全部关闭后显示选择输入文档空状态），点「＋」通过系统文件选择器/文件弹窗打开新的输入文档标签；重命名/删除资源管理器中的输入文档时标签列表同步更新。
 - 输入文档在桌面端直接从**系统文件选择器**选择（`dialog:openFile`）；所选文件不在当前工作区时自动以其所在目录作为工作区（并初始化 `input/` 与 `output/`）；未选工作区时工作模式页面内也提供「选择工作区文件夹」入口。
@@ -377,6 +387,26 @@ daemon 在两种传输层下暴露**同一套路由**（[backend/router.ts](desk
 | GET    | `/api/skills`                   | —                                                                                                                      | `{ skills: Skill[] }`                                                                                                                  |
 | GET    | `/api/experts`                  | —                                                                                                                      | `{ experts: ExpertInfo[] }`（内化专家列表，见 §2.4）                                                                                   |
 | GET    | `/api/experts/launch`           | query: `expert_id?`                                                                                                    | `{ ok, specs?, catalog?, spec? }`（专家启动规格目录 / 单个专家派发规格）                                                              |
+| POST   | `/api/experts/update`           | body: `{ expert_id, name?, description?, prompt?, base_version? }`                                                        | `{ ok, expert }`（人工编辑 `CLAUDE.md` 手册并升版；`base_version` 乐观并发校验，非人工 actor 拒写）                                        |
+| GET    | `/api/experts/usage`            | query: `expert_id, limit?`                                                                                             | `{ ok, usage: ExpertUsageEntry[] }`（使用与归因记录，存 `governance/usage.json`）                                                       |
+| POST   | `/api/experts/usage`            | body: `{ expert_id, source?, outcome?, input, output, feedback?, retrieved?, session_id?, mission_id? }`              | `{ ok, entry }`（记录使用并按 `retrieved` 真实注入列表做 ERM 选择性归因调权）                                                            |
+| POST   | `/api/experts/train`            | body: `{ expert_id, llm?, use_llm?, max_entries?, note? }`                                                             | `{ ok, applied, reason, expert, usedEntries, proposalId? }`（无 LLM 写 `notes/lessons.md` 待审不改手册；LLM 候选转修订提案）               |
+| GET    | `/api/experts/knowledge`        | query: `expert_id`                                                                                                     | `{ ok, snapshot }`（四层知识底座快照：layout/core/manifest/sources/notes/pages/indexMd/logMd/graphJson/schema）                           |
+| GET    | `/api/experts/source`           | query: `expert_id, path`                                                                                               | `{ ok, path, text }`（读取 `sources/` 不可变原件内容）                                                                                    |
+| POST   | `/api/experts/wiki`             | body: `{ expert_id, path?, slug?, layer: 'notes'|'wiki', kind?, title, body }`                                          | `{ ok, doc, page, docs, pages }`（经写时门控保存 notes/wiki 文档；UI 人工保存清 `review_required`）                                        |
+| POST   | `/api/experts/wiki/ingest`      | body: `{ expert_id, name?, content, llm?, use_llm? }`                                                                  | `{ ok, result: { sourcePath, notes, ... }, docs, pages }`（单向流录入：写不可变 `sources/` + `notes/` 待审草稿，不直写 wiki）               |
+| POST   | `/api/experts/review`           | body: `{ expert_id, path, read_status? }`                                                                              | `{ ok, doc, docs, pages }`（人工确认评审：`review_required → false`，写入 `human_reviewed_at`）                                             |
+| POST   | `/api/experts/wiki/compile`     | body: `{ expert_id, paths? }`                                                                                          | `{ ok, result: { compiled, skippedUnreviewed }, docs, pages }`（只编译已确认笔记到 `wiki/`，跳过未确认笔记）                               |
+| POST   | `/api/experts/wiki/update`      | body: `{ expert_id, llm?, use_llm?, note? }`                                                                           | `{ ok, result, docs, pages }`（补齐未笔记化的 sources + 复盘教训写 `notes/lessons.md`）                                                  |
+| POST   | `/api/experts/wiki/healthcheck` | body: `{ expert_id, repair? }`                                                                                         | `{ ok, result }`（lint 体检：哈希篡改/缺 frontmatter/证据缺失/断链/KeyStore 漂移等；repair 只安全补登与重建索引，不改已登记 hash）          |
+| POST   | `/api/experts/wiki/delete`      | body: `{ expert_id, path }`                                                                                            | `{ ok, deleted, docs, pages }`（仅人工删除文档，并同步清理 ERM KeyStore 实现遗忘传播）                                                     |
+| GET    | `/api/experts/governance`       | query: `expert_id`                                                                                                     | `{ ok, reviewLock, integrity, proposals, audit }`（治理层状态）                                                                         |
+| POST   | `/api/experts/lock`             | body: `{ expert_id, locked }`                                                                                          | `{ ok, reviewLock }`（切换审核锁，写审计）                                                                                              |
+| POST   | `/api/experts/proposals`        | body: `{ expert_id, proposal_id?, action?, title?, source?, candidate?, reason? }`                                     | `{ ok, proposal, expert? }`（创建修订提案 / `accept` / `reject`；采纳经写时门控写入并升版）                                              |
+| POST   | `/api/experts/integrity`        | body: `{ expert_id, action?: 'verify'|'repair' }`                                                                      | `{ ok, integrity }`（版本校验 / 同步 hash）                                                                                             |
+| GET    | `/api/experts/index`            | query: `expert_id`                                                                                                     | `{ ok, version, updatedAt, entries }`（索引演化层 KeyStore 快照）                                                                       |
+| POST   | `/api/experts/index/evolve`     | body: `{ expert_id }`                                                                                                  | `{ ok, result, version, updatedAt, entries }`（渐进演化索引，只动 index.json）                                                          |
+| POST   | `/api/experts/index/search`     | body: `{ expert_id, query, limit?, budget_chars? }`                                                                    | `{ ok, hits, chars }`（按索引检索主题页，预算受控）                                                                                     |
 | POST   | `/api/experts/compile`          | body: `{ skill_name, llm?, use_llm?, max_chars? }`                                                                     | `{ ok, expert }`（技能 → 内化手册）                                                                                                    |
 | POST   | `/api/experts/forge`            | body: `{ name, role, constraints?, llm?, use_llm?, max_chars?, mission_id? }`                                          | `{ ok, expert, mission? }`（按角色现场构建专家；带 mission_id 自动加入任务协作列表）                                                       |
 | POST   | `/api/experts/refine`           | body: `{ expert_id, llm, session_id?, notes?, max_chars? }`                                                            | `{ ok, expert }`（对话/反馈 → 新版本）                                                                                                 |
@@ -573,7 +603,7 @@ function configureDispatcher(config?: {
 - **供应链硬化**（对齐 Pi 工程纪律）：直接依赖全部精确锁定（`.npmrc` `save-exact=true`，无 `^`/`~`）；`package-lock.json` 是依赖事实基准；`.npmrc` 另设 `min-release-age=2` 拒绝解析"同日发布"的依赖（npm 11 会提示 Unknown config 属正常，行为仍生效）
 - **lockfile 闸门**：暂存 `package-lock.json` 提交时若无 `MOE_ALLOW_LOCKFILE_CHANGE=1` 环境变量则直接拒绝，依赖变更必须有意识提交
 - **hooks 换行**：`.gitattributes` 强制钩子脚本 LF（`eol=lf`），防止 Windows 检出 CRLF 破坏 `/bin/sh`
-- 仓库已配置版本化 pre-commit 钩子（`desktop/scripts/hooks/pre-commit`），提交前自动执行 `check:lockfile` + `check:providers`（seed 与生成产物一致性）+ `build:backend` + 全量测试套件（`test.js` 974 断言 + `verify-tools.js` 366 断言，共 1340）+ `check-baselines`（棘轮基线：最大文件行数/超 800 行文件数/any 数/missions 模块 process.env 直读次数只许下降，P2 工程质量）+ `check-readme-numbers`（文档断言数门禁，P1-5）
+- 仓库已配置版本化 pre-commit 钩子（`desktop/scripts/hooks/pre-commit`），提交前自动执行 `check:lockfile` + `check:providers`（seed 与生成产物一致性）+ `build:backend` + 全量测试套件（`test.js` 1020 断言 + `verify-tools.js` 366 断言，共 1386）+ `check-baselines`（棘轮基线：最大文件行数/超 800 行文件数/any 数/missions 模块 process.env 直读次数只许下降，P2 工程质量）+ `check-readme-numbers`（文档断言数门禁，P1-5）
 - 启用方式（克隆后、仓库根目录执行一次）：`git config core.hooksPath desktop/scripts/hooks`
 - 目的：杜绝修订记录"全绿"声明与实际测试结果脱节（历史教训见 TURN-BASED-LOOP.md §20 "修复"行）
 
@@ -688,7 +718,7 @@ desktop/
 │   ├── roles.ts            # 内置角色定义
 │   ├── utils/              # contextAnalysis（上下文分析）+ modelConfig（同密钥模型组合并）+ modelName（模型显示名格式化）
 │   ├── hooks/              # useResizablePanel（三处面板拖拽去重）+ useChatStream（流式收发/权限/恢复）
-│   ├── pages/              # ChatPage：模式切换（对话/工作/任务/专家/模型/协作）+ 对话编排（流式逻辑在 useChatStream）；WorkModePage：工作模式（资源管理器拖拽引用 + 输入文档自动保存/点击立即运行 + 截图粘贴/拖拽/插入 + 多标签编辑页 + 排队运行 + 全量/增量提示）；ExpertPage：任务页（任务列表 + 待回复收件箱 + 详情/验收 gate 输出/时间线 + 多专家协作与按需构建 + 新建向导 + AI 补全验收标准）；ExpertLibraryPage：专家库（内化手册/能力/关联任务 + 内化/构建/进化/回滚）；ModelPage：模型中心（对话模型 / 本地运行时 / OCR / 选型指南四个分区）；CollabPage：仿 Orca 多 Agent 协作工作台（并排面板/活动流/回复）
+│   ├── pages/              # ChatPage：模式切换（对话/工作/任务/专家/模型/协作）+ 对话编排（流式逻辑在 useChatStream）；WorkModePage：工作模式（资源管理器拖拽引用 + 输入文档自动保存/点击立即运行 + 截图粘贴/拖拽/插入 + 多标签编辑页 + 排队运行 + 全量/增量提示）；ExpertPage：任务页（任务列表 + 待回复收件箱 + 详情/验收 gate 输出/时间线 + 多专家协作与按需构建 + 新建向导 + AI 补全验收标准）；ExpertLibraryPage：专家页（左侧仅专家名；右侧 知识底座 / 索引演化 / 门控治理 三 tab，对应 llm-wiki 四层底座 + ERM KeyStore/选择性归因 + Quipu 写时门控三件套内核）；ModelPage：模型中心（对话模型 / 本地运行时 / OCR / 选型指南四个分区）；CollabPage：仿 Orca 多 Agent 协作工作台（并排面板/活动流/回复）
 │   └── components/
 │       ├── setup/          # SetupWizard（4 步设置向导组件，保留但启动不再自动弹出）
 │       ├── chat/           # InputArea / MessageBubble / MemoryRing / WebPreview / PermissionDialog / SessionRestore
@@ -727,7 +757,17 @@ desktop/
 │   │   └── usage.ts        # Token 用量统计
 │   ├── skills/manager.ts   # 技能加载（YAML frontmatter + markdown）+ 触发匹配 + 旧模式系统提示
 │   ├── experts/manager.ts  # 专家内化：技能→内化手册（LLM/确定性压缩）+ refine/rollback + 版本历史
-│   ├── experts/launch.ts   # 专家启动规格（ExpertLaunchSpec）+ 目录查表：专家作为可派发智能体加载使用
+│   ├── experts/wiki.ts     # 知识底座物理存储：sources(manifest)/notes/wiki/CLAUDE.md/schema 四层目录 + 元数据重建
+│   ├── experts/wiki-migrate.ts # 旧布局自动迁移到 sources → notes → wiki → schema（core.md/topics/raw 等）
+│   ├── experts/provenance.ts # provenance frontmatter 解析/序列化与 AI/HUMAN/HYBRID 状态机、validateProvenance
+│   ├── experts/write-gate.ts # Quipu 式写时门控（唯一业务写入口）：preflight 角色/路径 + 证据真实性核验 + 冲突追加不覆盖 + 删除遗忘传播
+│   ├── experts/wiki-graph.ts # LLM-Wiki 纯计算：slug、index.md 目录树文本、_graph.json 图谱构建
+│   ├── experts/wiki-workflows.ts # llm-wiki 单向流工作流：ingest（sources+notes 草稿）/ compile（已确认 notes→wiki）/ update / healthcheck lint
+│   ├── experts/governance.ts # 治理工具：审核锁 / CLAUDE.md 版本校验 / 修订提案（baseVersion 乐观锁）/ 审计日志
+│   ├── experts/index-evolution.ts # ERM 索引演化引擎：KeyStore（只动 index.json 不改正文）+ 正确性门控 + retrieved 真·选择性归因 + 渐进演化 + 检索
+│   ├── experts/layer-routes.ts # 三件套内核 HTTP 路由（knowledge/source/review/wiki/compile/wiki/ingest/wiki/healthcheck/governance/lock/proposals/integrity/index）
+│   ├── experts/launch.ts   # 运行时按 KeyStore 检索 notes/wiki 注入（retrieveExpertWiki 返回 text + retrieved，未审页标注 AI 草稿）
+│   ├── experts/training.ts # 使用记录（含 retrieved）与复盘学习：教训写 notes/lessons.md 待审或提修订提案，CLAUDE.md 仅人工/采纳提案可改
 │   ├── missions/           # 自治专家（Mission）：目标 + 验收合同 → 自动多轮/定时推进（见 §2.5）
 │   │   ├── types.ts        # Mission / 验收合同 / 计划 / 预算 / escalation 类型与归一化
 │   │   ├── store.ts        # ~/.moe/missions 原子写 + 事件流（MOE_MISSIONS_DIR 可覆盖）
@@ -783,7 +823,7 @@ desktop/
 │       ├── options.ts
 │       └── LICENSE
 ├── tests/                  # 后端测试（tsc 编译到 dist/tests/；源码通过 ../backend 导入）
-│   ├── test.ts             # 后端冒烟测试脚本（974 断言，含多 Agent 并行编排与 worker 合同/决策门、worktree 卫生、记忆维护与只读巡检、事件触发自动化、SQLite 索引镜像与契约指南、daemon 端点所有权、工作模式、文件夹引用、文件树重命名/删除、专家评测、本地路由、模型自管上下文、主对话重试、自治任务目标内核与后台服务/token 鉴权、资源自给工具、入站 webhook 触发、Web 面板静态托管、消息网关测试、六时钟延迟日志与 replay、多专家协作与按需构建专家、专家启动规格与派发加载）
+│   ├── test.ts             # 后端冒烟测试脚本（1020 断言，含多 Agent 并行编排与 worker 合同/决策门、worktree 卫生、记忆维护与只读巡检、事件触发自动化、SQLite 索引镜像与契约指南、daemon 端点所有权、工作模式、文件夹引用、文件树重命名/删除、专家评测、本地路由、模型自管上下文、主对话重试、自治任务目标内核与后台服务/token 鉴权、资源自给工具、入站 webhook 触发、Web 面板静态托管、消息网关测试、六时钟延迟日志与 replay、多专家协作与按需构建专家、专家三件套内核（llm-wiki 四层底座与 provenance 单向流、ERM KeyStore 与 retrieved 选择性归因、Quipu 写时门控证据核验与冲突追加/遗忘传播、CLAUDE.md 人工专属写权））
 │   └── verify-tools.ts     # 工具适配验证脚本（366 断言：元数据一致性 + 动态注册 + 落盘 + MCP 端到端）
 ├── dist/                   # 编译产物（gitignore）：dist/backend/ + dist/tests/ + dist/electron/（tsc -b，含 .js + .d.ts）+ index.html + assets/（vite build）
 ├── dist-package/            # 打包产物（gitignore）：MoE-Setup-<ver>.exe + win-unpacked/（免安装版）

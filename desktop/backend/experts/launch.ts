@@ -5,6 +5,7 @@
 // 任务派生（mission_spawn 继承/指定 expert_ids）。
 import { getExpert, listExperts, type ExpertProfile } from './manager'
 import { buildExpertSystemPrompt } from '../skills/manager'
+import { searchExpertWiki } from './index-evolution'
 
 export const EXPERT_AGENT_PREFIX = 'expert:'
 
@@ -75,4 +76,48 @@ export function formatExpertCatalog(specs: ExpertLaunchSpec[] = listExpertLaunch
   return specs
     .map((s) => `- ${s.agentType}（${s.name}）：${s.description || '内化专家'}`)
     .join('\n')
+}
+
+export const RUNTIME_WIKI_BUDGET = 2500
+
+/**
+ * 运行时知识注入：CLAUDE.md（schema 手册）由外层常驻注入，这里只读 KeyStore 检索 notes/wiki 命中页。
+ * 同时返回本次实际注入的文档路径 retrieved，供 ERM 使用后做精确的选择性归因。
+ * 未经人工确认的 AI 笔记/页面显式标注「AI 草稿，未经人工确认」，让模型知道可信等级。
+ */
+export function retrieveExpertWiki(
+  expertId: string,
+  query?: string,
+  opts?: { limit?: number; budgetChars?: number }
+): { text: string; retrieved: string[] } {
+  const q = String(query || '').trim()
+  if (!q) return { text: '', retrieved: [] }
+  try {
+    const { hits, chars } = searchExpertWiki(expertId, q, {
+      limit: opts?.limit ?? 3,
+      budgetChars: opts?.budgetChars ?? RUNTIME_WIKI_BUDGET,
+    })
+    if (!hits.length) return { text: '', retrieved: [] }
+    const parts = hits
+      .map((h) => {
+        const badge = h.reviewRequired ? '（AI 草稿，未经人工确认）' : ''
+        return `### ${h.title}${badge}\n${h.body}`
+      })
+      .join('\n\n')
+    return {
+      text: `\n\n## 按索引检索到的相关知识（${hits.length} 页 · ${chars} 字）\n${parts}`,
+      retrieved: hits.map((h) => h.path),
+    }
+  } catch {
+    return { text: '', retrieved: [] }
+  }
+}
+
+export function buildExpertWikiContext(expertId: string, query?: string): string {
+  return retrieveExpertWiki(expertId, query).text
+}
+
+export function buildExpertRuntimePrompt(expert: ExpertProfile, query?: string): string {
+  const base = buildExpertLaunchSpec(expert).systemPrompt
+  return base + buildExpertWikiContext(expert.id, query)
 }

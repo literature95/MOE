@@ -7,7 +7,9 @@ import { runTurn } from '../agent'
 import { getAllTools } from '../tools/registry'
 import { createPermissionHook, getPermissionManager, respondPermission } from '../permissions'
 import { getExpert } from '../experts/manager'
+import { recordExpertUsage } from '../experts/training'
 import { buildExpertSystemPrompt } from '../skills/manager'
+import { buildExpertWikiContext } from '../experts/launch'
 import type { AgentEvent, AgentLoopConfig, PermissionMode, ToolDef, TurnMessage } from '../types'
 import { runWithMission } from './context'
 import { formatGateFailures, runGates, type GatesOutcome } from './gates'
@@ -96,7 +98,11 @@ export function buildMissionSystemPrompt(mission: Mission): string {
     .filter((e): e is NonNullable<typeof e> => !!e)
   const base = experts.length
     ? experts
-        .map((e) => stripChoicesHint(buildExpertSystemPrompt('', e)))
+        .map(
+          (e) =>
+            stripChoicesHint(buildExpertSystemPrompt('', e)) +
+            buildExpertWikiContext(e.id, `${mission.title || ''} ${mission.objective || ''}`)
+        )
         .join('\n\n') +
       (experts.length > 1
         ? `\n\n## 多专家协作\n本任务同时内化了 ${experts.length} 位专家：${experts
@@ -573,6 +579,26 @@ export async function runMissionTurn(id: string, opts: RunMissionOptions = {}): 
     appendEvent(id, { type: 'error', message: (e as Error).message })
   }
   for (const te of toolEvents) appendEvent(id, te)
+
+  // 训练层：记录本次任务运行（输入/输出/结果），供专家自训练
+  try {
+    const expertIds = mission.expertIds?.length
+      ? mission.expertIds
+      : mission.expertId
+        ? [mission.expertId]
+        : []
+    for (const eid of new Set(expertIds)) {
+      recordExpertUsage(eid, {
+        source: 'mission',
+        outcome: runStopReason === 'error' ? 'fail' : 'success',
+        input: promptWithAnswer,
+        output: finalReply,
+        missionId: id,
+      })
+    }
+  } catch (_e) {
+    /* 使用记录失败不影响主流程 */
+  }
 
   const finish = (result: RunMissionResult): RunMissionResult => {
     inFlight.delete(id)

@@ -37,11 +37,66 @@ import {
 } from '../backend/experts/manager'
 import { forgeExpert } from '../backend/experts/forge'
 import {
+  buildExpertRuntimePrompt,
+  buildExpertWikiContext,
+  retrieveExpertWiki,
   expertAgentType,
   expertLaunchSpecFor,
   formatExpertCatalog,
   listExpertLaunchSpecs,
 } from '../backend/experts/launch'
+import {
+  getExpertDir,
+  getKnowledgeDoc,
+  hashText,
+  knowledgeSnapshot,
+  listKnowledgeDocs,
+  listNoteDocs,
+  listNotes,
+  listSources,
+  listWikiDocs,
+  listWikiPages,
+  readSource,
+  readSourcesManifest,
+} from '../backend/experts/wiki'
+import { validateProvenance } from '../backend/experts/provenance'
+import {
+  appendNoteLines,
+  confirmExpertDocumentReview,
+  deleteKnowledgeDocGated,
+  preflightExpertWrite,
+  saveKnowledgeDocGated,
+} from '../backend/experts/write-gate'
+import {
+  compileExpertNotesToWiki,
+  healthcheckExpertWiki,
+  ingestExpertRaw,
+  updateExpertWiki,
+} from '../backend/experts/wiki-workflows'
+import {
+  createExpertProposal,
+  decideExpertProposal,
+  gateExpertWrite,
+  isExpertLocked,
+  listExpertAudit,
+  listExpertProposals,
+  repairExpertIntegrity,
+  setExpertReviewLock,
+  verifyExpertIntegrity,
+} from '../backend/experts/governance'
+import {
+  attributeExpertUsage,
+  evolveExpertIndex,
+  gateIndexKey,
+  readExpertIndex,
+  searchExpertWiki,
+} from '../backend/experts/index-evolution'
+import {
+  listExpertUsage,
+  recordExpertUsage,
+  trainExpertFromUsage,
+  updateExpertData,
+} from '../backend/experts/training'
 import { normalizeExpertIds } from '../backend/missions/store'
 import { setWorkspace, executeToolCall as syncExec, getWorkspace } from '../backend/tools/workspace'
 import {
@@ -5871,6 +5926,110 @@ async function main(): Promise<void> {
     assert(expertRes4.includes('Unknown expert'), '未知专家报错')
     await new Promise<void>((r) => expertServer.close(() => r()))
 
+    // 训练层：专家派发自动记录使用；数据层可编辑；根据使用记录自训练
+    const autoUsage = listExpertUsage(writerAgain.id)
+    assert(
+      autoUsage.length === 1 && autoUsage[0].source === 'agent' && autoUsage[0].outcome === 'success',
+      '专家子代理派发自动记录使用'
+    )
+    assert(listExpertUsage(editor.id).length === 1, 'expert_id 方式派发同样记录使用')
+    const manualUsage = recordExpertUsage(editor.id, {
+      source: 'manual',
+      outcome: 'corrected',
+      input: '写一段对白',
+      output: '……',
+      feedback: '对白不要太长，每句不超过 20 字',
+    })
+    assert(!!manualUsage && listExpertUsage(editor.id).length === 2, '手动记录一次使用')
+    const edited = updateExpertData(editor.id, {
+      name: '审稿编辑',
+      description: '逻辑校验与节奏诊断',
+      allowedTools: ['read_file', 'grep', 'read_file'],
+      model: 'editor-model',
+      triggers: ['审稿', '校对'],
+    })
+    assert(
+      edited.allowedTools?.join(',') === 'read_file,grep' &&
+        edited.model === 'editor-model' &&
+        edited.triggers?.length === 2,
+      '数据层可编辑工具白名单/模型/触发场景'
+    )
+    const vBeforeEdit = edited.version
+    const editedPrompt = updateExpertData(editor.id, {
+      prompt: edited.prompt + '\n\n## 补充\n- 先看结构再看细节',
+    })
+    assert(
+      editedPrompt.version === vBeforeEdit + 1 &&
+        editedPrompt.history.some((h) => h.version === vBeforeEdit) &&
+        editedPrompt.promptNote === 'manual-edit',
+      '数据层修改手册自动升版并保留历史'
+    )
+    const trained = await trainExpertFromUsage(editor.id, { useLLM: false })
+    assert(
+      trained.applied &&
+        trained.usedEntries === 2 &&
+        trained.expert.prompt === editedPrompt.prompt &&
+        trained.expert.version === editedPrompt.version &&
+        listNotes(editor.id).some((n) => n.text.includes('对白不要太长')),
+      '使用复盘只写 notes/lessons.md（含反馈教训），不改 CLAUDE.md 不升版'
+    )
+    const updateApi = await dispatch({
+      method: 'POST',
+      path: '/api/experts/update',
+      query: {},
+      body: { expert_id: editor.id, description: '新的描述' },
+    })
+    const updateData = updateApi.data as { ok?: boolean; expert?: { description?: string } }
+    assert(
+      updateApi.status === 200 && !!updateData.ok && updateData.expert?.description === '新的描述',
+      'POST /api/experts/update 编辑数据'
+    )
+    const usageGetApi = await dispatch({
+      method: 'GET',
+      path: '/api/experts/usage',
+      query: { expert_id: editor.id },
+      body: null,
+    })
+    const usageGetData = usageGetApi.data as { ok?: boolean; usage?: unknown[] }
+    assert(
+      usageGetApi.status === 200 && !!usageGetData.ok && (usageGetData.usage?.length || 0) >= 2,
+      'GET /api/experts/usage 返回使用记录'
+    )
+    const usagePostApi = await dispatch({
+      method: 'POST',
+      path: '/api/experts/usage',
+      query: {},
+      body: {
+        expert_id: editor.id,
+        outcome: 'fail',
+        input: '续写下一章',
+        output: '剧情跑偏',
+        feedback: '要承接前文伏笔',
+      },
+    })
+    assert((usagePostApi.data as { ok?: boolean }).ok === true, 'POST /api/experts/usage 记录使用')
+    const trainApi = await dispatch({
+      method: 'POST',
+      path: '/api/experts/train',
+      query: {},
+      body: { expert_id: editor.id, use_llm: false },
+    })
+    const trainData = trainApi.data as {
+      ok?: boolean
+      applied?: boolean
+      usedEntries?: number
+      expert?: { prompt?: string; version?: number }
+    }
+    const lessonsDocAfterApi = getKnowledgeDoc(editor.id, 'notes/lessons.md')
+    assert(
+      trainApi.status === 200 &&
+        !!trainData.ok &&
+        trainData.usedEntries === 3 &&
+        trainData.applied === true &&
+        !!lessonsDocAfterApi?.body.includes('要承接前文'),
+      'POST /api/experts/train 复盘教训写入 notes/lessons.md'
+    )
+
     // mission_spawn：子任务继承父任务多专家，也可单独指定 expert_ids
     const spawnParent = createMission({ objective: '派发子任务加载专家', expertIds: [writer.id, editor.id] })
     const spawnOut1 = String(
@@ -9339,6 +9498,605 @@ async function main(): Promise<void> {
       if (prevTimingPath === undefined) delete process.env.MOE_TIMING_PATH
       else process.env.MOE_TIMING_PATH = prevTimingPath
     }
+  }
+
+  // [73] 专家内核：llm-wiki 协作层知识底座 + ERM 索引演化 + Quipu 写时门控
+  console.log('\n[73] 专家内核（知识底座 llm-wiki 协作层 / ERM 索引演化 / Quipu 写时门控）')
+  const prevExp73 = process.env.MOE_EXPERTS_DIR
+  const expDir73 = fs.mkdtempSync(path.join(os.tmpdir(), 'moe-experts-kernel-'))
+  process.env.MOE_EXPERTS_DIR = expDir73
+  const expectThrow = (fn: () => unknown): string => {
+    try {
+      fn()
+      return ''
+    } catch (err) {
+      return String((err as Error)?.message || err)
+    }
+  }
+  try {
+    const layerSkillRoot = path.join(tmpDir, 'layer-skills')
+    const layerSkillDir = path.join(layerSkillRoot, 'layer-demo')
+    fs.mkdirSync(layerSkillDir, { recursive: true })
+    fs.writeFileSync(
+      path.join(layerSkillDir, 'SKILL.md'),
+      '---\nname: layer-demo\ndescription: 内核演示专家\n---\n## 铁规则\n- 必须给出处\n'
+    )
+    const layerExpert = await compileExpertFromSkill('layer-demo', {
+      useLLM: false,
+      skillsDir: layerSkillRoot,
+    })
+    const id = layerExpert.id
+    const layerDir = getExpertDir(id)
+    assert(
+      fs.existsSync(path.join(layerDir, 'CLAUDE.md')) &&
+        fs.existsSync(path.join(layerDir, 'sources', 'skill.md')) &&
+        fs.existsSync(path.join(layerDir, 'sources', 'manifest.json')) &&
+        fs.existsSync(path.join(layerDir, 'notes')) &&
+        fs.existsSync(path.join(layerDir, 'wiki', 'concepts')) &&
+        fs.existsSync(path.join(layerDir, 'wiki', 'entities')) &&
+        fs.existsSync(path.join(layerDir, 'wiki', 'comparisons')) &&
+        fs.existsSync(path.join(layerDir, 'schema', 'expert.json')) &&
+        fs.existsSync(path.join(layerDir, 'schema', 'profile.json')) &&
+        fs.existsSync(path.join(layerDir, 'governance')) &&
+        !fs.existsSync(path.join(layerDir, 'raw')) &&
+        !fs.existsSync(path.join(expDir73, id + '.json')),
+      '四层布局：sources/ notes/ wiki/ schema/ + CLAUDE.md + governance/ 落盘'
+    )
+
+    // preflight 目录角色保护
+    assert(
+      !preflightExpertWrite('sources/skill.md', { actor: 'human', explicitHuman: true }).ok &&
+        !preflightExpertWrite('misc/random.md', { actor: 'human', explicitHuman: true }).ok &&
+        !preflightExpertWrite('../escape.md', { actor: 'human', explicitHuman: true }).ok &&
+        !preflightExpertWrite('wiki/_log.md', { actor: 'human', explicitHuman: true }).ok &&
+        !preflightExpertWrite('CLAUDE.md', { actor: 'auto' }).ok &&
+        preflightExpertWrite('CLAUDE.md', { actor: 'human', explicitHuman: true }).ok,
+      'preflight：sources 只读 / 未分类拒写 / 防路径穿越 / AI 写 schema 拒绝 / 人工明确指令可写 CLAUDE.md'
+    )
+
+    // Quipu 证据核验 + provenance 单一写门
+    const noEvErr = expectThrow(() =>
+      saveKnowledgeDocGated(id, {
+        path: 'notes/无证据.md',
+        layer: 'notes',
+        title: '无证据',
+        body: 'AI 编造的内容',
+        actor: 'auto',
+      })
+    )
+    const fakeEvErr = expectThrow(() =>
+      saveKnowledgeDocGated(id, {
+        path: 'notes/假证据.md',
+        layer: 'notes',
+        title: '假证据',
+        body: 'AI 编造的内容',
+        actor: 'auto',
+        evidence: ['sources/不存在的材料.md'],
+      })
+    )
+    assert(
+      noEvErr.includes('证据') && fakeEvErr.includes('证据') && !getKnowledgeDoc(id, 'notes/无证据.md'),
+      'Quipu 写时门控：AI 无证据或伪造不存在证据一律拒绝落盘'
+    )
+
+    const aiNote = saveKnowledgeDocGated(id, {
+      path: 'notes/人物塑造.md',
+      layer: 'notes',
+      title: '人物塑造',
+      body: '## 动机\n**核心欲望** 决定行动。\n\u0060冲突升级\u0060 推动情节。',
+      actor: 'auto',
+      evidence: ['sources/skill.md'],
+    })
+    assert(
+      aiNote.provenance.authorship === 'AI' &&
+        aiNote.provenance.review_required === true &&
+        aiNote.provenance.sources.includes('sources/skill.md') &&
+        aiNote.provenance.ai_last_modified !== undefined,
+      'AI 写入协作笔记：authorship=AI、review_required=true、带证据与 ai_last_modified'
+    )
+
+    const humanEdit = saveKnowledgeDocGated(id, {
+      path: aiNote.path,
+      layer: 'notes',
+      title: '人物塑造',
+      body: '人工修订后的动机：先定人物执念再排场景。',
+      actor: 'human',
+    })
+    assert(
+      humanEdit.provenance.authorship === 'HYBRID' &&
+        humanEdit.provenance.review_required === false &&
+        !!humanEdit.provenance.human_reviewed_at,
+      '人工编辑 AI 草稿：转为 HYBRID 并清除 review_required（写 human_reviewed_at）'
+    )
+
+    const aiReEdit = saveKnowledgeDocGated(id, {
+      path: aiNote.path,
+      layer: 'notes',
+      title: '人物塑造',
+      body: 'AI 补充的对照视角写法。',
+      actor: 'auto',
+      evidence: ['sources/skill.md'],
+    })
+    assert(
+      aiReEdit.provenance.authorship === 'HYBRID' &&
+        aiReEdit.provenance.review_required === true &&
+        aiReEdit.body.includes('人工修订后的动机：先定人物执念再排场景') &&
+        aiReEdit.body.includes('AI 补充的对照视角写法'),
+      'HYBRID 不降级 AI；冲突不静默覆盖已确认正文（保留原文 + AI 补充段）'
+    )
+    assert(
+      validateProvenance(
+        {
+          authorship: 'AI',
+          ai_role: 'EDIT',
+          read_status: 'READ',
+          ai_last_modified: '2026-01-01T00:00:00Z',
+          review_required: true,
+        },
+        'HYBRID'
+      ) !== null,
+      'provenance 单一写门：显式校验拒绝 HYBRID → AI 降级'
+    )
+
+    const confirmedAgain = confirmExpertDocumentReview(id, aiNote.path)
+    assert(
+      confirmedAgain.provenance.review_required === false &&
+        confirmedAgain.provenance.authorship === 'HYBRID',
+      '人工 review confirm：清除 review_required'
+    )
+
+    // 编译知识页（人工写 notes/wiki）
+    saveKnowledgeDocGated(id, {
+      path: 'wiki/concepts/人物塑造.md',
+      layer: 'wiki',
+      kind: 'concept',
+      title: '人物塑造方法论',
+      body: '## 动机\n**核心欲望** 与**人物塑造** 决定行动，参考 [[场景节奏]]。',
+      actor: 'human',
+    })
+    const wikiRhythm = saveKnowledgeDocGated(id, {
+      path: 'wiki/concepts/场景节奏.md',
+      layer: 'wiki',
+      kind: 'concept',
+      title: '场景节奏',
+      body: '## 冲突升级\n场景要有「冲突升级」，让场景服务于人物塑造。',
+      actor: 'human',
+    })
+    assert(
+      listWikiDocs(id).length === 2 &&
+        fs.existsSync(path.join(layerDir, 'wiki', 'concepts', '场景节奏.md')),
+      'wiki 知识层：人工写入知识页落盘 wiki/concepts/'
+    )
+
+    // ERM：KeyStore + 选择性归因 + 不碰正文
+    const ev1 = evolveExpertIndex(id)
+    assert(
+      ev1.entries === listKnowledgeDocs(id).length &&
+        fs.existsSync(path.join(layerDir, 'index.json')) &&
+        (readExpertIndex(id).entries['wiki/concepts/人物塑造.md']?.keys || []).includes('核心欲望') &&
+        !gateIndexKey('孤立词QWE', '标题', ['孤立词QWE']) &&
+        gateIndexKey('人物塑造', '人物塑造', []),
+      'ERM KeyStore：索引 notes+wiki 文档入口，正确性门控过滤孤立键'
+    )
+    const wikiAbs = path.join(layerDir, 'wiki', 'concepts', '人物塑造.md')
+    const bodyBeforeERM = fs.readFileSync(wikiAbs, 'utf-8')
+    const weightBeforeAttr = readExpertIndex(id).entries['wiki/concepts/人物塑造.md'].weight
+    const attributed = attributeExpertUsage(id, {
+      input: '随便什么输入',
+      output: '文本里故意提到场景节奏和核心欲望，但本次只注入了人物塑造方法论',
+      outcome: 'success',
+      retrieved: ['wiki/concepts/人物塑造.md'],
+    })
+    const idxAfterAttr = readExpertIndex(id)
+    assert(
+      attributed.length === 1 &&
+        attributed[0] === 'wiki/concepts/人物塑造.md' &&
+        idxAfterAttr.entries['wiki/concepts/人物塑造.md'].correct === 1 &&
+        idxAfterAttr.entries['wiki/concepts/人物塑造.md'].weight > weightBeforeAttr &&
+        idxAfterAttr.entries['notes/人物塑造.md'].hits === 0 &&
+        idxAfterAttr.entries['wiki/concepts/场景节奏.md'].hits === 0,
+      'ERM 真·选择性归因：只按 retrieved 实际注入列表调权，不被输出文本伪匹配干扰'
+    )
+    const emptyAttr = attributeExpertUsage(id, {
+      input: '未命中任何检索',
+      output: '人物塑造',
+      outcome: 'fail',
+      retrieved: [],
+    })
+    assert(
+      emptyAttr.length === 0 &&
+        readExpertIndex(id).entries['wiki/concepts/人物塑造.md'].wrong === 0 &&
+        fs.readFileSync(wikiAbs, 'utf-8') === bodyBeforeERM,
+      'ERM：空检索列表不归因、且全程绝不修改知识文档正文'
+    )
+
+    // 运行时检索注入：未确认草稿带提示，返回 retrieved 供归因
+    saveKnowledgeDocGated(id, {
+      path: 'notes/对白.md',
+      layer: 'notes',
+      title: '对白潜台词',
+      body: '**潜台词** 让人物不把话说满，涉及人物塑造。',
+      actor: 'auto',
+      evidence: ['sources/skill.md'],
+    })
+    evolveExpertIndex(id, { audit: false })
+    const retr = retrieveExpertWiki(id, '对白 潜台词')
+    assert(
+      retr.text.includes('AI 草稿，未经人工确认') &&
+        retr.retrieved.includes('notes/对白.md') &&
+        !retrieveExpertWiki(id, '').text,
+      '运行时注入：未确认笔记标注 AI 草稿提示，并回传本次注入 retrieved 列表'
+    )
+
+    // 删除与遗忘传播到索引
+    const autoDelErr = expectThrow(() => deleteKnowledgeDocGated(id, 'notes/对白.md', { actor: 'auto' }))
+    const deletedHuman = deleteKnowledgeDocGated(id, 'notes/对白.md', { actor: 'human' })
+    assert(
+      autoDelErr.includes('人工') &&
+        deletedHuman &&
+        !getKnowledgeDoc(id, 'notes/对白.md') &&
+        !readExpertIndex(id).entries['notes/对白.md'],
+      '遗忘传播：仅人工可删，删除后 KeyStore 同步移除检索条目'
+    )
+
+    // ingest → sources + notes（不直写 wiki）→ review → compile → wiki
+    const wikiCountBeforeIngest = listWikiDocs(id).length
+    const in1 = await ingestExpertRaw(id, {
+      name: '叙事视角.md',
+      content:
+        '# 第一人称\n\n**视角限制** 决定叙事距离与信息差，篇幅不少于二十字以便摘要提取。\n\n**不可靠叙述者** 通过隐瞒关键信息制造反转效果。',
+      useLLM: false,
+    })
+    const note1 = getKnowledgeDoc(id, in1.notes[0].path)
+    const c1 = compileExpertNotesToWiki(id, { paths: [in1.notes[0].path] })
+    assert(
+      in1.sourcePath === 'sources/叙事视角.md' &&
+        fs.existsSync(path.join(layerDir, 'sources', '叙事视角.md')) &&
+        listWikiDocs(id).length === wikiCountBeforeIngest &&
+        in1.notes.length === 1 &&
+        !!note1 &&
+        note1.provenance.review_required === true &&
+        note1.provenance.sources.includes('sources/叙事视角.md') &&
+        c1.compiled.length === 0 &&
+        c1.skippedUnreviewed.includes(in1.notes[0].path),
+      'ingest 单向流：只写 sources/ 与 notes/ 待审草稿；未确认笔记编译被跳过、绝不直写 wiki/'
+    )
+
+    const note1Confirmed = confirmExpertDocumentReview(id, in1.notes[0].path, 'READ')
+    const c2 = compileExpertNotesToWiki(id, { paths: [in1.notes[0].path] })
+    const wikiSlug = c2.compiled[0] || ''
+    const wikiFromNote = getKnowledgeDoc(id, wikiSlug)
+    assert(
+      note1Confirmed.provenance.review_required === false &&
+        wikiSlug === 'wiki/concepts/' + note1!.slug + '.md' &&
+        !!wikiFromNote &&
+        wikiFromNote.provenance.sources.includes(note1!.path) &&
+        wikiFromNote.provenance.sources.includes('sources/叙事视角.md') &&
+        wikiFromNote.provenance.review_required === true,
+      'compile：已确认笔记编译进 wiki/，溯源链指向 note 与 source，AI 编译页仍需评审'
+    )
+    confirmExpertDocumentReview(id, wikiSlug, 'ENHANCED')
+
+    const in2 = await ingestExpertRaw(id, {
+      name: '叙事视角.md',
+      content: '# 第二版材料\n\n**全知视角** 不受单一人物限制。',
+      useLLM: false,
+    })
+    const in3 = await ingestExpertRaw(id, {
+      name: '叙事视角.md',
+      content:
+        '# 第一人称\n\n**视角限制** 决定叙事距离与信息差，篇幅不少于二十字以便摘要提取。\n\n**不可靠叙述者** 通过隐瞒关键信息制造反转效果。',
+      useLLM: false,
+    })
+    assert(
+      in2.sourcePath !== in1.sourcePath &&
+        in3.sourcePath === in1.sourcePath &&
+        readSource(id, '叙事视角.md').includes('视角限制'),
+      'sources 不可变与幂等：同名不同内容另存新文件，同内容复用原件且原件未被改动'
+    )
+
+    // 训练复盘 + 审核锁 + 提案采纳 + 版本冲突
+    const usageBeforeTrain = listExpertUsage(id).length
+    recordExpertUsage(id, {
+      source: 'manual',
+      outcome: 'corrected',
+      input: '人物塑造开头',
+      output: '开场太慢',
+      feedback: '人物动机要前置',
+      retrieved: ['wiki/concepts/人物塑造.md'],
+    })
+    assert(
+      fs.existsSync(path.join(layerDir, 'governance', 'usage.json')) &&
+        !fs.existsSync(path.join(layerDir, 'usage.json')) &&
+        listExpertUsage(id).length === usageBeforeTrain + 1,
+      '使用记录落 governance/usage.json（带 retrieved 归因，不污染 sources/）'
+    )
+    const promptBeforeTrain = getExpert(id)!.prompt
+    const versionBeforeTrain = getExpert(id)!.version
+    const tr = await trainExpertFromUsage(id, { useLLM: false })
+    const lessonsDoc = getKnowledgeDoc(id, 'notes/lessons.md')
+    assert(
+      tr.applied &&
+        tr.expert.prompt === promptBeforeTrain &&
+        tr.expert.version === versionBeforeTrain &&
+        !!lessonsDoc &&
+        lessonsDoc.body.includes('人物动机要前置') &&
+        lessonsDoc.provenance.review_required === true &&
+        lessonsDoc.provenance.sources.includes('governance/usage.json'),
+      '自训练复盘：教训写入 notes/lessons.md 待审，绝不自动改写 CLAUDE.md 或升版'
+    )
+
+    setExpertReviewLock(id, true)
+    const lockedAiWriteErr = expectThrow(() =>
+      saveKnowledgeDocGated(id, {
+        path: 'notes/锁下笔记.md',
+        title: '锁下笔记',
+        body: '不应写入',
+        actor: 'auto',
+        evidence: ['sources/skill.md'],
+      })
+    )
+    const lockedTrain = await trainExpertFromUsage(id, { useLLM: false })
+    const humanUnderLock = saveKnowledgeDocGated(id, {
+      path: 'notes/人工锁下编辑.md',
+      title: '人工锁下编辑',
+      body: '人工仍可修改。',
+      actor: 'human',
+    })
+    assert(
+      isExpertLocked(id) &&
+        lockedAiWriteErr.includes('审核锁') &&
+        humanUnderLock.path === 'notes/人工锁下编辑.md' &&
+        !lockedTrain.applied &&
+        !!lockedTrain.proposalId,
+      '审核锁：拦截 AI 自动写笔记与复盘，人工直改仍放行'
+    )
+
+    // 手动提交一份新复盘提案用于采纳测试（先构造新反馈使候选不同）
+    recordExpertUsage(id, {
+      source: 'manual',
+      outcome: 'fail',
+      input: '场景节奏',
+      output: '太拖',
+      feedback: '场景节奏要更快',
+    })
+    setExpertReviewLock(id, false)
+    const autoTrain = await trainExpertFromUsage(id, { useLLM: false })
+    assert(autoTrain.applied && !autoTrain.proposalId, '解锁后确定性复盘回到 notes 写入')
+
+    const proposal = createExpertProposal(id, {
+      source: 'train',
+      candidate: promptBeforeTrain + '\n\n## 人工采纳的规则\n- 场景节奏要更快',
+      title: '节奏规则提案',
+    })
+    updateExpertData(id, { prompt: promptBeforeTrain + '\n\n- 人工并发补充规则' }, { baseVersion: versionBeforeTrain })
+    const staleDecision = decideExpertProposal(id, proposal.id, true)
+    assert(
+      !staleDecision.ok && (staleDecision.error || '').includes('版本冲突'),
+      '修订提案乐观锁：基于旧版本的提案拒绝采纳，防覆盖人工新修改'
+    )
+    const freshProposal = createExpertProposal(id, {
+      source: 'manual',
+      candidate: promptBeforeTrain + '\n\n## 人工确认的新规则\n- 场景节奏要更快',
+      title: '新版提案',
+    })
+    const accepted = decideExpertProposal(id, freshProposal.id, true, '人工确认')
+    assert(
+      accepted.ok &&
+        getExpert(id)!.prompt.includes('场景节奏要更快') &&
+        verifyExpertIntegrity(id).ok,
+      '人工采纳修订提案：写入 CLAUDE.md 升版且 prompt_hash 校验一致'
+    )
+
+    fs.writeFileSync(path.join(layerDir, 'CLAUDE.md'), '# 外部直改手册\n- 未登记改动')
+    const drift = verifyExpertIntegrity(id)
+    assert(!drift.ok && drift.issues.some((x) => x.includes('prompt_hash')), '版本校验：检出外部直改 CLAUDE.md')
+    assert(repairExpertIntegrity(id).ok, '同步 hash 后版本校验恢复')
+
+    // 体检 lint 与 repair 不掩盖篡改
+    const brokenDoc = saveKnowledgeDocGated(id, {
+      path: 'wiki/concepts/断链页.md',
+      layer: 'wiki',
+      kind: 'concept',
+      title: '断链测试页',
+      body: '参考 [[根本不存在的页面QAZ]]。',
+      actor: 'human',
+    })
+    const hcBroken = healthcheckExpertWiki(id)
+    assert(
+      hcBroken.issues.some((i) => i.code === 'BROKEN_WIKILINK') &&
+        hcBroken.issues.some((i) => i.code === 'REVIEW_REQUIRED'),
+      'healthcheck：检出 BROKEN_WIKILINK 与 REVIEW_REQUIRED'
+    )
+    deleteKnowledgeDocGated(id, brokenDoc.path, { actor: 'human' })
+    const origSourceText = readSource(id, '叙事视角.md')
+    fs.writeFileSync(path.join(layerDir, 'sources', '叙事视角.md'), '被外部篡改的内容')
+    const hcTamper = healthcheckExpertWiki(id)
+    const hcTamperRepair = healthcheckExpertWiki(id, { repair: true })
+    assert(
+      !hcTamper.ok &&
+        hcTamper.issues.some((i) => i.code === 'SOURCE_HASH_MISMATCH') &&
+        hcTamperRepair.repaired &&
+        !hcTamperRepair.ok &&
+        hcTamperRepair.issues.some((i) => i.code === 'SOURCE_HASH_MISMATCH'),
+      'healthcheck + repair：检出 SOURCE_HASH_MISMATCH，修复也绝不改写 manifest hash 掩盖篡改'
+    )
+    fs.writeFileSync(path.join(layerDir, 'sources', '叙事视角.md'), origSourceText)
+    const hcClean = healthcheckExpertWiki(id, { repair: true })
+    assert(
+      hcClean.ok &&
+        hcClean.repaired &&
+        hcClean.stats.sources >= 2 &&
+        hcClean.stats.nodes > 0 &&
+        fs.readFileSync(path.join(layerDir, 'wiki', '_log.md'), 'utf-8').includes('**Summary:**'),
+      'healthcheck：恢复证据后无错误，图谱/目录/事务日志完整'
+    )
+
+    // HTTP 路由联动
+    const apiWiki = await dispatch({
+      method: 'POST',
+      path: '/api/experts/wiki',
+      query: {},
+      body: {
+        expert_id: id,
+        layer: 'wiki',
+        kind: 'entity',
+        title: '莫泊桑',
+        body: '短篇小说家。**莫泊桑** 擅长白描，可与人物塑造互参。',
+      },
+    })
+    const apiWikiData = apiWiki.data as {
+      ok?: boolean
+      page?: { path: string; kind: string }
+      docs?: unknown[]
+    }
+    assert(
+      apiWiki.status === 200 &&
+        apiWikiData.ok === true &&
+        apiWikiData.page?.kind === 'entity' &&
+        fs.existsSync(path.join(layerDir, 'wiki', 'entities', '莫泊桑.md')) &&
+        apiWikiData.docs?.length === listKnowledgeDocs(id).length,
+      'API：POST /api/experts/wiki 按 kind 写实体页并过写时门控'
+    )
+    const wikiPathApi = apiWikiData.page!.path
+    const delApi = await dispatch({
+      method: 'POST',
+      path: '/api/experts/wiki/delete',
+      query: {},
+      body: { expert_id: id, path: wikiPathApi },
+    })
+    assert(
+      (delApi.data as { deleted?: boolean }).deleted === true &&
+        !getKnowledgeDoc(id, wikiPathApi) &&
+        listNotes(id).every((n) => n.path !== wikiPathApi),
+      'API：POST /api/experts/wiki/delete 人工删除知识页'
+    )
+
+    const ingApi = await dispatch({
+      method: 'POST',
+      path: '/api/experts/wiki/ingest',
+      query: {},
+      body: { expert_id: id, name: 'api-material.md', content: '**伏笔回收** 要在后文兑现，形成闭环。', use_llm: false },
+    })
+    const ingResult = (ingApi.data as { result?: { sourcePath?: string; notes?: Array<{ path: string }> } }).result
+    assert(
+      ingResult?.sourcePath === 'sources/api-material.md' &&
+        fs.existsSync(path.join(layerDir, 'sources', 'api-material.md')) &&
+        (ingResult.notes?.length || 0) === 1,
+      'API：POST /api/experts/wiki/ingest 写入 sources 与 notes 草稿'
+    )
+    const reviewApi = await dispatch({
+      method: 'POST',
+      path: '/api/experts/review',
+      query: {},
+      body: { expert_id: id, path: ingResult!.notes![0].path },
+    })
+    assert(
+      (reviewApi.data as { doc?: { provenance?: { review_required?: boolean } } }).doc?.provenance?.review_required === false,
+      'API：POST /api/experts/review 人工确认评审'
+    )
+    const compApi = await dispatch({
+      method: 'POST',
+      path: '/api/experts/wiki/compile',
+      query: {},
+      body: { expert_id: id, paths: [ingResult!.notes![0].path] },
+    })
+    assert(
+      ((compApi.data as { result?: { compiled?: string[] } }).result?.compiled?.length || 0) === 1,
+      'API：POST /api/experts/wiki/compile 编译已确认笔记'
+    )
+    const updApi = await dispatch({
+      method: 'POST',
+      path: '/api/experts/wiki/update',
+      query: {},
+      body: { expert_id: id, use_llm: false },
+    })
+    const hcApi = await dispatch({
+      method: 'POST',
+      path: '/api/experts/wiki/healthcheck',
+      query: {},
+      body: { expert_id: id, repair: true },
+    })
+    const knowApi = await dispatch({
+      method: 'GET',
+      path: '/api/experts/knowledge',
+      query: { expert_id: id },
+      body: null,
+    })
+    assert(
+      (updApi.data as { ok?: boolean }).ok === true &&
+        (hcApi.data as { result?: { ok?: boolean } }).result?.ok === true &&
+        Array.isArray((knowApi.data as { snapshot?: { notes?: unknown[] } }).snapshot?.notes) &&
+        listNotes(id).length >= 2,
+      'API：update / healthcheck / knowledge 快照路由全部正常'
+    )
+
+    // 旧布局迁移：raw/、wiki/core.md、wiki/topics、wiki/sources、sources/usage.json、无 frontmatter notes
+    const legacySingle = { ...layerExpert, id: 'legacy-json-only', name: 'legacy-json-only' }
+    fs.writeFileSync(path.join(expDir73, 'legacy-json-only.json'), JSON.stringify(legacySingle))
+    const migratedLegacy = getExpert('legacy-json-only')
+    assert(
+      !!migratedLegacy &&
+        migratedLegacy.prompt === legacySingle.prompt &&
+        fs.existsSync(path.join(getExpertDir('legacy-json-only'), 'CLAUDE.md')) &&
+        !fs.existsSync(path.join(expDir73, 'legacy-json-only.json')),
+      '迁移：旧版 <id>.json 自动迁移为四层目录布局'
+    )
+
+    const midId = 'legacy-mid-dir'
+    saveExpert({
+      id: midId,
+      name: 'legacy-mid-dir',
+      description: '中间版目录迁移测试',
+      prompt: '# 中间版手册',
+      version: 1,
+      sourceSkill: '',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      history: [],
+      triggers: [],
+      referenceIndex: [],
+      allowedTools: [],
+      promptNote: 'test',
+    })
+    const midDir = getExpertDir(midId)
+    fs.rmSync(path.join(midDir, 'CLAUDE.md'))
+    fs.mkdirSync(path.join(midDir, 'wiki', 'topics'), { recursive: true })
+    fs.mkdirSync(path.join(midDir, 'wiki', 'sources'), { recursive: true })
+    fs.mkdirSync(path.join(midDir, 'raw', 'articles'), { recursive: true })
+    fs.mkdirSync(path.join(midDir, 'notes'), { recursive: true })
+    fs.writeFileSync(path.join(midDir, 'wiki', 'core.md'), '# 中间版手册（旧 core.md）')
+    fs.writeFileSync(path.join(midDir, 'wiki', 'topics', 'old-topic.md'), '# 旧主题\n\n旧正文')
+    fs.writeFileSync(path.join(midDir, 'wiki', 'sources', 'src-old.md'), '# 旧摘要\n\n旧摘要正文')
+    fs.writeFileSync(path.join(midDir, 'raw', 'articles', 'legacy-raw.md'), '旧 raw 材料')
+    fs.writeFileSync(path.join(midDir, 'sources', 'usage.json'), JSON.stringify([
+      { id: 'u-mid-1', at: new Date().toISOString(), source: 'manual', outcome: 'success', input: 'i', output: 'o' },
+    ]))
+    fs.writeFileSync(path.join(midDir, 'notes', 'lessons.md'), '# 旧笔记\n\n- 旧笔记教训')
+    const midLoaded = getExpert(midId)
+    assert(
+      midLoaded?.prompt === '# 中间版手册（旧 core.md）' &&
+        !fs.existsSync(path.join(midDir, 'wiki', 'core.md')) &&
+        !fs.existsSync(path.join(midDir, 'wiki', 'topics')) &&
+        !fs.existsSync(path.join(midDir, 'wiki', 'sources')) &&
+        !fs.existsSync(path.join(midDir, 'raw')) &&
+        !fs.existsSync(path.join(midDir, 'sources', 'usage.json')) &&
+        fs.existsSync(path.join(midDir, 'wiki', 'concepts', 'old-topic.md')) &&
+        fs.existsSync(path.join(midDir, 'sources', 'legacy-raw.md')) &&
+        fs.existsSync(path.join(midDir, 'governance', 'usage.json')) &&
+        getKnowledgeDoc(midId, 'notes/lessons.md')?.provenance.review_required === true &&
+        listNotes(midId).some((n) => n.text.includes('旧摘要正文')) &&
+        listExpertUsage(midId).length === 1,
+      '迁移：wiki/core.md + raw/ + wiki/topics + wiki/sources + usage.json 自动迁入四层协作布局'
+    )
+  } finally {
+    try {
+      fs.rmSync(expDir73, { recursive: true, force: true })
+    } catch {
+      /* 忽略 */
+    }
+    if (prevExp73 === undefined) delete process.env.MOE_EXPERTS_DIR
+    else process.env.MOE_EXPERTS_DIR = prevExp73
   }
 
   // 清理（先关闭 SQLite 索引连接，避免 Windows 上文件被占用无法删除临时目录）

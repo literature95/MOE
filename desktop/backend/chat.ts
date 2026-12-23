@@ -9,8 +9,10 @@ import { recordUsage, recordSessionUsage, getSessionUsage, loadSessionUsage } fr
 import type { LLMUsage } from './models/llm'
 import type { SessionUsageSummary } from './types'
 import { loadAllSkills, matchTriggers, buildSystemPrompt, buildExpertSystemPrompt } from './skills/manager'
+import { retrieveExpertWiki } from './experts/launch'
 import type { Skill } from './skills/manager'
 import { getExpert, evolveExpert } from './experts/manager'
+import { recordExpertUsage } from './experts/training'
 import { loadMessages, toUsageInfo } from './store/memory'
 import type { ChatMessage } from './store/memory'
 import { saveActiveTurn, saveTurn, saveSummary, saveSessionUsage, savePermissionMode, getResumeStatus, readSessionFile } from './store/session'
@@ -256,8 +258,11 @@ async function* streamChat(
     }
   }
 
+  const expertWikiRetrieval = expertProfile
+    ? retrieveExpertWiki(expertProfile.id, String(message || ''))
+    : { text: '', retrieved: [] as string[] }
   const systemPrompt = expertProfile
-    ? buildExpertSystemPrompt(customPrompt, expertProfile)
+    ? buildExpertSystemPrompt(customPrompt, expertProfile) + expertWikiRetrieval.text
     : buildSystemPrompt(customPrompt, activeSkills)
 
   const workspace = config.workspace || ''
@@ -997,6 +1002,23 @@ async function* streamChat(
 
     // 收尾
     // T1.2：无论正常/错误/中止，会话级用量一律落盘（内存累计的都要持久化）
+    // 训练层：记录本次使用（输入/输出/结果/纠正信号），供后续自训练
+    if (expertProfile && !aborted) {
+      const corrected = EXPERT_CORRECTION_RE.test(message)
+      try {
+        recordExpertUsage(expertProfile.id, {
+          source: 'chat',
+          outcome: runError ? 'fail' : corrected ? 'corrected' : 'success',
+          input: String(message || ''),
+          output: String(assistantReply || ''),
+          feedback: corrected ? '用户纠正信号' : undefined,
+          sessionId: finalSessionId,
+          retrieved: expertWikiRetrieval.retrieved,
+        })
+      } catch (_e) {
+        /* 使用记录失败不影响主流程 */
+      }
+    }
     if (sessionUsage) {
       saveSessionUsage(finalSessionId, sessionUsage)
     }
