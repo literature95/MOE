@@ -24,6 +24,7 @@ import { fetchProviderModels } from './models/model-list'
 import { getLLM } from './models/llm'
 import { loadAllSkills } from './skills/manager'
 import { buildSelfImprovingErm } from './skills/self-improving-erm'
+import { ensureExpertMindSnapshot, listExpertMindSnapshots, readExpertMindSnapshot } from './experts/mind-graph'
 import {
   listExperts,
   compileExpertFromSkill,
@@ -316,6 +317,23 @@ async function dispatch(req: DispatchRequest): Promise<DispatchResult> {
     try {
       const dir = typeof q.dir === 'string' && q.dir.trim() ? q.dir.trim() : undefined
       return { status: 200, data: { ok: true, erm: buildSelfImprovingErm({ dir }) } }
+    } catch (e) {
+      return { status: 200, data: { ok: false, error: e instanceof Error ? e.message : String(e) } }
+    }
+  }
+
+  // 专家思维关系图谱：教材层(绿) / 记忆层(黄) / 经历层(红)，快照即完整图谱
+  if (p === '/api/experts/mind-graph' && method === 'GET') {
+    try {
+      const expertId = typeof q.expert_id === 'string' ? q.expert_id.trim() : ''
+      if (!expertId) return { status: 200, data: { ok: false, error: '缺少 expert_id' } }
+      const rawVer = typeof q.version === 'string' ? Number(q.version) : NaN
+      const version = Number.isFinite(rawVer) && rawVer > 0 ? Math.floor(rawVer) : undefined
+      const graph = version == null
+        ? ensureExpertMindSnapshot(expertId)
+        : readExpertMindSnapshot(expertId, version) || ensureExpertMindSnapshot(expertId)
+      const snapshots = listExpertMindSnapshots(expertId)
+      return { status: 200, data: { ok: true, graph, snapshots } }
     } catch (e) {
       return { status: 200, data: { ok: false, error: e instanceof Error ? e.message : String(e) } }
     }

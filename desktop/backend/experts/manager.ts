@@ -12,6 +12,9 @@ import { loadAllSkills, loadSkillsFromDir } from '../skills/manager'
 import type { Skill } from '../skills/manager'
 import { MAX_HISTORY, getExpertsDir, listExpertProfiles, readExpertProfile, removeExpertDir, writeExpertProfile, writeSource } from './wiki'
 import { appendExpertAudit, createExpertProposal, stripSkillRouting } from './governance'
+import { ensureMoeFoundation } from './foundation'
+
+const FOUNDATION_CHARS = ensureMoeFoundation('').length
 
 export interface ExpertVersion {
   version: number
@@ -421,6 +424,7 @@ export async function compileExpertFromSkill(
   const skill = findSkill(skillName, opts.skillsDir)
   if (!skill) throw new Error(`未找到技能：${skillName}`)
   const maxChars = clampMaxChars(opts.maxChars)
+  const domainMaxChars = Math.max(1000, maxChars - FOUNDATION_CHARS)
   const materials = collectMaterials(skill)
   const materialNames = materials.map((m) => m.name)
 
@@ -428,20 +432,21 @@ export async function compileExpertFromSkill(
   let promptNote = opts.note || ''
   let usedLLM = false
   if (opts.useLLM !== false) {
-    prompt = await distillWithLLM(skill, materials, opts.llm, maxChars)
+    prompt = await distillWithLLM(skill, materials, opts.llm, domainMaxChars)
     if (prompt) {
       promptNote = promptNote || 'llm-distill'
       usedLLM = true
     }
   }
   if (!prompt) {
-    prompt = condenseDeterministic(skill, materialNames, maxChars)
+    prompt = condenseDeterministic(skill, materialNames, domainMaxChars)
     promptNote = promptNote || 'deterministic-condense'
   }
   prompt = stripSkillRouting(prompt)
   if (!prompt.trim()) {
-    prompt = `# 内化专家：${skill.name}\n\n${skill.description || skill.name}`.slice(0, maxChars)
+    prompt = `# 内化专家：${skill.name}\n\n${skill.description || skill.name}`.slice(0, domainMaxChars)
   }
+  prompt = ensureMoeFoundation(prompt)
 
   const id = sanitizeExpertId(skill.name)
   const existing = getExpert(id)
@@ -511,6 +516,7 @@ async function proposeRefinement(
     throw new Error('进化专家需要完整的 LLM 配置（provider/model）')
   }
   const maxChars = clampMaxChars(opts.maxChars ?? Math.max(DEFAULT_EXPERT_MAX_CHARS, expert.prompt.length))
+  const domainMaxChars = Math.max(1000, maxChars - FOUNDATION_CHARS)
   const feedback: string[] = []
   if (opts.notes && opts.notes.trim()) {
     feedback.push(`【用户补充经验/纠偏】\n${opts.notes.trim()}`)
@@ -536,8 +542,8 @@ async function proposeRefinement(
   const user =
     `专家：${expert.name}\n当前手册（v${expert.version}，共 ${expert.prompt.length} 字）：\n${expert.prompt}\n\n` +
     `${feedback.join('\n\n')}\n\n` +
-    `请输出完整新版内化手册，严格不超过 ${maxChars} 个字符。`
-  const nextPrompt = stripSkillRouting(await runExpertLLM(opts.llm, system, user, maxChars))
+    `请输出完整新版内化手册，严格不超过 ${domainMaxChars} 个字符。`
+  const nextPrompt = ensureMoeFoundation(stripSkillRouting(await runExpertLLM(opts.llm, system, user, domainMaxChars)))
   if (!nextPrompt) throw new Error('LLM 未返回可用的内化手册')
   const note =
     opts.note ||
@@ -719,7 +725,7 @@ export async function evolveExpert(
   }
   const profile: ExpertProfile = {
     ...expert,
-    prompt: candidate.prompt,
+    prompt: ensureMoeFoundation(candidate.prompt),
     version: expert.version + 1,
     updatedAt: now,
     promptNote: candidate.note,
@@ -765,7 +771,7 @@ export function rollbackExpert(expertId: string, targetVersion: number): ExpertP
   const now = new Date().toISOString()
   const profile: ExpertProfile = {
     ...expert,
-    prompt: stripSkillRouting(entry.prompt),
+    prompt: ensureMoeFoundation(entry.prompt),
     version: expert.version + 1,
     updatedAt: now,
     promptNote: `rollback to v${targetVersion}`,

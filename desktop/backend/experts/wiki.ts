@@ -23,6 +23,7 @@ import {
 } from './provenance'
 import { buildWikiGraphData, renderWikiIndexMarkdown, slugifyWiki } from './wiki-graph'
 import { migrateKnowledgeLayout, needsLayoutMigration } from './wiki-migrate'
+import { ensureMoeFoundation } from './foundation'
 
 export const MAX_HISTORY = 5
 export const MAX_SOURCE_CHARS = 80000
@@ -271,13 +272,14 @@ export function writeExpertProfile(
   const safe = safeExpertId(profile.id)
   if (!safe) return
   ensureExpertDirs(safe)
-  const { prompt, ...meta } = profile
+  const { prompt: rawPrompt, ...meta } = profile
+  const prompt = ensureMoeFoundation(rawPrompt)
   writeJson(schemaFile(safe), {
     ...meta,
     prompt_hash: hashText(prompt),
-    prompt_chars: String(prompt || '').length,
+    prompt_chars: prompt.length,
   })
-  writeTextFile(coreFile(safe), String(prompt || ''))
+  writeTextFile(coreFile(safe), prompt)
   syncSourcesManifest(safe)
   try {
     if (fs.existsSync(legacyFile(safe))) fs.unlinkSync(legacyFile(safe))
@@ -376,11 +378,12 @@ export function commitPromptChange(
 ): import('./manager').ExpertProfile | null {
   const expert = readExpertProfile(expertId)
   if (!expert) return null
-  if (prompt === expert.prompt) return expert
+  const finalPrompt = ensureMoeFoundation(prompt)
+  if (finalPrompt === expert.prompt) return expert
   const now = new Date().toISOString()
   const next = {
     ...expert,
-    prompt,
+    prompt: finalPrompt,
     version: expert.version + 1,
     updatedAt: now,
     promptNote: note,

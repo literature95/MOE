@@ -26,6 +26,7 @@ export interface ErmPaintOptions {
   colorLinks: boolean
   showArrows: boolean
   theme: GraphTheme
+  allLabels?: boolean
 }
 
 interface Box {
@@ -183,6 +184,7 @@ export function paintErmGraph(ctx: CanvasRenderingContext2D, engine: ForceEngine
   const candidates = labelQueue
     .filter((c) => {
       if (c.hidden || !c.active) return false
+      if (o.allLabels && cam.scale >= 0.7) return true
       if (c.forced || c.node.entityType === 'Namespace' || c.node.deg >= 8) return true
       if (c.node.deg >= 4 && cam.scale > 0.5) return true
       return cam.scale > 1.35

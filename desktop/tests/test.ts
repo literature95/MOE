@@ -26,6 +26,8 @@ import {
   buildSystemPrompt,
 } from '../backend/skills/manager'
 import { buildSelfImprovingErm } from '../backend/skills/self-improving-erm'
+import { ensureExpertMindSnapshot, listExpertMindSnapshots } from '../backend/experts/mind-graph'
+import { MOE_FOUNDATION_MARKER, ensureMoeFoundation } from '../backend/experts/foundation'
 import {
   compileExpertFromSkill,
   refineExpert,
@@ -5796,7 +5798,14 @@ async function main(): Promise<void> {
     // 按需构建两位专家（无 LLM 时确定性生成手册）
     const writer = await forgeExpert({ name: '小说家', role: '长篇叙事与人物弧光', useLLM: false })
     const editor = await forgeExpert({ name: '审稿编辑', role: '逻辑校验与节奏诊断', useLLM: false })
-    assert(writer.version === 1 && writer.prompt.includes('长篇叙事与人物弧光'), 'forge 确定性生成专家手册')
+    const byNameOnly = await forgeExpert({ name: '仅名专家', useLLM: false })
+    assert(
+      writer.version === 1 &&
+        writer.prompt.includes('长篇叙事与人物弧光') &&
+        byNameOnly.prompt.includes('仅名专家') &&
+        foundationOk(byNameOnly.id),
+      'forge 确定性生成专家手册'
+    )
     assert(!/技能|加载|skill_/.test(writer.prompt), 'forge 手册不含技能路由指令')
     const writerAgain = await forgeExpert({ name: '小说家', role: '长篇叙事与人物弧光', useLLM: false })
     assert(writerAgain.id === writer.id && writerAgain.version === 2, '同名 forge 递增版本并保留历史')
@@ -9544,6 +9553,7 @@ async function main(): Promise<void> {
         !fs.existsSync(path.join(expDir73, id + '.json')) &&
         legacyClaudeRenameOk73(expDir73, layerDir) &&
         skillSupplementOk73(id, layerDir) &&
+        foundationOk(id) &&
         selfImprovingErmOk73(),
       '四层布局（MoE.md）：旧 CLAUDE.md 改名迁移 + schema/skills.json 补充技能去路由限量注入 + self-improving ERM 只读投影'
     )
@@ -10181,9 +10191,77 @@ function selfImprovingErmOk73(): boolean {
       live.nodes.some((n) => n.entityType === 'MemoryItem' && n.sourceFile === 'memory.md' && n.line === 3 && n.deg > 0) &&
       afterOk &&
       defaultSnap.nodes.length > 0 &&
-      threwOnBadDir
+      threwOnBadDir &&
+      mindGraphOk74()
     )
   } finally {
     fs.rmSync(root, { recursive: true, force: true })
   }
+}
+
+function mindGraphOk74(): boolean {
+  const nl = String.fromCharCode(10)
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moe-mind-graph-'))
+  const prev = process.env.MOE_EXPERTS_DIR
+  try {
+    process.env.MOE_EXPERTS_DIR = root
+    const dir = path.join(root, 'mind-demo')
+    fs.mkdirSync(path.join(dir, 'sources'), { recursive: true })
+    fs.mkdirSync(path.join(dir, 'notes'), { recursive: true })
+    fs.mkdirSync(path.join(dir, 'wiki', 'concepts'), { recursive: true })
+    fs.mkdirSync(path.join(dir, 'archive'), { recursive: true })
+    fs.mkdirSync(path.join(dir, 'governance'), { recursive: true })
+    const files: Record<string, string> = {
+      'MoE.md': '# 内化手册' + nl + '- 保持简洁',
+      'sources/doc.md': '# 原始教材',
+      'notes/summary.md': ['---', 'sources:', '  - "sources/doc.md"', '---', '# 摘要'].join(nl),
+      'wiki/concepts/要点.md': ['---', 'sources:', '  - "sources/doc.md"', '---', '# 要点', '提炼自 [[摘要]]'].join(nl),
+      'memory.md': ['# HOT', '## Confirmed Preferences', '- 用短段落回答 (confirmed) (used 3x)'].join(nl),
+      'archive/old.md': '# 归档' + nl + '- 旧规则',
+      'corrections.md': ['# Corrections', '## 2026-03-02', '- [09:30] 不要长段落', '  Type: communication', '  Context: 上次回复太长', '  Confirmed: pending (1/3)'].join(nl),
+      'heartbeat-state.md': 'last_heartbeat_started_at: 2026-03-02T08:00:00Z' + nl + 'last_heartbeat_result: HEARTBEAT_OK',
+      'governance/audit.json': '[{"id":"a1","action":"wiki:ingest","actor":"human"}]',
+    }
+    for (const [rel, body] of Object.entries(files)) fs.writeFileSync(path.join(dir, rel), body)
+    const before = Object.fromEntries(Object.keys(files).map((rel) => [rel, fs.readFileSync(path.join(dir, rel), 'utf8')]))
+    const first = ensureExpertMindSnapshot('mind-demo')
+    const second = ensureExpertMindSnapshot('mind-demo')
+    const groups = new Set(first.nodes.map((n) => n.group))
+    const kinds = new Set(first.edges.map((e) => e.kind))
+    const ids = new Set(first.nodes.map((n) => n.id))
+    const unchanged = Object.keys(files).every((rel) => fs.readFileSync(path.join(dir, rel), 'utf8') === before[rel])
+    return (
+      first.version === 1 &&
+      second.version === 1 &&
+      first.stats.material > 0 &&
+      first.stats.memory > 0 &&
+      first.stats.experience > 0 &&
+      groups.has('material') && groups.has('memory') && groups.has('experience') &&
+      kinds.has('derived_from') && kinds.has('scoped_to') &&
+      first.edges.every((e) => ids.has(e.source) && ids.has(e.target)) &&
+      listExpertMindSnapshots('mind-demo').length === 1 &&
+      unchanged
+    )
+  } finally {
+    if (prev == null) delete process.env.MOE_EXPERTS_DIR
+    else process.env.MOE_EXPERTS_DIR = prev
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+}
+
+/** 同构底层地基：五遍工作法写入 MoE.md、随启动注入、幂等且哈希一致 */
+function foundationOk(id: string): boolean {
+  const profile = getExpert(id)
+  const spec = expertLaunchSpecFor(id)
+  const core = profile?.prompt || ''
+  const five = ['第一遍', '第二遍', '第三遍', '第四遍', '第五遍']
+  return (
+    !!profile &&
+    !!spec &&
+    core.includes(MOE_FOUNDATION_MARKER) &&
+    five.every((k) => core.includes(k)) &&
+    spec.systemPrompt.includes(MOE_FOUNDATION_MARKER) &&
+    ensureMoeFoundation(core) === core.trimEnd() + '\n' &&
+    verifyExpertIntegrity(id).ok
+  )
 }

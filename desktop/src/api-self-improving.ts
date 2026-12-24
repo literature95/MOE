@@ -1,7 +1,9 @@
 // self-improving 技能 · ERM 实体关系只读审计 API
 import { request } from './api'
 
-export type ErmGroup = 'confirmed' | 'pattern' | 'pending' | 'warm' | 'cold' | 'namespace' | 'event'
+export type ErmGroup =
+  | 'confirmed' | 'pattern' | 'pending' | 'warm' | 'cold' | 'namespace' | 'event'
+  | 'material' | 'memory' | 'experience'
 
 export type ErmEntityType =
   | 'Namespace'
@@ -11,6 +13,9 @@ export type ErmEntityType =
   | 'HeartbeatRun'
   | 'ConsentRecord'
   | 'InstallRequest'
+  | 'SourceDoc' | 'NoteDoc' | 'WikiDoc' | 'SupplementSkill'
+  | 'ScopeDoc' | 'ArchiveDoc' | 'MemorySnapshot'
+  | 'UsageEvent' | 'AuditEvent'
 
 export interface ErmNodeMeta {
   content?: string

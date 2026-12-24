@@ -1,17 +1,15 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState, useCallback } from 'react'
 import { useStore } from '../store'
 import {
-  fetchSkills,
   fetchFileContent,
   fetchWorkAsset,
   formatCost,
   formatTokens,
   ensureWorkInputDoc,
   saveWorkAsset,
-  type Skill,
 } from '../api'
 
-import { Zap, Settings, Globe } from 'lucide-react'
+import { Zap, Globe } from 'lucide-react'
 import WindowChrome from '../components/WindowChrome'
 import FileEditor from '../components/FileEditor'
 import { InputArea, type QuickModes } from '../components/chat/InputArea'
@@ -20,7 +18,7 @@ import { type RichRefInputHandle } from '../components/work/RichRefInput'
 import { MessageBubble } from '../components/chat/MessageBubble'
 import { EnvironmentPanel } from '../components/workspace/EnvironmentPanel'
 import { BrowserPanel } from '../components/workspace/BrowserPanel'
-import { SettingsPanel } from '../components/settings/SettingsPanel'
+import { SettingsPanel, type SettingsTabKey } from '../components/settings/SettingsPanel'
 import { useResizablePanel } from '../hooks/useResizablePanel'
 import { useChatStream } from '../hooks/useChatStream'
 import { PermissionDialog } from '../components/chat/PermissionDialog'
@@ -36,6 +34,10 @@ const MemoEnvironmentPanel = memo(EnvironmentPanel)
 const MemoBrowserPanel = memo(BrowserPanel)
 const MemoSettingsPanel = memo(SettingsPanel)
 const MemoFileEditor = memo(FileEditor)
+
+const DIRECT_SETTINGS = new Set<SettingsTabKey>([
+  'memory', 'permission', 'mcp', 'context', 'routing', 'ocr',
+])
 
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024
 const LOCAL_IMAGE_RE = /!\[[^\]]*\]\(\s*<?([^)\s>]+)>?(?:\s+["'][^"']*["'])?\s*\)/g
@@ -75,11 +77,13 @@ export default function ChatPage() {
   const store = useStore()
   const { config, setConfig, messages, streaming, resetMessages } = store
 
-  const [mode, setMode] = useState<'chat' | 'work' | 'task' | 'expert' | 'model' | 'collab'>('chat')
+  const [mode, setMode] = useState<
+    'chat' | 'work' | 'task' | 'expert' |
+    'memory' | 'permission' | 'mcp' | 'context' | 'routing' | 'ocr' |
+    'model' | 'collab' | 'settings'
+  >('chat')
   const [leftOpen, setLeftOpen] = useState(false)
-  const [rightOpen, setRightOpen] = useState(false)
   const [workOpen, setWorkOpen] = useState(false)
-  const [skills, setSkills] = useState<Skill[]>([])
   const [inputText, setInputText] = useState('')
   const [showModelPicker, setShowModelPicker] = useState(false)
   const scrollContainerRef = useRef<HTMLDivElement>(null)
@@ -145,12 +149,6 @@ export default function ChatPage() {
   useEffect(() => {
     if (!streaming) inputRef.current?.focus()
   }, [streaming])
-
-  useEffect(() => {
-    fetchSkills()
-      .then(setSkills)
-      .catch(() => {})
-  }, [])
 
   // 输入框中的本地图片引用（用于悬停预览小图）
   const ws = config.workspace || ''
@@ -384,10 +382,9 @@ export default function ChatPage() {
   )
 
   const closeLeftPanel = useCallback(() => setLeftOpen(false), [])
-  const closeRightPanel = useCallback(() => setRightOpen(false), [])
   const closeBrowserPanel = useCallback(() => setWorkOpen(false), [])
   const openLeftPanel = useCallback(() => setLeftOpen(true), [])
-  const openRightPanel = useCallback(() => setRightOpen(true), [])
+  const openModelTab = useCallback(() => setMode('model'), [])
   const openBrowserPanel = useCallback(() => setWorkOpen(true), [])
   // 「选择工作空间」按钮：直接弹文件夹选择框并设为工作区（不打开左侧资源管理器）
   const pickWorkspace = useCallback(async () => {
@@ -441,8 +438,15 @@ export default function ChatPage() {
             ['work', '工作'],
             ['task', '任务'],
             ['expert', '专家'],
+            ['memory', '记忆'],
+            ['permission', '权限'],
+            ['mcp', 'MCP'],
+            ['context', '上下文'],
+            ['routing', '路由'],
+            ['ocr', 'OCR'],
             ['model', '模型'],
             ['collab', '协作'],
+            ['settings', '设置'],
           ] as const
         ).map(([key, label]) => (
           <button
@@ -567,7 +571,7 @@ export default function ChatPage() {
               + 新对话
             </button>
           </div>
-          {/* 右上角：网页 + 设置 */}
+          {/* 右上角：网页 */}
           <div className="absolute top-2 right-2 z-20 flex items-center gap-1">
             <button
               onClick={openBrowserPanel}
@@ -575,13 +579,6 @@ export default function ChatPage() {
               style={{ background: 'var(--bg-secondary)', color: 'var(--text-tertiary)' }}
             >
               <Globe size={18} />
-            </button>
-            <button
-              onClick={openRightPanel}
-              className="p-2 rounded-xl transition-all hover:opacity-70"
-              style={{ background: 'var(--bg-secondary)', color: 'var(--text-tertiary)' }}
-            >
-              <Settings size={18} />
             </button>
           </div>
           {resumeInfo && (
@@ -613,7 +610,7 @@ export default function ChatPage() {
                   showModelPicker={showModelPicker}
                   setShowModelPicker={setShowModelPicker}
                   onOpenEnvironment={openLeftPanel}
-                  onOpenSettings={openRightPanel}
+                  onOpenSettings={openModelTab}
                   onStop={handleStop}
                   onPickWorkspace={() => void pickWorkspace()}
                 />
@@ -677,7 +674,7 @@ export default function ChatPage() {
                       showModelPicker={showModelPicker}
                       setShowModelPicker={setShowModelPicker}
                       onOpenEnvironment={openLeftPanel}
-                      onOpenSettings={openRightPanel}
+                      onOpenSettings={openModelTab}
                       onStop={handleStop}
                       onPickWorkspace={() => void pickWorkspace()}
                     />
@@ -692,12 +689,12 @@ export default function ChatPage() {
         <ExpertLibraryPage config={config} setConfig={setConfig} visible={mode === 'expert'} />
         <ModelPage config={config} setConfig={setConfig} visible={mode === 'model'} />
         <CollabPage config={config} visible={mode === 'collab'} />
-        {mode === 'chat' && rightOpen && (
+        {(mode === 'settings' || DIRECT_SETTINGS.has(mode as SettingsTabKey)) && (
           <MemoSettingsPanel
             config={config}
             setConfig={setConfig}
-            skills={skills}
-            onClose={closeRightPanel}
+            activeTab={DIRECT_SETTINGS.has(mode as SettingsTabKey) ? (mode as SettingsTabKey) : undefined}
+            showTabs={mode === 'settings'}
           />
         )}
         {mode === 'chat' && workOpen && (

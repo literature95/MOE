@@ -11,12 +11,18 @@ import {
 } from './obsidian-graph-engine'
 import { paintErmGraph } from './erm-graph-paint'
 import { buildErmGraph, ermGroupColor, matchErmQuery } from './erm-graph-model'
-import { ErmDetailPanel, ErmSettingsPanel } from './SelfImprovingErmPanels'
+import { ErmDetailPanel, ErmSettingsPanel, type ErmLang } from './SelfImprovingErmPanels'
 
 interface Props {
   snap: SelfImprovingErmSnapshot
   showToast: (msg: string) => void
   onExport: () => void
+  groupOrder?: ErmGroup[]
+  entityOrder?: string[]
+  groupsLabel?: string
+  toolbar?: React.ReactNode
+  minimal?: boolean
+  forceDefaults?: ForceParams
 }
 
 const ERM_FORCE_DEFAULTS: ForceParams = { ...DEFAULT_FORCE_PARAMS, centerForce: 0.05, repelForce: 260, linkDistance: 80 }
@@ -47,7 +53,17 @@ function seedPositions(nodes: ErmNode[]): Map<string, { x: number; y: number }> 
   return map
 }
 
-export default function SelfImprovingErmGraph({ snap, showToast, onExport }: Props) {
+export default function SelfImprovingErmGraph({
+  snap,
+  showToast,
+  onExport,
+  groupOrder,
+  entityOrder,
+  groupsLabel,
+  toolbar,
+  minimal = false,
+  forceDefaults = ERM_FORCE_DEFAULTS,
+}: Props) {
   const wrapRef = useRef<HTMLDivElement | null>(null)
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const searchRef = useRef<HTMLInputElement | null>(null)
@@ -64,9 +80,10 @@ export default function SelfImprovingErmGraph({ snap, showToast, onExport }: Pro
   const [textFade, setTextFade] = useState(0.35)
   const [colorLinks, setColorLinks] = useState(true)
   const [showArrows, setShowArrows] = useState(true)
-  const [forces, setForces] = useState<ForceParams>({ ...ERM_FORCE_DEFAULTS })
-  const forcesRef = useRef<ForceParams>({ ...ERM_FORCE_DEFAULTS })
+  const [forces, setForces] = useState<ForceParams>({ ...forceDefaults })
+  const forcesRef = useRef<ForceParams>({ ...forceDefaults })
   const [settingsOpen, setSettingsOpen] = useState(true)
+  const [lang, setLang] = useState<ErmLang>('both')
   const [zoomPct, setZoomPct] = useState(100)
   const [theme, setTheme] = useState(resolveGraphTheme)
   const [hoverId, setHoverId] = useState<string | null>(null)
@@ -109,8 +126,8 @@ export default function SelfImprovingErmGraph({ snap, showToast, onExport }: Pro
     | null
   >(null)
 
-  const stateRef = useRef({ theme, hiddenIds, hiddenRels, activeSet, searchHits, hoverId, focusId, sizeFactor, linkWidthFactor, textFade, colorLinks, showArrows })
-  stateRef.current = { theme, hiddenIds, hiddenRels, activeSet, searchHits, hoverId, focusId, sizeFactor, linkWidthFactor, textFade, colorLinks, showArrows }
+  const stateRef = useRef({ theme, hiddenIds, hiddenRels, activeSet, searchHits, hoverId, focusId, sizeFactor, linkWidthFactor, textFade, colorLinks, showArrows, allLabels: minimal })
+  stateRef.current = { theme, hiddenIds, hiddenRels, activeSet, searchHits, hoverId, focusId, sizeFactor, linkWidthFactor, textFade, colorLinks, showArrows, allLabels: minimal }
 
   useEffect(() => {
     const syncTheme = () => setTheme(resolveGraphTheme())
@@ -387,7 +404,7 @@ export default function SelfImprovingErmGraph({ snap, showToast, onExport }: Pro
     fitView(450)
   }
 
-  const runCommand = (cmd: 'stats' | 'recent' | 'forget' | 'export') => {
+  const runCommand = (cmd: string) => {
     setCmdOpen(false)
     if (cmd === 'stats') {
       const s = snap.stats
@@ -506,7 +523,7 @@ export default function SelfImprovingErmGraph({ snap, showToast, onExport }: Pro
                 ) : (
                   <div className="px-2 py-2 text-xs" style={{ color: 'var(--text-tertiary)' }}>无匹配节点</div>
                 )
-              ) : (
+              ) : !minimal ? (
                 <div className="px-1.5 py-1">
                   <div className="text-[10px] mb-1.5" style={{ color: 'var(--text-tertiary)' }}>
                     快捷过滤（支持 key:value 组合查询）：
@@ -528,10 +545,12 @@ export default function SelfImprovingErmGraph({ snap, showToast, onExport }: Pro
                     ))}
                   </div>
                 </div>
-              )}
+              ) : null}
             </div>
           )}
         </div>
+
+        {toolbar}
 
         <div className="relative">
           <button
@@ -553,7 +572,7 @@ export default function SelfImprovingErmGraph({ snap, showToast, onExport }: Pro
                 ['recent', 'what changed recently', '最近纠正'],
                 ['forget', 'forget X', '需确认 · 只读'],
                 ['export', 'export memory', '导出 JSON'],
-              ] as const).map(([key, label, hint]) => (
+              ] as Array<readonly [string, string, string]>).map(([key, label, hint]) => (
                 <button
                   key={key}
                   onClick={() => runCommand(key)}
@@ -650,6 +669,11 @@ export default function SelfImprovingErmGraph({ snap, showToast, onExport }: Pro
           onRelayout={runRelayout}
           onFitView={() => fitView(400)}
           onCollapse={() => setSettingsOpen(false)}
+          groupOrder={groupOrder}
+          entityOrder={entityOrder}
+          groupsLabel={groupsLabel}
+          lang={lang}
+          onLang={setLang}
         />
       )}
 

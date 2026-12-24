@@ -5,7 +5,9 @@ import os from 'os'
 import path from 'path'
 import { loadAllSkills } from './manager'
 
-export type ErmGroup = 'confirmed' | 'pattern' | 'pending' | 'warm' | 'cold' | 'namespace' | 'event'
+export type ErmGroup =
+  | 'confirmed' | 'pattern' | 'pending' | 'warm' | 'cold' | 'namespace' | 'event'
+  | 'material' | 'memory' | 'experience'
 export type ErmEntityType =
   | 'Namespace'
   | 'MemoryItem'
@@ -14,6 +16,9 @@ export type ErmEntityType =
   | 'HeartbeatRun'
   | 'ConsentRecord'
   | 'InstallRequest'
+  | 'SourceDoc' | 'NoteDoc' | 'WikiDoc' | 'SupplementSkill'
+  | 'ScopeDoc' | 'ArchiveDoc' | 'MemorySnapshot'
+  | 'UsageEvent' | 'AuditEvent'
 
 export interface ErmNodeMeta {
   content?: string

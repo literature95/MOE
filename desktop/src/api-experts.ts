@@ -249,11 +249,11 @@ export async function compileExpert(
   return data.expert
 }
 
-/** 按需构建专家：凭角色名 + 职责现场内化；带 missionId 时自动加入该任务协作列表 */
+/** 按需构建专家：仅需角色名即可现场内化；带 missionId 时自动加入该任务协作列表 */
 export async function forgeExpert(
   opts: {
     name: string
-    role: string
+    role?: string
     constraints?: string
     llm?: ExpertLLMRequest
     useLLM?: boolean

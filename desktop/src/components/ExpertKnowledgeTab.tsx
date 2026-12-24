@@ -12,7 +12,7 @@ import {
 } from '../api-experts'
 import ExpertKnowledgePanels from './ExpertKnowledgePanels'
 import ExpertDocInspector, { type KnowledgeSelection } from './ExpertDocInspector'
-import ExpertNativeGraph from './ExpertNativeGraph'
+import ExpertMindGraph from './ExpertMindGraph'
 
 interface Props {
   expert: ExpertInfo
@@ -185,14 +185,12 @@ export default function ExpertKnowledgeTab({ expert, llm, onSaved, setMessage }:
       />
 
       {viewMode === 'graph' ? (
-        <ExpertNativeGraph
-          expert={expert}
-          snap={snap}
-          coreText={snap?.core || expert.prompt}
-          onReload={load}
-          onOpenInList={openInList}
-          setMessage={setMessage}
-        />
+        <div
+          className="rounded-xl border overflow-hidden"
+          style={{ height: 'min(72vh, 720px)', background: 'var(--card-bg)', borderColor: 'var(--border)' }}
+        >
+          <ExpertMindGraph expertId={expert.id} onMessage={setMessage} />
+        </div>
       ) : (
         <div
           className="rounded-xl border overflow-hidden flex min-h-[560px]"

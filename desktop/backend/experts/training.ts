@@ -20,6 +20,7 @@ import {
   type ExpertProfile,
 } from './manager'
 import { getExpertDir, safeExpertId } from './wiki'
+import { ensureMoeFoundation } from './foundation'
 import {
   appendExpertAudit,
   createExpertProposal,
@@ -210,7 +211,7 @@ export function updateExpertData(
       const pre = preflightExpertWrite('MoE.md', { actor, explicitHuman: actor === 'human' })
       if (!pre.ok) throw new Error(`preflight 拒绝：${pre.reason}`)
       const maxChars = clampMaxChars(Math.max(DEFAULT_EXPERT_MAX_CHARS, prompt.length))
-      next.prompt = prompt.slice(0, maxChars)
+      next.prompt = ensureMoeFoundation(prompt.slice(0, maxChars))
       next.version = expert.version + 1
       next.promptNote = 'manual-edit'
       next.history = [

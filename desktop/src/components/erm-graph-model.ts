@@ -9,6 +9,52 @@ export const ERM_GROUPS: Record<ErmGroup, { label: string; color: string; lightC
   cold: { label: 'COLD · Archived', color: '#6e6e6e', lightColor: '#52525b' },
   namespace: { label: 'Namespace', color: '#027aff', lightColor: '#1d4ed8' },
   event: { label: 'Events / Sources', color: '#53dfdd', lightColor: '#0891b2' },
+  material: { label: '教材层', color: '#3ecf7e', lightColor: '#16a34a' },
+  memory: { label: '记忆层', color: '#f0c33c', lightColor: '#ca8a04' },
+  experience: { label: '经历层', color: '#f06a6a', lightColor: '#dc2626' },
+}
+
+export const ERM_GROUP_ZH: Partial<Record<ErmGroup, string>> = {
+  confirmed: 'HOT · 已确认',
+  pattern: 'HOT · 活跃模式',
+  pending: '待确认',
+  warm: 'WARM · 项目/领域',
+  cold: 'COLD · 已归档',
+  namespace: '命名空间',
+  event: '事件 / 来源',
+}
+
+export const ERM_ENTITY_ZH: Record<string, string> = {
+  Namespace: '命名空间',
+  MemoryItem: '记忆条目',
+  CorrectionEvent: '纠正事件',
+  SourceRef: '来源出处',
+  HeartbeatRun: '心跳运行',
+  ConsentRecord: '授权记录',
+  InstallRequest: '安装请求',
+  SourceDoc: '原始教材',
+  NoteDoc: '协作笔记',
+  WikiDoc: '知识页',
+  SupplementSkill: '补充技能',
+  ScopeDoc: '作用域规则',
+  ArchiveDoc: '归档文档',
+  MemorySnapshot: '记忆快照',
+  UsageEvent: '使用事件',
+  AuditEvent: '审计事件',
+}
+
+export function entityLabel(type: string, lang: 'both' | 'zh' | 'en' = 'both'): string {
+  const zh = ERM_ENTITY_ZH[type] || type
+  if (lang === 'zh') return zh
+  if (lang === 'en') return type
+  return zh === type ? type : `${zh} · ${type}`
+}
+
+export function relLabel(kind: string, lang: 'both' | 'zh' | 'en' = 'both'): string {
+  const zh = relStyle(kind).label
+  if (lang === 'zh') return zh
+  if (lang === 'en') return kind
+  return `${zh} · ${kind}`
 }
 
 export const ERM_GROUP_ORDER: ErmGroup[] = [
@@ -19,6 +65,14 @@ export const ERM_GROUP_ORDER: ErmGroup[] = [
   'cold',
   'namespace',
   'event',
+]
+
+export const MIND_GROUP_ORDER: ErmGroup[] = ['material', 'memory', 'experience']
+
+export const MIND_ENTITY_ORDER: ErmEntityType[] = [
+  'SourceDoc', 'NoteDoc', 'WikiDoc', 'SupplementSkill',
+  'Namespace', 'MemoryItem', 'ScopeDoc', 'ArchiveDoc', 'MemorySnapshot',
+  'CorrectionEvent', 'SourceRef', 'HeartbeatRun', 'UsageEvent', 'AuditEvent',
 ]
 
 export function ermGroupColor(group: ErmGroup, dark: boolean): string {
@@ -57,15 +111,18 @@ export function relStyle(kind: string): RelStyle {
   return REL_STYLES[normalizeRelKind(kind)] || FALLBACK_REL
 }
 
-export const ENTITY_TYPE_ORDER: ErmEntityType[] = [
-  'Namespace',
-  'MemoryItem',
-  'CorrectionEvent',
-  'SourceRef',
-  'HeartbeatRun',
-  'ConsentRecord',
-  'InstallRequest',
-]
+export const ENTITY_TYPE_ORDER: ErmEntityType[] = Array.from(
+  new Set<ErmEntityType>([
+    'Namespace',
+    'MemoryItem',
+    'CorrectionEvent',
+    'SourceRef',
+    'HeartbeatRun',
+    'ConsentRecord',
+    'InstallRequest',
+    ...MIND_ENTITY_ORDER,
+  ])
+)
 
 export interface ErmGraphData {
   nodes: ErmNode[]

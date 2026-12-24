@@ -14,11 +14,14 @@ import {
 } from './manager'
 import { writeSource } from './wiki'
 import { appendExpertAudit } from './governance'
+import { ensureMoeFoundation } from './foundation'
+
+const FOUNDATION_CHARS = ensureMoeFoundation('').length
 
 export interface ForgeOptions {
   name: string
-  /** 这位专家要负责什么 / 具备什么能力；可由任务目标派生 */
-  role: string
+  /** 这位专家要负责什么 / 具备什么能力；省略时以 name 作为角色 */
+  role?: string
   /** 补充约束或输出规范 */
   constraints?: string
   llm?: ExpertLLMConfig
@@ -28,10 +31,10 @@ export interface ForgeOptions {
 
 export async function forgeExpert(opts: ForgeOptions): Promise<ExpertProfile> {
   const name = String(opts.name || '').trim()
-  const role = String(opts.role || '').trim()
   if (!name) throw new Error('name required')
-  if (!role) throw new Error('role required')
+  const role = String(opts.role || '').trim() || name
   const maxChars = clampMaxChars(opts.maxChars)
+  const domainMaxChars = Math.max(1000, maxChars - FOUNDATION_CHARS)
   let prompt = ''
   let promptNote = opts.useLLM === false ? 'deterministic-forge' : ''
   if (opts.useLLM !== false && opts.llm?.provider && opts.llm?.model) {
@@ -42,8 +45,8 @@ export async function forgeExpert(opts: ForgeOptions): Promise<ExpertProfile> {
     const user =
       `专家角色：${name}\n职责与能力：${role}\n` +
       (opts.constraints ? `补充约束：${opts.constraints}\n` : '') +
-      `\n请输出内化手册，严格不超过 ${maxChars} 个字符。`
-    prompt = await runExpertLLM(opts.llm, system, user, maxChars)
+      `\n请输出内化手册，严格不超过 ${domainMaxChars} 个字符。`
+    prompt = await runExpertLLM(opts.llm, system, user, domainMaxChars)
     if (prompt) promptNote = 'llm-forge'
   }
   if (!prompt) {
@@ -58,11 +61,12 @@ export async function forgeExpert(opts: ForgeOptions): Promise<ExpertProfile> {
       '- 遇到确实需要账号/密钥/付费/真人拍板时才升级，并写清已试过什么、最小解决步骤。',
     ]
     if (opts.constraints) lines.push('', '## 补充约束', opts.constraints)
-    prompt = stripSkillRouting(lines.join('\n')).slice(0, maxChars)
+    prompt = stripSkillRouting(lines.join('\n')).slice(0, domainMaxChars)
     promptNote = promptNote || 'deterministic-forge'
   }
   prompt = stripSkillRouting(prompt)
-  if (!prompt.trim()) prompt = `# 内化专家：${name}\n\n${role}`.slice(0, maxChars)
+  if (!prompt.trim()) prompt = `# 内化专家：${name}\n\n${role}`.slice(0, domainMaxChars)
+  prompt = ensureMoeFoundation(prompt)
 
   const id = sanitizeExpertId(name)
   const existing = getExpert(id)
