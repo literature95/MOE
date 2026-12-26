@@ -259,7 +259,8 @@ ipcMain.on('menu:popup', (_e, payload: { label: string; dx: number; dy: number }
 })
 
 function createWindow(): void {
-  Menu.setApplicationMenu(null)
+  // 隐藏菜单栏但保留应用菜单：顶栏「编辑/窗口/帮助」弹窗与 Ctrl+C / Ctrl+V / Ctrl+A 快捷键依赖它
+  Menu.setApplicationMenu(buildAppMenu())
   win = new BrowserWindow({
     title: 'MoE',
     icon: path.join(RESOURCES, app.isPackaged ? 'icon.png' : 'resources/icon.png'),
@@ -305,6 +306,28 @@ function createWindow(): void {
   win.webContents.on('render-process-gone', (_e, details) =>
     console.error('[render-gone]', JSON.stringify(details))
   )
+
+  // 右键菜单：选中文字后可复制，输入框内可剪切/粘贴/全选
+  win.webContents.on('context-menu', (_e, params) => {
+    const template: Electron.MenuItemConstructorOptions[] = []
+    if (params.isEditable) {
+      template.push(
+        { role: 'cut', label: '剪切', enabled: params.editFlags.canCut },
+        { role: 'copy', label: '复制', enabled: params.editFlags.canCopy },
+        { role: 'paste', label: '粘贴', enabled: params.editFlags.canPaste },
+        { type: 'separator' },
+        { role: 'selectAll', label: '全选', enabled: params.editFlags.canSelectAll }
+      )
+    } else if (params.selectionText && params.selectionText.trim()) {
+      template.push(
+        { role: 'copy', label: '复制' },
+        { type: 'separator' },
+        { role: 'selectAll', label: '全选' }
+      )
+    }
+    if (!template.length) return
+    Menu.buildFromTemplate(template).popup({ window: win! })
+  })
 
   const isDev = !app.isPackaged
   if (isDev) {

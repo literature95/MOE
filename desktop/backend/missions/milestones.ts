@@ -163,3 +163,78 @@ export function recordManualMilestone(mission: Mission, label: string, stage?: s
   })
   return true
 }
+
+// ===== 里程碑驱动（每个里程碑有独立验收标准，逐级推进而不是死循环轮数） =====
+
+/** 任务是否已有「带验收标准的里程碑」计划（由大模型规划产生） */
+export function hasMilestonePlan(mission: Mission): boolean {
+  return (mission.milestones || []).some((d) => !!d.acceptance && !!d.acceptance.trim())
+}
+
+/** 当前进行中的里程碑：第一个未通过的里程碑；全部通过返回 null */
+export function currentMilestone(mission: Mission): MilestoneDef | null {
+  const defs = mission.milestones || []
+  if (!defs.length) return null
+  return defs.find((d) => d.status !== 'done') || null
+}
+
+export interface MilestoneProgress {
+  total: number
+  done: number
+  current: MilestoneDef | null
+}
+
+export function milestoneProgress(mission: Mission): MilestoneProgress {
+  const defs = mission.milestones || []
+  return {
+    total: defs.length,
+    done: defs.filter((d) => d.status === 'done').length,
+    current: currentMilestone(mission),
+  }
+}
+
+/** 写入/替换里程碑计划：保留已通过项的状态，首个未完成项自动置为 active */
+export function setMilestonePlan(mission: Mission, defs: MilestoneDef[]): MilestoneDef[] {
+  const prev = mission.milestones || []
+  let activated = false
+  const next = defs.map((d) => {
+    const old = prev.find((p) => p.id === d.id)
+    const out: MilestoneDef = { ...d }
+    if (old?.status === 'done') {
+      out.status = 'done'
+      if (old.doneAt) out.doneAt = old.doneAt
+      if (old.evidence) out.evidence = old.evidence
+    } else if (!activated) {
+      out.status = 'active'
+      activated = true
+    } else {
+      out.status = 'pending'
+    }
+    return out
+  })
+  mission.milestones = next
+  return next
+}
+
+/** 里程碑通过验收：标记 done、记录证据与事件，并把下一个 pending 置为 active */
+export function completeMilestone(mission: Mission, id: string, evidence: string): MilestoneDef | null {
+  const defs = mission.milestones || []
+  const target = defs.find((d) => d.id === id)
+  if (!target || target.status === 'done') return null
+  const now = new Date().toISOString()
+  target.status = 'done'
+  target.doneAt = now
+  if (evidence.trim()) target.evidence = evidence.trim().slice(0, 800)
+  const next = defs.find((d) => d.status !== 'done')
+  if (next && next.status !== 'active') next.status = 'active'
+  appendEvent(mission.id, {
+    type: 'milestone',
+    id: target.id,
+    label: target.label,
+    stage: target.stage || '里程碑',
+    kind: target.kind || 'criteria',
+    evidence: target.evidence || '',
+    unit: target.unit || '',
+  })
+  return target
+}

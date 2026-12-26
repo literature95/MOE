@@ -28,13 +28,13 @@ const RUNTIMES: RuntimePreset[] = [
   {
     key: 'ollama',
     name: 'Ollama',
-    tag: '最省事',
-    desc: '一条命令安装，自动管理模型与 GPU。适合日常对话和快速验证。',
+    tag: '最省事 · 推荐',
+    desc: '本机部署默认运行时；自动管理 GPU 与模型，4GB 显存推荐 qwen3.5:4b-q4_K_M。',
     provider: 'ollama',
     baseUrl: 'http://127.0.0.1:11434/v1',
-    model: 'qwen2.5:7b',
-    command: 'ollama pull qwen2.5:7b && ollama serve',
-    note: 'Ollama 自带 /v1 兼容端点，MoE 已内置该 provider。',
+    model: 'qwen3.5:4b-q4_K_M',
+    command: 'ollama pull qwen3.5:4b-q4_K_M && ollama serve',
+    note: '也可在「本机部署」一键完成探测、拉取与切换；自带 /v1 兼容端点。',
   },
   {
     key: 'llamacpp',
@@ -154,7 +154,7 @@ export function ModelGuide({ config, setConfig, section = 'runtime' }: Props) {
         category: 'local',
       })
       setConfig({ models, activeModelId: id })
-      setMessage(`已添加并切换到 ${r.name}（${r.model}）`)
+      setMessage(`已加入模型列表并设为当前使用：${r.name}（${r.model}）`)
     } catch (e) {
       setMessage('添加失败：' + errMsg(e))
     }
@@ -171,7 +171,7 @@ export function ModelGuide({ config, setConfig, section = 'runtime' }: Props) {
       <div>
         <div className="text-xs font-medium">本地运行时</div>
         <div className="text-[10px] mt-1" style={{ color: 'var(--text-tertiary)' }}>
-          模型端点统一走 OpenAI 兼容 /v1。选一个预设「添加为对话模型」，即可在对话里直接使用。
+          模型端点统一走 OpenAI 兼容 /v1。选一个预设「加入模型列表」，即可在模型列表里选用。
         </div>
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-2 mt-2">
           {RUNTIMES.map((r) => (
@@ -189,7 +189,7 @@ export function ModelGuide({ config, setConfig, section = 'runtime' }: Props) {
                   className="ml-auto flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] text-white"
                   style={{ background: 'var(--accent)' }}
                 >
-                  <Plus size={11} /> 添加为对话模型
+                  <Plus size={11} /> 加入模型列表
                 </button>
               </div>
               <div className="text-[10px] leading-relaxed" style={{ color: 'var(--text-tertiary)' }}>

@@ -278,13 +278,10 @@ function condenseDeterministic(
 }
 
 export async function runExpertLLM(
-  llmCfg: ExpertLLMConfig | undefined,
-  system: string,
-  user: string,
-  maxChars: number
+  llmCfg: ExpertLLMConfig | undefined, system: string, user: string, maxChars: number, timeoutMs?: number
 ): Promise<string> {
   if (!llmCfg || !llmCfg.provider || !llmCfg.model) return ''
-  try {
+  const run = async (): Promise<string> => {
     const llm = getLLM({
       provider: llmCfg.provider,
       base_url: llmCfg.base_url,
@@ -294,18 +291,22 @@ export async function runExpertLLM(
       max_tokens: llmCfg.max_tokens ?? Math.min(8192, Math.max(1024, Math.ceil(maxChars * 0.8))),
     })
     let out = ''
-    for await (const evt of llm.astream([
-      { role: 'system', content: system },
-      { role: 'user', content: user },
-    ])) {
+    for await (const evt of llm.astream([{ role: 'system', content: system }, { role: 'user', content: user }])) {
       if (evt.type === 'token') out += evt.content
     }
-    out = out
-      .replace(/^```(?:markdown|md)?\s*\n/i, '')
-      .replace(/\n```\s*$/, '')
-      .trim()
+    out = out.replace(/^```(?:markdown|md)?\s*\n/i, '').replace(/\n```\s*$/, '').trim()
     if (!out) return ''
     return out.length > maxChars ? out.slice(0, maxChars) : out
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    if (!timeoutMs || timeoutMs <= 0) return await run()
+    const timeout = new Promise<string>((resolve) => { timer = setTimeout(() => resolve(''), timeoutMs) })
+    try {
+      return await Promise.race([run(), timeout])
+    } finally {
+      if (timer) clearTimeout(timer)
+    }
   } catch {
     return ''
   }

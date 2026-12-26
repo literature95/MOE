@@ -13,6 +13,9 @@ export default tseslint.config(
     ignores: [
       'dist/**',
       'dist-package/**',
+      'dist-package-*/**',
+      '.eb-cache/**',
+      '.tmp-build/**',
       'node_modules/**',
       'backend/**',
       'skills/**',

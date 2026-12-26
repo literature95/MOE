@@ -2,6 +2,7 @@
 // 直接运行编译产物 dist/tests/verify-tools.js
 import path from 'path'
 import fs from 'fs'
+import os from 'os'
 import {
   setWorkspace,
   ALL_TOOLS,
@@ -508,7 +509,7 @@ async function main(): Promise<void> {
 
   // 16. 阶段 2：git / notebook_edit / screenshot
   console.log('\n[16] 阶段 2 新增工具')
-  const gitDir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'moe-git-'))
+  const gitDir = fs.mkdtempSync(path.join(os.tmpdir(), 'moe-git-'))
   setWorkspace(gitDir)
   const gitInit = await executeToolCall({ name: 'bash', args: { command: 'git init -q' } })
   assert(gitInit[1], 'git init 可执行')
@@ -636,7 +637,7 @@ async function main(): Promise<void> {
   const cronId = cc1.match(/id=(cron-[0-9a-f]+)/)![1]
   const [cl1, cl1Ok] = await call(cronTools[1], {})
   assert(cl1Ok && cl1.includes(cronId), 'cron_list')
-  let executed: string[] = []
+  const executed: string[] = []
   setCronExecutor((job) => executed.push(job.prompt))
   const due1 = scanDueJobs()
   assert(

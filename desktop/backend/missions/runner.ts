@@ -14,15 +14,21 @@ import { buildExpertSkillSupplement } from '../experts/skill-supplement'
 import type { AgentEvent, AgentLoopConfig, PermissionMode, ToolDef, TurnMessage } from '../types'
 import { runWithMission } from './context'
 import { formatGateFailures, runGates, type GatesOutcome } from './gates'
-import { judgeMission } from './judge'
-import { detectMilestones } from './milestones'
+import { judgeMilestone, judgeMission } from './judge'
+import {
+  completeMilestone,
+  currentMilestone,
+  detectMilestones,
+  hasMilestonePlan,
+} from './milestones'
+import { formatVaultBlock, appendJournal } from './memory-vault'
 import { formatChildrenSummary, listChildMissions, maybeWakeParent, pendingChildren } from './subtasks'
 import {
   formatOpenGatesForPrompt,
   formatParentAnswerForPrompt,
   formatPendingAsksForParent,
 } from './coordination'
-import { preflightMission, resolveMissionLLM, type ResolvedLLM } from './llm'
+import { isLocalLLM, preflightMission, resolveMissionLLM, type ResolvedLLM } from './llm'
 import { computeNextRun, initialNextRun } from './next-run'
 import { notifyMission } from './notify'
 import {
@@ -41,7 +47,10 @@ import {
   buildScheduledPrompt,
   formatGateSummaryForJudge,
   formatMemoryBlock,
+  formatMilestoneBlock,
 } from './prompts'
+import { createCompactor, resolveContextWindow } from '../store/compaction'
+import { loadConfig } from '../store/config'
 import { MISSION_CONTRACT_VERSION } from './guide'
 import {
   DEFAULT_SELF_PACE_MAX_MS,
@@ -119,6 +128,14 @@ export function buildMissionSystemPrompt(mission: Mission): string {
   if (hasChildren) blocks.push(COORDINATOR_CONTRACT)
   const memBlock = formatMemoryBlock(mission)
   if (memBlock) blocks.push(memBlock)
+  const msBlock = formatMilestoneBlock(mission)
+  if (msBlock) blocks.push(msBlock)
+  try {
+    const vaultBlock = formatVaultBlock(mission)
+    if (vaultBlock) blocks.push(vaultBlock)
+  } catch (e) {
+    console.warn('[mission] vault inject failed:', (e as Error).message)
+  }
   if (mission.ask && !mission.ask.answeredAt) {
     blocks.push(
       `## 待上级回答的提问\n- ${mission.ask.question}${mission.ask.options.length ? `（选项：${mission.ask.options.join(' / ')}）` : ''}\n回答到达前不要重复提问。`
@@ -197,6 +214,44 @@ export function activateMission(id: string): Mission | null {
   return m
 }
 
+/** 级联暂停子任务：父任务真暂停时，未落定的子任务一起停下并中断在途请求 */
+function cascadePause(id: string, reason: string, depth = 0): void {
+  if (depth > 4) return
+  for (const child of listChildMissions(id)) {
+    if (child.status === 'done' || child.status === 'blocked' || child.status === 'failed') continue
+    const c = loadMission(child.id)
+    if (!c) continue
+    if (c.status === 'paused' && !(c.pausedReason || '').startsWith('父任务暂停')) continue
+    if (c.status !== 'paused') {
+      c.status = 'paused'
+      c.nextRunAt = undefined
+    }
+    c.pausedReason = `父任务暂停：${reason}`.slice(0, 200)
+    saveMission(c)
+    appendEvent(c.id, { type: 'status', status: 'paused', reason: c.pausedReason })
+    const cc = controllers.get(c.id)
+    if (cc) cc.abort()
+    cascadePause(c.id, reason, depth + 1)
+  }
+}
+
+/** 级联恢复被子任务：只恢复因父任务暂停而停下的子任务，不打扰用户单独暂停的子任务 */
+function cascadeResume(id: string, depth = 0): void {
+  if (depth > 4) return
+  for (const child of listChildMissions(id)) {
+    const c = loadMission(child.id)
+    if (!c) continue
+    if (c.status === 'paused' && (c.pausedReason || '').startsWith('父任务暂停')) {
+      c.status = 'active'
+      c.pausedReason = undefined
+      c.nextRunAt = new Date().toISOString()
+      saveMission(c)
+      appendEvent(c.id, { type: 'status', status: 'active', reason: '父任务恢复' })
+    }
+    cascadeResume(c.id, depth + 1)
+  }
+}
+
 export function pauseMission(id: string, reason = 'paused by user'): Mission | null {
   const m = loadMission(id)
   if (!m) return null
@@ -207,6 +262,7 @@ export function pauseMission(id: string, reason = 'paused by user'): Mission | n
   appendEvent(id, { type: 'status', status: 'paused', reason })
   const c = controllers.get(id)
   if (c) c.abort()
+  cascadePause(id, reason)
   return m
 }
 
@@ -219,6 +275,7 @@ export function resumeMission(id: string): Mission | null {
   m.nextRunAt = new Date().toISOString()
   saveMission(m)
   appendEvent(id, { type: 'status', status: 'active', reason: 'resumed' })
+  cascadeResume(id)
   return m
 }
 
@@ -517,6 +574,28 @@ export async function runMissionTurn(id: string, opts: RunMissionOptions = {}): 
     if (asksBlock) promptWithAnswer = `${promptWithAnswer}\n\n${asksBlock}`
   }
 
+  // 上下文压缩：任务链路复用聊天链路的压缩器，避免 16K 上下文被历史撑满截断
+  let contextWindow = resolveContextWindow(llm.provider, llm.model)
+  let maybeCompact: AgentLoopConfig['maybeCompact']
+  try {
+    const cfg = loadConfig() as { contextWindow?: number }
+    const override = typeof cfg.contextWindow === 'number' && cfg.contextWindow > 0 ? cfg.contextWindow : undefined
+    contextWindow = resolveContextWindow(llm.provider, llm.model, override)
+    if (!override && isLocalLLM(llm)) contextWindow = Math.min(contextWindow, 16_384)
+    const compactor = createCompactor({
+      provider: llm.provider,
+      base_url: llm.base_url || '',
+      api_key: llm.api_key || '',
+      model: llm.model,
+      temperature: llm.temperature,
+      contextWindow,
+      workspace: workspace || '',
+    })
+    maybeCompact = (ctx, sig) => compactor.maybeCompact(ctx, sig)
+  } catch (e) {
+    console.warn('[mission] compactor init failed:', (e as Error).message)
+  }
+
   const config: AgentLoopConfig = {
     systemPrompt: buildMissionSystemPrompt(mission),
     messages: [{ role: 'user', content: promptWithAnswer } as TurnMessage],
@@ -528,6 +607,8 @@ export async function runMissionTurn(id: string, opts: RunMissionOptions = {}): 
     temperature: llm.temperature,
     max_tokens: llm.max_tokens,
     maxTurns: 60,
+    contextWindow,
+    maybeCompact,
     beforeToolCall,
   }
 
@@ -647,6 +728,13 @@ export async function runMissionTurn(id: string, opts: RunMissionOptions = {}): 
     console.warn(`[milestone] detect failed ${id}:`, (e as Error).message)
   }
 
+  // 记忆库进展日志：把本轮结果压成一行追加（跨轮长期记忆，自动限长）
+  try {
+    if (finalReply.trim()) appendJournal(id, `第${turnNo}轮：${finalReply.trim().slice(0, 300)}`)
+  } catch (e) {
+    console.warn(`[mission] journal append failed ${id}:`, (e as Error).message)
+  }
+
   // 阻塞型 escalation：工具层已经提出且未解决 → 直接进入 needs_user，跳过验收与 judge
   if (mission.escalation && !mission.escalation.resolvedAt && mission.escalation.blocking) {
     mission.status = 'needs_user'
@@ -730,12 +818,30 @@ export async function runMissionTurn(id: string, opts: RunMissionOptions = {}): 
     return finish({ ran: true, mission })
   }
 
+  // 运行中被暂停（真暂停）：不再执行 gate / judge，直接落 paused
+  if (signal.aborted) {
+    mission.status = 'paused'
+    mission.pausedReason = mission.pausedReason || '运行中被暂停'
+    mission.nextRunAt = undefined
+    saveMission(mission)
+    appendEvent(id, { type: 'status', status: 'paused', reason: mission.pausedReason })
+    return finish({ ran: true, mission })
+  }
+
   // ① 确定性 Gate（先于 judge）
   let gatesOutcome: GatesOutcome | null = null
   if (mission.acceptance.gates.length) {
     gatesOutcome = await runGates(mission, signal)
     for (const r of gatesOutcome.results) appendEvent(id, { type: 'gate', ...r })
     saveMission(mission)
+    if (signal.aborted) {
+      mission.status = 'paused'
+      mission.pausedReason = mission.pausedReason || '运行中被暂停'
+      mission.nextRunAt = undefined
+      saveMission(mission)
+      appendEvent(id, { type: 'status', status: 'paused', reason: mission.pausedReason })
+      return finish({ ran: true, mission })
+    }
     if (gatesOutcome.exhausted) {
       const failed = gatesOutcome.results.find((r) => !r.ok)
       mission.status = 'paused'
@@ -748,8 +854,9 @@ export async function runMissionTurn(id: string, opts: RunMissionOptions = {}): 
     }
   }
 
-  // ② Judge / 确定性结论
+  // ② 判定：有里程碑计划时按「当前里程碑的验收标准」逐级推进；否则走整体 judge
   let verdict: MissionVerdict
+  const gateSummary = formatGateSummaryForJudge(gatesOutcome?.results || [])
   if (gatesOutcome && !gatesOutcome.ok) {
     const failedCmds = gatesOutcome.results.filter((r) => !r.ok).map((r) => r.gateId).join(', ')
     verdict = {
@@ -757,14 +864,45 @@ export async function runMissionTurn(id: string, opts: RunMissionOptions = {}): 
       reason: `验收命令未通过（gate ${failedCmds}），按输出修复后重试`,
       at: new Date().toISOString(),
     }
+  } else if (hasMilestonePlan(mission)) {
+    const cur = currentMilestone(mission)
+    if (!cur) {
+      verdict = { verdict: 'done', reason: '全部里程碑已通过验收', at: new Date().toISOString() }
+    } else {
+      const mv = await judgeMilestone(mission, cur, finalReply, gateSummary, llm, signal)
+      if (signal.aborted) {
+        mission.status = 'paused'
+        mission.pausedReason = mission.pausedReason || '运行中被暂停'
+        mission.nextRunAt = undefined
+        saveMission(mission)
+        appendEvent(id, { type: 'status', status: 'paused', reason: mission.pausedReason })
+        return finish({ ran: true, mission })
+      }
+      if (mv.passed) {
+        const done = completeMilestone(mission, cur.id, mv.evidence || mv.reason)
+        const next = currentMilestone(mission)
+        saveMission(mission)
+        verdict = next
+          ? {
+              verdict: 'continue',
+              reason: `里程碑「${cur.label}」已通过验收（${mv.reason}）。进入下一个里程碑「${next.label}」，先推进它的一小步。`,
+              at: new Date().toISOString(),
+            }
+          : {
+              verdict: 'done',
+              reason: `全部里程碑已通过验收（最后：${done?.label || cur.label}：${mv.reason}）`,
+              at: new Date().toISOString(),
+            }
+      } else {
+        verdict = {
+          verdict: 'continue',
+          reason: `当前里程碑「${cur.label}」未通过验收：${mv.reason}。继续围绕它的验收标准推进一个小步骤。`,
+          at: new Date().toISOString(),
+        }
+      }
+    }
   } else if (mission.acceptance.judge) {
-    verdict = await judgeMission(
-      mission,
-      finalReply,
-      formatGateSummaryForJudge(gatesOutcome?.results || []),
-      llm,
-      signal
-    )
+    verdict = await judgeMission(mission, finalReply, gateSummary, llm, signal)
   } else {
     verdict = {
       verdict: 'done',

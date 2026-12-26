@@ -6,6 +6,7 @@ import ResizeHandle from '../components/ResizeHandle'
 import { ModelTab } from '../components/settings/ModelTab'
 import { OcrTab } from '../components/settings/OcrTab'
 import { ModelGuide } from '../components/models/ModelGuide'
+import { LocalDeploy } from '../components/models/LocalDeploy'
 
 interface Props {
   config: AppConfig
@@ -13,10 +14,11 @@ interface Props {
   visible: boolean
 }
 
-type Section = 'chat' | 'runtime' | 'ocr' | 'guide'
+type Section = 'deploy' | 'chat' | 'runtime' | 'ocr' | 'guide'
 
 const SECTIONS: Array<{ key: Section; label: string; hint: string }> = [
-  { key: 'chat', label: '对话模型', hint: 'API Key / 模型列表' },
+  { key: 'chat', label: '模型列表', hint: '本机 + API 统一列表' },
+  { key: 'deploy', label: '本机部署', hint: '硬件探测 / 一键部署' },
   { key: 'runtime', label: '本地运行时', hint: 'Ollama / llama.cpp' },
   { key: 'ocr', label: 'OCR 识别', hint: 'Xiaomi-OCR-0' },
   { key: 'guide', label: '选型指南', hint: '量化 / Embedding' },
@@ -47,7 +49,7 @@ export default function ModelPage({ config, setConfig, visible }: Props) {
         >
           <div className="text-sm font-medium">模型中心</div>
           <div className="text-[10px] mt-1 truncate" style={{ color: 'var(--text-tertiary)' }}>
-            {active ? `${active.label} · ${active.model}` : '尚未配置对话模型'}
+            {active ? `当前使用：${active.label} · ${active.model}` : '尚未配置模型'}
           </div>
         </div>
         <div className="flex-1 overflow-y-auto p-2 space-y-1">
@@ -91,7 +93,8 @@ export default function ModelPage({ config, setConfig, visible }: Props) {
             <div className="text-[11px] mt-1" style={{ color: 'var(--text-tertiary)' }}>
               {
                 {
-                  chat: '添加并管理对话模型，配置会使用同一套模型列表在对话里切换。',
+                  deploy: '探测本机 GPU / 内存，按硬件推荐模型并一键完成本地部署；部署完成后自动加入模型列表。',
+                  chat: '本机部署的模型与 API 添加的模型都在这一份列表里，点选哪个就使用哪个。',
                   runtime: '一键写入本地运行时配置，或复制启动命令自行部署。',
                   ocr: 'Xiaomi-OCR-0 本地识别：图片只在本地处理，不上传云端。',
                   guide: '量化文件怎么选、Embedding 模型怎么挑，集中在这里查阅。',
@@ -99,6 +102,7 @@ export default function ModelPage({ config, setConfig, visible }: Props) {
               }
             </div>
           </div>
+          {section === 'deploy' && <LocalDeploy config={config} setConfig={setConfig} />}
           {section === 'chat' && <ModelTab config={config} setConfig={setConfig} />}
           {section === 'runtime' && (
             <ModelGuide config={config} setConfig={setConfig} section="runtime" />

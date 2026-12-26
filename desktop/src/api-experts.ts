@@ -281,6 +281,49 @@ export async function forgeExpert(
   return { expert: data.expert, mission: data.mission }
 }
 
+export interface LearnFolderResult {
+  folder: string
+  folderName: string
+  files: number
+  added: number
+  reused: number
+  chars: number
+  sources: string[]
+  notes: number
+  usedLLM: boolean
+}
+export interface LearnFolderPreview {
+  folder: string
+  folderName: string
+  files: string[]
+}
+
+/** 给已有专家喂一个本地 skill 文件夹：教材原文落 sources/，可选生成学习笔记草稿 */
+export async function learnExpertFolder(opts: {
+  expertId: string
+  folder: string
+  llm?: ExpertLLMRequest
+  useLLM?: boolean
+  preview?: boolean
+}): Promise<{ result?: LearnFolderResult; preview?: LearnFolderPreview }> {
+  const data = await request<{
+    ok?: boolean
+    result?: LearnFolderResult
+    preview?: LearnFolderPreview
+    error?: string
+  }>('POST', '/api/experts/learn-folder', {
+    body: {
+      expert_id: opts.expertId,
+      folder: opts.folder,
+      llm: opts.llm,
+      use_llm: opts.useLLM,
+      preview: opts.preview,
+    },
+  })
+  if (!data.ok) throw new Error(data.error || '内化学习失败')
+  return { result: data.result, preview: data.preview }
+}
+
 export async function refineExpert(
   expertId: string,
   opts: { llm: ExpertLLMRequest; sessionId?: string; notes?: string; maxChars?: number }

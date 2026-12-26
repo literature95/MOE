@@ -9,6 +9,7 @@ import {
 } from '../../api'
 import { type AppConfig, getActiveModel } from '../../store'
 import { upsertModelGroup } from '../../utils/modelConfig'
+import { formatModelName } from '../../utils/modelName'
 
 export interface ModelTabProps {
   config: AppConfig
@@ -260,13 +261,13 @@ export function ModelTab({ config, setConfig }: ModelTabProps) {
         </div>
       )}
 
-      {/* 已添加模型列表 */}
+      {/* 统一模型列表：本机部署 + API 添加 */}
       <div className="text-xs font-medium mt-2" style={{ color: 'var(--text-tertiary)' }}>
-        已添加的模型
+        模型列表（本机部署 + API）
       </div>
       {config.models.length === 0 ? (
         <div className="text-xs" style={{ color: 'var(--text-tertiary)' }}>
-          暂无已配置的模型，选择上方提供商后填写 API Key 添加
+          暂无模型：可在「本机部署」一键部署，或在上方选择提供商填写 API Key 添加。
         </div>
       ) : (
         <div className="space-y-1">
@@ -297,7 +298,20 @@ export function ModelTab({ config, setConfig }: ModelTabProps) {
                     }
                   }}
                 >
-                  <div className="text-xs font-medium truncate">{m.model}</div>
+                  <div className="text-xs font-medium truncate">
+                    {formatModelName(m.model)}
+                    {m.category === 'local' && (
+                      <span
+                        className="ml-1.5 text-[10px] px-1 rounded align-middle"
+                        style={{
+                          background: active ? '#ffffff33' : 'var(--bg-secondary)',
+                          color: active ? '#fff' : 'var(--text-tertiary)',
+                        }}
+                      >
+                        本机
+                      </span>
+                    )}
+                  </div>
                   <div className="text-[10px] opacity-70">
                     {m.label}
                     {m.models && m.models.length > 0 ? ` · ${m.models.length} 个模型` : ''}

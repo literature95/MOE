@@ -13,7 +13,6 @@ import {
   relStyle,
 } from './erm-graph-model'
 
-export type ErmLang = 'both' | 'zh' | 'en'
 
 const panelStyle: React.CSSProperties = {
   background: 'var(--card-bg)',
@@ -260,9 +259,7 @@ export function ErmSettingsPanel({
   onCollapse,
   groupOrder = ERM_GROUP_ORDER,
   entityOrder = ENTITY_TYPE_ORDER,
-  groupsLabel = 'Groups · Tier / Status',
-  lang = 'both',
-  onLang,
+  groupsLabel = '分组 · 层级 / 状态',
 }: {
   nodes: ErmNode[]
   hiddenGroups: Set<ErmGroup>
@@ -290,10 +287,8 @@ export function ErmSettingsPanel({
   groupOrder?: ErmGroup[]
   entityOrder?: string[]
   groupsLabel?: string
-  lang?: ErmLang
-  onLang?: (v: ErmLang) => void
 }) {
-  const bi = (zh: string, en: string) => (lang === 'zh' ? zh : lang === 'en' ? en : `${zh} · ${en}`)
+  const bi = (zh: string) => zh
   const dark = document.documentElement.classList.contains('dark')
   const groupCounts = new Map<string, number>()
   const entityCounts = new Map<string, number>()
@@ -311,24 +306,7 @@ export function ErmSettingsPanel({
       style={panelStyle}
     >
       <div className="flex items-center justify-between px-3.5 h-11 shrink-0 border-b gap-1" style={{ borderColor: 'var(--border)' }}>
-        <span className="text-[13px] font-medium truncate">{bi('图谱设置', 'Graph settings')}</span>
-        {onLang && (
-          <div className="flex items-center gap-0.5 shrink-0 rounded border p-0.5" style={{ borderColor: 'var(--border)' }}>
-            {([['both', '中英'], ['zh', '中'], ['en', 'EN']] as const).map(([id, text]) => (
-              <button
-                key={id}
-                onClick={() => onLang(id)}
-                className="px-1 py-0.5 rounded text-[10px] cursor-pointer"
-                style={{
-                  background: lang === id ? 'var(--accent)' : 'transparent',
-                  color: lang === id ? '#fff' : 'var(--text-tertiary)',
-                }}
-              >
-                {text}
-              </button>
-            ))}
-          </div>
-        )}
+        <span className="text-[13px] font-medium truncate">{'图谱设置'}</span>
         <button
           onClick={onCollapse}
           title="收起侧栏"
@@ -343,7 +321,7 @@ export function ErmSettingsPanel({
       <div className="flex-1 overflow-y-auto px-3 py-3 space-y-4">
         <div>
           <div className="text-[10.5px] uppercase tracking-wider mb-1.5 font-medium" style={labelColor}>
-            {lang === 'en' ? groupsLabel : bi('分组', 'Groups')}
+            {groupsLabel}
           </div>
           <div className="space-y-0.5">
             {groupOrder.map((g) => (
@@ -352,7 +330,7 @@ export function ErmSettingsPanel({
                 label={(() => {
                   const zh = ERM_GROUP_ZH[g]
                   const en = ERM_GROUPS[g].label
-                  return zh && zh !== en ? bi(zh, en) : en
+                  return zh || en
                 })()}
                 dot={ermGroupColor(g, dark)}
                 count={groupCounts.get(g) || 0}
@@ -365,13 +343,13 @@ export function ErmSettingsPanel({
 
         <div>
           <div className="text-[10.5px] uppercase tracking-wider mb-1.5 font-medium" style={labelColor}>
-            {bi('实体类型', 'Entities · Type')}
+            {'实体类型'}
           </div>
           <div className="space-y-0.5">
             {entityOrder.filter((t) => (entityCounts.get(t) || 0) > 0).map((t) => (
               <CheckRow
                 key={t}
-                label={entityLabel(t, lang)}
+                label={entityLabel(t, 'zh')}
                 count={entityCounts.get(t) || 0}
                 checked={!hiddenEntities.has(t)}
                 onChange={() => onToggleEntity(t)}
@@ -382,7 +360,7 @@ export function ErmSettingsPanel({
 
         <div>
           <div className="text-[10.5px] uppercase tracking-wider mb-1.5 font-medium" style={labelColor}>
-            {bi('边关系', 'Relations')}（{relCounts.size} {bi('种', 'kinds')}）
+            {'边关系'}（{relCounts.size} {'种'}）
           </div>
           <div className="space-y-0.5">
             {relKinds.map((k) => {
@@ -398,7 +376,7 @@ export function ErmSettingsPanel({
                   <input type="checkbox" checked={checked} onChange={() => onToggleRel(k)} className="w-3 h-3 accent-[var(--accent)]" />
                   <span className="w-5 h-0 shrink-0 border-t-2" style={{ borderColor: rs.color, borderTopStyle: rs.dash.length ? 'dashed' : 'solid' }} />
                   <span className="flex-1 min-w-0 truncate text-[11px]" style={{ color: 'var(--text)' }}>
-                    {relLabel(k, lang)}
+                    {relLabel(k, 'zh')}
                   </span>
                   <span className="text-[10px] tabular-nums" style={labelColor}>{relCounts.get(k) || 0}</span>
                 </label>
@@ -408,22 +386,22 @@ export function ErmSettingsPanel({
         </div>
 
         <div>
-          <div className="text-[10.5px] uppercase tracking-wider mb-1.5 font-medium" style={labelColor}>{bi('显示', 'Display')}</div>
-          <SliderRow label={bi('节点大小', 'Node size')} value={sizeFactor} min={0.5} max={2} step={0.05} onChange={onSizeFactor} format={(v) => `${Math.round(v * 100)}%`} />
-          <SliderRow label={bi('连线宽度', 'Link width')} value={linkWidthFactor} min={0.3} max={2.5} step={0.05} onChange={onLinkWidthFactor} format={(v) => `${Math.round(v * 100)}%`} />
-          <SliderRow label={bi('文字淡出阈值', 'Text fade threshold')} value={textFade} min={0} max={1} step={0.05} onChange={onTextFade} format={(v) => v.toFixed(2)} />
+          <div className="text-[10.5px] uppercase tracking-wider mb-1.5 font-medium" style={labelColor}>{'显示'}</div>
+          <SliderRow label={'节点大小'} value={sizeFactor} min={0.5} max={2} step={0.05} onChange={onSizeFactor} format={(v) => `${Math.round(v * 100)}%`} />
+          <SliderRow label={'连线宽度'} value={linkWidthFactor} min={0.3} max={2.5} step={0.05} onChange={onLinkWidthFactor} format={(v) => `${Math.round(v * 100)}%`} />
+          <SliderRow label={'文字淡出阈值'} value={textFade} min={0} max={1} step={0.05} onChange={onTextFade} format={(v) => v.toFixed(2)} />
           <div className="mt-1 space-y-0.5">
-            <CheckRow label={bi('按关系类型着色连线', 'Color links by relation')} checked={colorLinks} onChange={() => onColorLinks(!colorLinks)} />
-            <CheckRow label={bi('显示方向箭头', 'Show arrows')} checked={showArrows} onChange={() => onShowArrows(!showArrows)} />
+            <CheckRow label={'按关系类型着色连线'} checked={colorLinks} onChange={() => onColorLinks(!colorLinks)} />
+            <CheckRow label={'显示方向箭头'} checked={showArrows} onChange={() => onShowArrows(!showArrows)} />
           </div>
         </div>
 
         <div>
-          <div className="text-[10.5px] uppercase tracking-wider mb-1.5 font-medium" style={labelColor}>{bi('力学', 'Forces')}</div>
-          <SliderRow label={bi('中心力', 'Center force')} value={forces.centerForce} min={0} max={0.25} step={0.005} onChange={(v) => onForce('centerForce', v)} format={(v) => v.toFixed(3)} />
-          <SliderRow label={bi('斥力', 'Repel force')} value={forces.repelForce} min={50} max={600} step={10} onChange={(v) => onForce('repelForce', v)} format={(v) => `-${v}`} />
-          <SliderRow label={bi('连线力', 'Link force')} value={forces.linkForce} min={0.2} max={2} step={0.1} onChange={(v) => onForce('linkForce', v)} format={(v) => v.toFixed(1)} />
-          <SliderRow label={bi('连线距离', 'Link distance')} value={forces.linkDistance} min={20} max={200} step={2} onChange={(v) => onForce('linkDistance', v)} />
+          <div className="text-[10.5px] uppercase tracking-wider mb-1.5 font-medium" style={labelColor}>{'力学'}</div>
+          <SliderRow label={'中心力'} value={forces.centerForce} min={0} max={0.25} step={0.005} onChange={(v) => onForce('centerForce', v)} format={(v) => v.toFixed(3)} />
+          <SliderRow label={'斥力'} value={forces.repelForce} min={50} max={600} step={10} onChange={(v) => onForce('repelForce', v)} format={(v) => `-${v}`} />
+          <SliderRow label={'连线力'} value={forces.linkForce} min={0.2} max={2} step={0.1} onChange={(v) => onForce('linkForce', v)} format={(v) => v.toFixed(1)} />
+          <SliderRow label={'连线距离'} value={forces.linkDistance} min={20} max={200} step={2} onChange={(v) => onForce('linkDistance', v)} />
           <div className="flex gap-2 mt-3">
             <button
               onClick={onRelayout}

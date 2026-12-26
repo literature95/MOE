@@ -16,6 +16,36 @@ process.env.ELECTRON_BUILDER_BINARIES_MIRROR =
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
+// 本地构建缓存 / 本地 Electron 运行时：存在时自动复用，避免 GitHub 下载与
+// 系统临时目录权限受限（尤其是受限沙箱环境下的子进程写入/删除）。
+const localCache = path.join(root, '.eb-cache')
+if (!process.env.ELECTRON_BUILDER_CACHE && fs.existsSync(localCache)) {
+  process.env.ELECTRON_BUILDER_CACHE = localCache
+}
+const localTmp = path.join(localCache, 'tmp')
+if (fs.existsSync(localTmp)) {
+  process.env.TEMP = localTmp
+  process.env.TMP = localTmp
+}
+const localElectronDist = path.join(root, 'node_modules', 'electron', 'dist')
+if (!process.env.MOE_ELECTRON_DIST && fs.existsSync(path.join(localElectronDist, 'electron.exe'))) {
+  process.env.MOE_ELECTRON_DIST = localElectronDist
+}
+
+// 清理历史打包归档目录 dist-package-old-*（旧包被占用时手工归档留下的副本），避免持续堆积
+try {
+  for (const name of fs.readdirSync(root)) {
+    if (!/^dist-package-old-/.test(name)) continue
+    try {
+      fs.rmSync(path.join(root, name), { recursive: true, force: true })
+    } catch {
+      /* 仍被占用则跳过，下次打包再清 */
+    }
+  }
+} catch {
+  /* 忽略清理失败 */
+}
+
 function ensureSigningCert() {
   if (process.env.CSC_LINK || process.env.WIN_CSC_LINK) {
     console.log('[dist-win] using CSC_LINK (external code-signing certificate)')

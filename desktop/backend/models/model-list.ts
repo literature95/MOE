@@ -53,11 +53,20 @@ const TOKEN_CASE: Record<string, string> = {
   code: 'Code',
 }
 
-/** 由模型 id 生成友好的显示名，如 deepseek-v4.1-flash → DeepSeek V4.1 Flash */
-export function prettifyModelName(id: string): string {
+/** 本地 GGUF（llama.cpp 等）常把完整文件路径作为模型 id 返回，收敛为文件名 */
+export function normalizeModelId(id: string): string {
   const raw = id.trim()
   if (!raw) return ''
-  const base = raw.split('/').pop() || raw
+  if (/^[a-zA-Z]:[\\/]/.test(raw) || raw.includes('\\') || /\.gguf$/i.test(raw)) {
+    return raw.split(/[\\/]/).pop() || raw
+  }
+  return raw
+}
+
+/** 由模型 id 生成友好的显示名，如 deepseek-v4.1-flash → DeepSeek V4.1 Flash */
+export function prettifyModelName(id: string): string {
+  const base = normalizeModelId(id).replace(/\.gguf$/i, '')
+  if (!base) return ''
   const tokens = base.split(/[-_\s]+/).filter(Boolean)
   const out: string[] = []
   for (const tok of tokens) {
@@ -98,13 +107,13 @@ function extractModelItems(body: unknown): unknown[] {
 
 function normalizeModelItem(item: unknown): ProviderModelOption | null {
   if (typeof item === 'string') {
-    const id = item.trim()
+    const id = normalizeModelId(item)
     return id ? { id, name: prettifyModelName(id) } : null
   }
   if (item && typeof item === 'object') {
     const o = item as Record<string, unknown>
     const idRaw = o.id ?? o.model ?? o.name
-    const id = typeof idRaw === 'string' ? idRaw.trim() : ''
+    const id = typeof idRaw === 'string' ? normalizeModelId(idRaw) : ''
     if (!id) return null
     const nameRaw = o.display_name ?? o.displayName ?? (o.id ? o.name : undefined)
     const name = typeof nameRaw === 'string' && nameRaw.trim() ? nameRaw.trim() : prettifyModelName(id)

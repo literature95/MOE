@@ -21,6 +21,19 @@ import { listProviders } from './models/providers'
 import { getUsage } from './models/usage'
 import { readTimings, summarizeTimings, formatReplay, clearTimings } from './timing'
 import { fetchProviderModels } from './models/model-list'
+import {
+  deployLocalModel,
+  getLocalRuntimeStatus,
+  getOllamaInstallCommand,
+  probeHardware,
+  recommendLocalModels,
+  stopManagedOllama,
+} from './models/local-deploy'
+import {
+  getPortableRuntimeStatus,
+  startPortableServer,
+  stopPortableServer,
+} from './models/portable-deploy'
 import { getLLM } from './models/llm'
 import { loadAllSkills } from './skills/manager'
 import { buildSelfImprovingErm } from './skills/self-improving-erm'
@@ -35,6 +48,7 @@ import {
   setExpertCases,
 } from './experts/manager'
 import { forgeExpert } from './experts/forge'
+import { learnFolder, previewFolder } from './experts/learn-folder'
 import { handleExpertLayerRoutes } from './experts/layer-routes'
 import {
   expertAgentType,
@@ -312,6 +326,48 @@ async function dispatch(req: DispatchRequest): Promise<DispatchResult> {
     }
   }
 
+  // 本机模型部署：硬件画像 + 可部署模型推荐 + Ollama 一键部署
+  if (p === '/api/local-model/probe' && method === 'GET') {
+    try {
+      const hardware = probeHardware()
+      return {
+        status: 200,
+        data: {
+          ok: true,
+          hardware,
+          models: recommendLocalModels(hardware),
+          runtime: await getLocalRuntimeStatus(),
+          installCommand: getOllamaInstallCommand(),
+        },
+      }
+    } catch (e) {
+      return { status: 200, data: { ok: false, error: e instanceof Error ? e.message : String(e) } }
+    }
+  }
+  if (p === '/api/local-model/status' && method === 'GET') {
+    return { status: 200, data: { ok: true, runtime: await getLocalRuntimeStatus() } }
+  }
+  if (p === '/api/local-model/deploy' && method === 'POST') {
+    const b = (body || {}) as { model?: string }
+    const tag = typeof b.model === 'string' ? b.model.trim() : ''
+    const r = await deployLocalModel(tag)
+    return { status: r.ok ? 200 : 400, data: r }
+  }
+  if (p === '/api/local-model/stop' && method === 'POST') {
+    return { status: 200, data: stopManagedOllama() }
+  }
+  if (p === '/api/portable-model/probe' && method === 'GET') {
+    return { status: 200, data: { ok: true, runtime: await getPortableRuntimeStatus() } }
+  }
+  if (p === '/api/portable-model/start' && method === 'POST') {
+    const b = (body || {}) as { model?: string; mmproj?: string; context?: number }
+    const r = await startPortableServer(b)
+    return { status: r.ok ? 200 : 400, data: r }
+  }
+  if (p === '/api/portable-model/stop' && method === 'POST') {
+    return { status: 200, data: stopPortableServer() }
+  }
+
   // self-improving 技能 · ERM 只读投影（审计查询，绝不写入记忆文件）
   if (p === '/api/skills/self-improving/erm' && method === 'GET') {
     try {
@@ -526,6 +582,30 @@ async function dispatch(req: DispatchRequest): Promise<DispatchResult> {
         if (m) mission = updateMission(m.id, { expertIds: normalizeExpertIds([...(m.expertIds || [])], expert.id) })
       }
       return { status: 200, data: { ok: true, expert, mission } }
+    } catch (e) {
+      return { status: 200, data: { ok: false, error: String((e as Error).message || e) } }
+    }
+  }
+  // 给已有专家喂一个本地 skill 文件夹：教材原文落 sources/，可选生成 notes 草稿，不改 MoE.md
+  if (p === '/api/experts/learn-folder' && method === 'POST') {
+    const b = (body || {}) as {
+      expert_id?: string
+      folder?: string
+      llm?: ExpertLLMConfig
+      use_llm?: boolean
+      preview?: boolean
+    }
+    try {
+      if (b.preview) {
+        return { status: 200, data: { ok: true, preview: previewFolder(String(b.folder || '')) } }
+      }
+      const result = await learnFolder({
+        expertId: String(b.expert_id || ''),
+        folder: String(b.folder || ''),
+        llm: b.llm,
+        useLLM: b.use_llm !== false,
+      })
+      return { status: 200, data: { ok: true, result } }
     } catch (e) {
       return { status: 200, data: { ok: false, error: String((e as Error).message || e) } }
     }
@@ -1303,6 +1383,10 @@ async function dispatch(req: DispatchRequest): Promise<DispatchResult> {
   if (p === '/api/missions' && method === 'POST') {
     const b = (body || {}) as Record<string, unknown>
     try {
+      const workspace = String(b.workspace || '').trim()
+      if (!workspace) {
+        return { status: 200, data: { ok: false, error: '工作区必填：请指定任务工作区绝对路径' } }
+      }
       const m = createMission({
         objective: String(b.objective || ''),
         title: b.title ? String(b.title) : undefined,
@@ -1316,7 +1400,7 @@ async function dispatch(req: DispatchRequest): Promise<DispatchResult> {
         schedule: b.schedule,
         budget: b.budget,
         permissionTier: b.permission_tier ?? b.permissionTier,
-        workspace: b.workspace ? String(b.workspace) : undefined,
+        workspace,
         llm: (b.llm as MissionLLM | undefined) || undefined,
         subgoals: Array.isArray(b.subgoals) ? b.subgoals.map(String) : undefined,
         milestones: b.milestones,

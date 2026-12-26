@@ -8,7 +8,6 @@ import {
   Plus,
   RefreshCw,
   Send,
-  Sparkles,
   Trash2,
   XCircle,
 } from 'lucide-react'
@@ -17,7 +16,6 @@ import {
   activateMission,
   createMission,
   deleteMission,
-  draftMissionContract,
   fetchExperts,
   fetchMission,
   fetchMissionInbox,
@@ -28,7 +26,6 @@ import {
   runMissionNow,
   type ExpertInfo,
   type Mission,
-  type MissionAcceptance,
   type MissionEvent,
   type MissionInboxItem,
   type MissionLLMRequest,
@@ -288,43 +285,17 @@ const INPUT_CLS = 'w-full px-3 py-2 rounded-lg text-sm outline-none focus:border
 
 interface DraftForm {
   objective: string
-  title: string
   expertId: string
   expertIds: string[]
   workspace: string
-  tier: 'readonly' | 'workspace' | 'full'
-  scheduleKind: 'once' | 'self-paced' | 'interval' | 'cron'
-  everyMinutes: string
-  cron: string
-  maxTurns: string
-  outcome: string
-  verification: string
-  constraints: string
-  boundaries: string
-  stopWhen: string
-  gatesText: string
-  judge: boolean
 }
 
 function initialForm(workspace: string): DraftForm {
   return {
     objective: '',
-    title: '',
     expertId: '',
     expertIds: [],
     workspace: workspace || '',
-    tier: 'workspace',
-    scheduleKind: 'once',
-    everyMinutes: '60',
-    cron: '0 9 * * *',
-    maxTurns: '100',
-    outcome: '',
-    verification: '',
-    constraints: '',
-    boundaries: '',
-    stopWhen: '',
-    gatesText: '',
-    judge: true,
   }
 }
 
@@ -344,8 +315,6 @@ export default function ExpertPage({ config, visible }: Props) {
   const [answer, setAnswer] = useState('')
   const [wizardOpen, setWizardOpen] = useState(false)
   const [form, setForm] = useState<DraftForm>(() => initialForm(config.workspace || ''))
-  const [drafting, setDrafting] = useState(false)
-  const [draftHint, setDraftHint] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [formError, setFormError] = useState<string | null>(null)
   const [serviceStatus, setServiceStatus] = useState<ServiceStatus | null>(null)
@@ -470,7 +439,6 @@ export default function ExpertPage({ config, visible }: Props) {
 
   const openWizard = () => {
     setForm(initialForm(config.workspace || ''))
-    setDraftHint('')
     setFormError(null)
     setWizardOpen(true)
   }
@@ -481,82 +449,26 @@ export default function ExpertPage({ config, visible }: Props) {
     return { provider: m.provider, base_url: m.baseUrl, api_key: m.apiKey, model: m.model }
   }
 
-  const handleDraftContract = async () => {
-    const objective = form.objective.trim()
-    if (!objective) {
-      setFormError('先写一句目标，再让 AI 补全验收标准')
-      return
-    }
-    setDrafting(true)
-    setFormError(null)
-    try {
-      const r = await draftMissionContract(objective, {
-        workspace: form.workspace.trim() || undefined,
-        llm: activeLlm(),
-      })
-      const c: MissionAcceptance = r.contract
-      setForm((f) => ({
-        ...f,
-        outcome: c.outcome || f.outcome,
-        verification: c.verification || '',
-        constraints: c.constraints || '',
-        boundaries: c.boundaries || '',
-        stopWhen: c.stopWhen || '',
-        gatesText: (c.gates || []).map((g) => g.command).join('\n'),
-        judge: c.judge !== false,
-      }))
-      setDraftHint(
-        r.drafted ? '已根据目标生成验收标准，可直接修改' : '未调用到模型，已填入默认验收标准'
-      )
-    } catch (e) {
-      setFormError(errMsg(e))
-    } finally {
-      setDrafting(false)
-    }
-  }
-
   const handleCreate = async (startNow: boolean) => {
     const objective = form.objective.trim()
     if (!objective) {
       setFormError('目标必填：一句话说清要达成什么')
       return
     }
+    const workspace = form.workspace.trim()
+    if (!workspace) {
+      setFormError('工作区必填：请填写任务工作区的绝对路径')
+      return
+    }
     setSubmitting(true)
     setFormError(null)
     try {
-      const gates = form.gatesText
-        .split('\n')
-        .map((l) => l.trim())
-        .filter(Boolean)
-      const schedule: MissionSchedule =
-        form.scheduleKind === 'interval'
-          ? {
-              kind: 'interval',
-              everyMs: Math.max(1000, Math.round((Number(form.everyMinutes) || 60) * 60_000)),
-            }
-          : form.scheduleKind === 'cron'
-            ? { kind: 'cron', cron: form.cron.trim() || '0 9 * * *' }
-            : form.scheduleKind === 'self-paced'
-              ? { kind: 'self-paced' }
-              : { kind: 'once' }
+      // 只提交「目标 + 专家 + 工作区」；里程碑、验收标准、推进方式、权限档位由大模型在任务中自行决定
       const created = await createMission({
         objective,
-        title: form.title.trim() || undefined,
         expert_id: form.expertId || undefined,
         expert_ids: form.expertIds.length ? form.expertIds : undefined,
-        workspace: form.workspace.trim() || undefined,
-        permission_tier: form.tier,
-        schedule,
-        budget: { maxTurns: Math.max(1, Number(form.maxTurns) || 100) },
-        acceptance: {
-          outcome: form.outcome.trim() || objective,
-          verification: form.verification.trim(),
-          constraints: form.constraints.trim() || undefined,
-          boundaries: form.boundaries.trim() || undefined,
-          stopWhen: form.stopWhen.trim() || undefined,
-          gates,
-          judge: form.judge,
-        },
+        workspace,
         llm: activeLlm(),
       })
       setWizardOpen(false)
@@ -862,279 +774,41 @@ export default function ExpertPage({ config, visible }: Props) {
                 <textarea
                   value={form.objective}
                   onChange={(e) => setF('objective', e.target.value)}
-                  rows={2}
-                  placeholder="例：调研 2026 年国内桌面 AI 助手竞品，产出对比报告 output/report.md"
+                  rows={3}
+                  placeholder="例：写一本 20 万字的长篇小说，日积月累逐章完成"
                   className={INPUT_CLS}
                   style={INPUT_STYLE}
                 />
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label
-                    className="block text-xs mb-1.5"
-                    style={{ color: 'var(--text-secondary)' }}
-                  >
-                    标题（可选）
-                  </label>
-                  <input
-                    value={form.title}
-                    onChange={(e) => setF('title', e.target.value)}
-                    placeholder="缺省取目标前 40 字"
-                    className={INPUT_CLS}
-                    style={INPUT_STYLE}
-                  />
-                </div>
-                <div>
-                  <label
-                    className="block text-xs mb-1.5"
-                    style={{ color: 'var(--text-secondary)' }}
-                  >
-                    协作专家
-                  </label>
-                  <TaskExpertPicker
-                    experts={experts}
-                    value={form.expertIds}
-                    onChange={(ids) => setF('expertIds', ids)}
-                    llm={activeLlm()}
-                    onForged={(ex) => {
-                      setExperts((prev) => (prev.some((e) => e.id === ex.id) ? prev : [ex, ...prev]))
-                    }}
-                  />
-                </div>
               </div>
 
               <div>
                 <label className="block text-xs mb-1.5" style={{ color: 'var(--text-secondary)' }}>
-                  工作区目录
+                  专家
+                </label>
+                <TaskExpertPicker
+                  experts={experts}
+                  value={form.expertIds}
+                  onChange={(ids) => setF('expertIds', ids)}
+                  llm={activeLlm()}
+                  onForged={(ex) => {
+                    setExperts((prev) => (prev.some((e) => e.id === ex.id) ? prev : [ex, ...prev]))
+                  }}
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs mb-1.5" style={{ color: 'var(--text-secondary)' }}>
+                  工作区目录（绝对路径）*
                 </label>
                 <input
                   value={form.workspace}
                   onChange={(e) => setF('workspace', e.target.value)}
-                  placeholder="留空则仅用非文件类工具"
+                  placeholder="例：C://Users//me//OneDrive//桌面//我的小说"
                   className={INPUT_CLS}
                   style={INPUT_STYLE}
                 />
-              </div>
-
-              {/* 验收合同 */}
-              <div
-                className="rounded-xl p-3 space-y-3"
-                style={{ background: 'var(--bg-secondary)' }}
-              >
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-medium">验收标准（怎么算达成）</span>
-                  <button
-                    onClick={() => void handleDraftContract()}
-                    disabled={drafting}
-                    className="flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs"
-                    style={{
-                      background: 'var(--accent)',
-                      color: '#fff',
-                      opacity: drafting ? 0.6 : 1,
-                    }}
-                  >
-                    <Sparkles size={12} /> {drafting ? '生成中…' : 'AI 补全验收标准'}
-                  </button>
-                </div>
-                {draftHint && (
-                  <div className="text-[11px]" style={{ color: 'var(--text-tertiary)' }}>
-                    {draftHint}
-                  </div>
-                )}
-                <div>
-                  <label
-                    className="block text-[11px] mb-1"
-                    style={{ color: 'var(--text-secondary)' }}
-                  >
-                    唯一必须为真的终态（outcome）
-                  </label>
-                  <input
-                    value={form.outcome}
-                    onChange={(e) => setF('outcome', e.target.value)}
-                    placeholder="缺省与目标相同"
-                    className={INPUT_CLS}
-                    style={INPUT_STYLE}
-                  />
-                </div>
-                <div>
-                  <label
-                    className="block text-[11px] mb-1"
-                    style={{ color: 'var(--text-secondary)' }}
-                  >
-                    怎么证明（verification）
-                  </label>
-                  <textarea
-                    value={form.verification}
-                    onChange={(e) => setF('verification', e.target.value)}
-                    rows={2}
-                    placeholder="例：output/report.md 存在且包含 5 家竞品的定价与功能对比"
-                    className={INPUT_CLS}
-                    style={INPUT_STYLE}
-                  />
-                </div>
-                <div>
-                  <label
-                    className="block text-[11px] mb-1"
-                    style={{ color: 'var(--text-secondary)' }}
-                  >
-                    验收命令（每行一条，退出码 0 通过；先于 AI 判定执行）
-                  </label>
-                  <textarea
-                    value={form.gatesText}
-                    onChange={(e) => setF('gatesText', e.target.value)}
-                    rows={2}
-                    placeholder="例：node scripts/check-report.mjs"
-                    className={`${INPUT_CLS} font-mono`}
-                    style={INPUT_STYLE}
-                  />
-                </div>
-                <div className="grid grid-cols-3 gap-3">
-                  <div>
-                    <label
-                      className="block text-[11px] mb-1"
-                      style={{ color: 'var(--text-secondary)' }}
-                    >
-                      不能破坏（constraints）
-                    </label>
-                    <input
-                      value={form.constraints}
-                      onChange={(e) => setF('constraints', e.target.value)}
-                      className={INPUT_CLS}
-                      style={INPUT_STYLE}
-                    />
-                  </div>
-                  <div>
-                    <label
-                      className="block text-[11px] mb-1"
-                      style={{ color: 'var(--text-secondary)' }}
-                    >
-                      范围（boundaries）
-                    </label>
-                    <input
-                      value={form.boundaries}
-                      onChange={(e) => setF('boundaries', e.target.value)}
-                      placeholder="例：output/"
-                      className={INPUT_CLS}
-                      style={INPUT_STYLE}
-                    />
-                  </div>
-                  <div>
-                    <label
-                      className="block text-[11px] mb-1"
-                      style={{ color: 'var(--text-secondary)' }}
-                    >
-                      何时停下来问人
-                    </label>
-                    <input
-                      value={form.stopWhen}
-                      onChange={(e) => setF('stopWhen', e.target.value)}
-                      placeholder="例：需要付费账号"
-                      className={INPUT_CLS}
-                      style={INPUT_STYLE}
-                    />
-                  </div>
-                </div>
-                <label className="flex items-center gap-2 text-xs cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={form.judge}
-                    onChange={(e) => setF('judge', e.target.checked)}
-                  />
-                  启用 AI 判定（验收命令通过后再由判定器确认目标真的达成）
-                </label>
-              </div>
-
-              {/* 计划与预算 */}
-              <div className="grid grid-cols-3 gap-3">
-                <div>
-                  <label
-                    className="block text-xs mb-1.5"
-                    style={{ color: 'var(--text-secondary)' }}
-                  >
-                    推进方式
-                  </label>
-                  <select
-                    value={form.scheduleKind}
-                    onChange={(e) =>
-                      setF('scheduleKind', e.target.value as DraftForm['scheduleKind'])
-                    }
-                    className={INPUT_CLS}
-                    style={INPUT_STYLE}
-                  >
-                    <option value="once">持续做到验收通过</option>
-                    <option value="self-paced">自定步调（有进展就继续）</option>
-                    <option value="interval">固定间隔</option>
-                    <option value="cron">定时（cron）</option>
-                  </select>
-                </div>
-                {form.scheduleKind === 'interval' && (
-                  <div>
-                    <label
-                      className="block text-xs mb-1.5"
-                      style={{ color: 'var(--text-secondary)' }}
-                    >
-                      间隔（分钟）
-                    </label>
-                    <input
-                      type="number"
-                      min={1}
-                      value={form.everyMinutes}
-                      onChange={(e) => setF('everyMinutes', e.target.value)}
-                      className={INPUT_CLS}
-                      style={INPUT_STYLE}
-                    />
-                  </div>
-                )}
-                {form.scheduleKind === 'cron' && (
-                  <div>
-                    <label
-                      className="block text-xs mb-1.5"
-                      style={{ color: 'var(--text-secondary)' }}
-                    >
-                      cron（分 时 日 月 周）
-                    </label>
-                    <input
-                      value={form.cron}
-                      onChange={(e) => setF('cron', e.target.value)}
-                      className={`${INPUT_CLS} font-mono`}
-                      style={INPUT_STYLE}
-                    />
-                  </div>
-                )}
-                <div>
-                  <label
-                    className="block text-xs mb-1.5"
-                    style={{ color: 'var(--text-secondary)' }}
-                  >
-                    最大轮数
-                  </label>
-                  <input
-                    type="number"
-                    min={1}
-                    value={form.maxTurns}
-                    onChange={(e) => setF('maxTurns', e.target.value)}
-                    className={INPUT_CLS}
-                    style={INPUT_STYLE}
-                  />
-                </div>
-                <div>
-                  <label
-                    className="block text-xs mb-1.5"
-                    style={{ color: 'var(--text-secondary)' }}
-                  >
-                    权限档位
-                  </label>
-                  <select
-                    value={form.tier}
-                    onChange={(e) => setF('tier', e.target.value as DraftForm['tier'])}
-                    className={INPUT_CLS}
-                    style={INPUT_STYLE}
-                  >
-                    <option value="readonly">只读（不改文件）</option>
-                    <option value="workspace">工作区（推荐）</option>
-                    <option value="full">完全放行（谨慎）</option>
-                  </select>
+                <div className="text-[11px] mt-1" style={{ color: 'var(--text-tertiary)' }}>
+                  里程碑与验收标准、推进方式、权限档位都由大模型在执行中自己决定，这里只填目标、专家和工作区。
                 </div>
               </div>
 
@@ -1162,7 +836,7 @@ export default function ExpertPage({ config, visible }: Props) {
                     opacity: submitting ? 0.6 : 1,
                   }}
                 >
-                  创建（按计划自动跑）
+                  创建
                 </button>
                 <button
                   onClick={() => void handleCreate(true)}
@@ -1170,7 +844,7 @@ export default function ExpertPage({ config, visible }: Props) {
                   className="flex items-center gap-1.5 px-4 py-2 rounded-xl text-sm text-white"
                   style={{ background: 'var(--accent)', opacity: submitting ? 0.6 : 1 }}
                 >
-                  <Play size={14} /> 创建并立即运行
+                  <Play size={14} /> 创建并立即运行第一轮
                 </button>
               </div>
             </div>
@@ -1330,11 +1004,6 @@ function MissionDetail({
         <div className="text-sm font-medium leading-relaxed whitespace-pre-wrap break-words">
           {m.objective}
         </div>
-        {m.title && m.title !== m.objective && (
-          <div className="text-[11px] mt-1.5" style={{ color: 'var(--text-tertiary)' }}>
-            任务名：{m.title}
-          </div>
-        )}
       </div>
 
       {/* 状态提示 */}
@@ -1415,7 +1084,13 @@ function MissionDetail({
           </div>
           <div>
             <span style={{ color: 'var(--text-tertiary)' }}>轮次：</span>
-            {m.turnsUsed} / {m.budget.maxTurns}
+            {m.turnsUsed}（安全上限 {m.budget.maxTurns}）
+          </div>
+          <div>
+            <span style={{ color: 'var(--text-tertiary)' }}>里程碑：</span>
+            {m.milestones?.length
+              ? `${m.milestones.filter((x) => x.status === 'done').length} / ${m.milestones.length} 已通过`
+              : '待大模型规划'}
           </div>
           <div>
             <span style={{ color: 'var(--text-tertiary)' }}>下次运行：</span>
@@ -1440,9 +1115,60 @@ function MissionDetail({
         </div>
       </div>
 
+      {/* 里程碑计划 */}
+      <div className={sectionCls} style={sectionStyle}>
+        <div className="text-xs font-medium mb-2">里程碑计划（由大模型决定，逐级验收）</div>
+        {m.milestones?.length ? (
+          <div className="space-y-2">
+            {m.milestones.map((d, i) => (
+              <div
+                key={d.id}
+                className="rounded-lg px-2.5 py-2 text-xs"
+                style={{ background: 'var(--bg)', border: '1px solid var(--border)' }}
+              >
+                <div className="flex items-center gap-2">
+                  {d.status === 'done' ? (
+                    <CheckCircle2 size={13} style={{ color: '#22c55e' }} />
+                  ) : d.status === 'active' ? (
+                    <Clock size={13} style={{ color: 'var(--accent)' }} />
+                  ) : (
+                    <span style={{ color: 'var(--text-tertiary)' }}>·</span>
+                  )}
+                  <span className="font-medium">
+                    {i + 1}. {d.label}
+                  </span>
+                  <span className="ml-auto text-[10px]" style={{ color: 'var(--text-tertiary)' }}>
+                    {d.status === 'done' ? '已通过' : d.status === 'active' ? '进行中' : '未开始'}
+                  </span>
+                </div>
+                {d.acceptance && (
+                  <div className="mt-1" style={{ color: 'var(--text-secondary)' }}>
+                    验收：{d.acceptance}
+                  </div>
+                )}
+                {d.steps?.length ? (
+                  <div className="mt-1 text-[11px]" style={{ color: 'var(--text-tertiary)' }}>
+                    小步骤：{d.steps.join(' → ')}
+                  </div>
+                ) : null}
+                {d.evidence && (
+                  <div className="mt-1 text-[11px]" style={{ color: 'var(--text-tertiary)' }}>
+                    证据：{d.evidence}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div className="text-xs" style={{ color: 'var(--text-tertiary)' }}>
+            尚未规划：任务第 1 轮由大模型自行拆出里程碑与每个里程碑的验收标准。
+          </div>
+        )}
+      </div>
+
       {/* 验收合同 */}
       <div className={sectionCls} style={sectionStyle}>
-        <div className="text-xs font-medium mb-2">验收标准</div>
+        <div className="text-xs font-medium mb-2">整体验收标准</div>
         <div className="space-y-1.5 text-xs">
           <div>
             <span style={{ color: 'var(--text-tertiary)' }}>终态：</span>

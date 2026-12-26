@@ -27,6 +27,12 @@ import {
 } from '../backend/skills/manager'
 import { buildSelfImprovingErm } from '../backend/skills/self-improving-erm'
 import { ensureExpertMindSnapshot, listExpertMindSnapshots } from '../backend/experts/mind-graph'
+import {
+  getOllamaInstallCommand,
+  isValidModelTag,
+  probeHardware,
+  recommendLocalModels,
+} from '../backend/models/local-deploy'
 import { MOE_FOUNDATION_MARKER, ensureMoeFoundation } from '../backend/experts/foundation'
 import {
   compileExpertFromSkill,
@@ -2019,7 +2025,7 @@ async function main(): Promise<void> {
   )
   const [cc1] = await tcall(cTools[0], { cron: '@once', prompt: 'p1' })
   const cid = cc1.match(/id=(cron-[0-9a-f]+)/)![1]
-  let ran: string[] = []
+  const ran: string[] = []
   setCronExecutor((j) => ran.push(j.prompt))
   assert(scanDueJobs().length === 1 && ran.length === 1, 'cron @once 触发')
   assert(scanDueJobs().length === 0, 'cron @once 只触发一次')
@@ -6093,7 +6099,7 @@ async function main(): Promise<void> {
       method: 'POST',
       path: '/api/missions',
       query: {},
-      body: { objective: '协作写书', expert_ids: [writer.id, editor.id] },
+      body: { objective: '协作写书', expert_ids: [writer.id, editor.id], workspace: expDir72 },
     })
     const createData = createApi.data as { ok?: boolean; mission?: { expertIds?: string[] } }
     assert(
@@ -9554,7 +9560,8 @@ async function main(): Promise<void> {
         legacyClaudeRenameOk73(expDir73, layerDir) &&
         skillSupplementOk73(id, layerDir) &&
         foundationOk(id) &&
-        selfImprovingErmOk73(),
+        selfImprovingErmOk73() &&
+        localDeployOk75(),
       '四层布局（MoE.md）：旧 CLAUDE.md 改名迁移 + schema/skills.json 补充技能去路由限量注入 + self-improving ERM 只读投影'
     )
 
@@ -10263,5 +10270,26 @@ function foundationOk(id: string): boolean {
     spec.systemPrompt.includes(MOE_FOUNDATION_MARKER) &&
     ensureMoeFoundation(core) === core.trimEnd() + '\n' &&
     verifyExpertIntegrity(id).ok
+  )
+}
+
+/** 本机模型部署：硬件画像、按显存推荐、模型名白名单 */
+function localDeployOk75(): boolean {
+  const hw = probeHardware()
+  const list = recommendLocalModels(hw)
+  const recommended = list.filter((m) => m.recommended)
+  return (
+    hw.logicalCores > 0 &&
+    hw.totalMemGb > 0 &&
+    hw.diskFreeGb >= 0 &&
+    list.length >= 5 &&
+    list.some((m) => m.tag === 'qwen3.5:4b-q4_K_M') &&
+    recommended.length === 1 &&
+    recommended[0].tag === 'qwen3.5:4b-q4_K_M' &&
+    recommended[0].hfRepo === 'unsloth/Qwen3.5-4B-GGUF' &&
+    isValidModelTag('qwen3.5:4b-q4_K_M') &&
+    !isValidModelTag('../evil') &&
+    !isValidModelTag('qwen3:4b; rm -rf /') &&
+    getOllamaInstallCommand().length > 0
   )
 }

@@ -4,9 +4,11 @@ import type { ResolvedLLM } from './llm'
 import {
   buildDraftContractPrompt,
   buildJudgePrompt,
+  buildMilestoneJudgePrompt,
   judgeSystemPrompt,
+  milestoneJudgeSystemPrompt,
 } from './prompts'
-import type { AcceptanceContract, Mission, MissionVerdict, MissionVerdictName } from './types'
+import type { AcceptanceContract, MilestoneDef, Mission, MissionVerdict, MissionVerdictName } from './types'
 
 const VALID_VERDICTS: MissionVerdictName[] = ['done', 'continue', 'wait', 'needs_user', 'blocked']
 const JUDGE_TIMEOUT_MS = 60_000
@@ -129,6 +131,42 @@ export async function judgeMission(
     return { verdict: parsed.verdict, reason: parsed.reason, at }
   } catch (e) {
     return { verdict: 'continue', reason: `judge 调用失败，按 continue 处理：${(e as Error).message}`, at, failOpen: true }
+  }
+}
+
+export interface MilestoneVerdict {
+  passed: boolean
+  reason: string
+  evidence?: string
+  failOpen?: boolean
+}
+
+/** 判定「当前里程碑的验收标准」是否满足；出错 fail-open 为未通过（继续推进） */
+export async function judgeMilestone(
+  mission: Mission,
+  milestone: MilestoneDef,
+  lastReply: string,
+  gateSummary: string,
+  llm: ResolvedLLM,
+  signal?: AbortSignal
+): Promise<MilestoneVerdict> {
+  try {
+    const raw = await completeOnce(
+      { ...llm, temperature: 0, max_tokens: 200 },
+      milestoneJudgeSystemPrompt(),
+      buildMilestoneJudgePrompt(mission, milestone, lastReply, gateSummary),
+      { timeoutMs: JUDGE_TIMEOUT_MS, signal }
+    )
+    const obj = extractJsonObject(raw)
+    if (!obj) {
+      return { passed: false, reason: `里程碑判定输出无法解析，按未通过处理：${raw.slice(0, 120)}`, failOpen: true }
+    }
+    const passed = obj.passed === true || obj.done === true
+    const reason = typeof obj.reason === 'string' && obj.reason.trim() ? obj.reason.trim().slice(0, 500) : '(无理由)'
+    const evidence = typeof obj.evidence === 'string' ? obj.evidence.trim().slice(0, 800) : undefined
+    return { passed, reason, ...(evidence ? { evidence } : {}) }
+  } catch (e) {
+    return { passed: false, reason: `里程碑判定失败，按未通过处理：${(e as Error).message}`, failOpen: true }
   }
 }
 

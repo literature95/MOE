@@ -43,14 +43,14 @@ export const ERM_ENTITY_ZH: Record<string, string> = {
   AuditEvent: '审计事件',
 }
 
-export function entityLabel(type: string, lang: 'both' | 'zh' | 'en' = 'both'): string {
+export function entityLabel(type: string, lang: 'both' | 'zh' | 'en' = 'zh'): string {
   const zh = ERM_ENTITY_ZH[type] || type
   if (lang === 'zh') return zh
   if (lang === 'en') return type
   return zh === type ? type : `${zh} · ${type}`
 }
 
-export function relLabel(kind: string, lang: 'both' | 'zh' | 'en' = 'both'): string {
+export function relLabel(kind: string, lang: 'both' | 'zh' | 'en' = 'zh'): string {
   const zh = relStyle(kind).label
   if (lang === 'zh') return zh
   if (lang === 'en') return kind

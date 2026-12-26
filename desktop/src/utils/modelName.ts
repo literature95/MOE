@@ -42,7 +42,11 @@ const TOKEN_CASE: Record<string, string> = {
 export function formatModelName(id: string): string {
   const raw = (id || '').trim()
   if (!raw) return ''
-  const base = raw.split('/').pop() || raw
+  let base = raw
+  if (/^[a-zA-Z]:[\\/]/.test(raw) || raw.includes('\\') || /\.gguf$/i.test(raw)) {
+    base = raw.split(/[\\/]/).pop() || raw
+  }
+  base = base.replace(/\.gguf$/i, '')
   const tokens = base.split(/[-_\s]+/).filter(Boolean)
   const out: string[] = []
   for (const tok of tokens) {

@@ -1,7 +1,7 @@
 // 专家（主 tab「专家」）：选中专家即呈现该专家的思维关系图谱
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { getActiveModel, type AppConfig } from '../store'
-import { fetchExperts, forgeExpert, type ExpertInfo } from '../api-experts'
+import { fetchExperts, forgeExpert, learnExpertFolder, type ExpertInfo } from '../api-experts'
 import { useResizablePanel } from '../hooks/useResizablePanel'
 import { LEFT_PANEL_DEFAULT_WIDTH, LEFT_PANEL_MIN_WIDTH } from '../constants'
 import ResizeHandle from '../components/ResizeHandle'
@@ -28,6 +28,13 @@ export default function ExpertLibraryPage({ config, visible }: Props) {
   const [forgeError, setForgeError] = useState('')
   const [showForge, setShowForge] = useState(false)
   const [forgeName, setForgeName] = useState('')
+  const [showLearn, setShowLearn] = useState(false)
+  const [learnExpertId, setLearnExpertId] = useState('')
+  const [learnFolderPath, setLearnFolderPath] = useState('')
+  const [learnUseLLM, setLearnUseLLM] = useState(true)
+  const [learnError, setLearnError] = useState('')
+  const [learnDone, setLearnDone] = useState('')
+  const [graphNonce, setGraphNonce] = useState(0)
 
   const activeModel = getActiveModel(config)
   const llm = activeModel
@@ -78,6 +85,49 @@ export default function ExpertLibraryPage({ config, visible }: Props) {
     }
   }
 
+  const handleLearn = async () => {
+    setBusy('learn')
+    setLearnError('')
+    setLearnDone('')
+    try {
+      const expertId = learnExpertId || selectedId
+      if (!expertId) throw new Error('请先选择一位专家')
+      const folder = learnFolderPath.trim()
+      if (!folder) throw new Error('请填写或选择 skill 文件夹路径')
+      const r = await learnExpertFolder({
+        expertId,
+        folder,
+        llm: llm && llm.provider && llm.model ? llm : undefined,
+        useLLM: learnUseLLM,
+      })
+      const res = r.result
+      if (!res) throw new Error('未返回内化结果')
+      setLearnDone(
+        `已内化「${res.folderName}」：教材 ${res.files} 篇（新增 ${res.added} / 复用 ${res.reused}），${res.chars} 字` +
+          (res.notes
+            ? `，生成 ${res.notes} 篇学习笔记草稿（待人审）`
+            : learnUseLLM && llm?.provider && llm?.model
+              ? '，模型未返回学习笔记（教材已写入，可稍后重试）'
+              : '')
+      )
+      setSelectedId(expertId)
+      setGraphNonce((n) => n + 1)
+    } catch (e) {
+      setLearnError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const pickFolder = (files: FileList | null) => {
+    const first = files?.[0] as (File & { path?: string }) | undefined
+    if (!first?.path) return
+    const full = first.path.replace(/\\/g, '/')
+    const rel = (first.webkitRelativePath || '').split('/')
+    const root = full.slice(0, Math.max(0, full.length - rel.join('/').length)).replace(/\/+$/, '')
+    if (root) setLearnFolderPath(root)
+  }
+
   return (
     <div
       className="flex-1 flex overflow-hidden min-h-0"
@@ -98,20 +148,36 @@ export default function ExpertLibraryPage({ config, visible }: Props) {
               {experts.length} 位
             </div>
           </div>
-          <button
-            className={BTN}
-            style={{ background: 'var(--accent)', color: '#fff' }}
-            onClick={() => { setForgeError(''); setShowForge(true) }}
-            disabled={busy !== null}
-          >
-            + 构建
-          </button>
+          <div className="flex items-center gap-1.5">
+            <button
+              className={BTN}
+              style={{ background: 'var(--bg)', border: '1px solid var(--border)', color: 'var(--text)' }}
+              onClick={() => {
+                setLearnError('')
+                setLearnDone('')
+                setLearnExpertId(selectedId)
+                setShowLearn(true)
+              }}
+              disabled={busy !== null || experts.length === 0}
+              title="给选中专家喂一个本地 skill 文件夹，内化学习为教材"
+            >
+              内化学习
+            </button>
+            <button
+              className={BTN}
+              style={{ background: 'var(--accent)', color: '#fff' }}
+              onClick={() => { setForgeError(''); setShowForge(true) }}
+              disabled={busy !== null}
+            >
+              + 构建
+            </button>
+          </div>
         </div>
 
         <div className="flex-1 overflow-y-auto p-2 space-y-1">
           {experts.length === 0 ? (
             <div className="px-2 py-6 text-center text-xs" style={{ color: 'var(--text-tertiary)' }}>
-              还没有专家。点「+ 构建」按角色创建；也可在设置 → 技能里把技能内化为专家。
+              还没有专家。点「+ 构建」按角色创建；创建后可用「内化学习」给专家喂 skill 文件夹。
             </div>
           ) : (
             experts.map((e) => {
@@ -136,7 +202,7 @@ export default function ExpertLibraryPage({ config, visible }: Props) {
       </aside>
 
       <div className="flex-1 min-w-0 h-full overflow-hidden">
-        {selected ? <ExpertMindGraph expertId={selected.id} /> : null}
+        {selected ? <ExpertMindGraph key={`${selected.id}-${graphNonce}`} expertId={selected.id} /> : null}
       </div>
 
       {showForge && (
@@ -183,6 +249,95 @@ export default function ExpertLibraryPage({ config, visible }: Props) {
               disabled={busy !== null}
             >
               {busy === 'forge' ? '构建中…' : '构建'}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {showLearn && (
+        <div
+          className="fixed inset-0 z-50 grid place-items-center"
+          style={{ background: 'rgba(0, 0, 0, 0.35)' }}
+          onMouseDown={(e) => { if (e.target === e.currentTarget) setShowLearn(false) }}
+        >
+          <div
+            className="w-[440px] max-w-[92vw] p-5 rounded-xl border shadow-2xl space-y-3"
+            style={{ background: 'var(--card-bg)', borderColor: 'var(--border)' }}
+          >
+            <div className="flex items-center justify-between">
+              <div className="text-sm font-semibold">内化学习技能文件夹</div>
+              <button
+                className="w-6 h-6 grid place-items-center rounded text-base cursor-pointer"
+                style={{ color: 'var(--text-tertiary)' }}
+                onClick={() => setShowLearn(false)}
+              >
+                ×
+              </button>
+            </div>
+            <div className="text-[11px]" style={{ color: 'var(--text-tertiary)' }}>
+              把本地 skill 文件夹交给专家：教材原文写入该专家的教材层（sources/），不改写 MoE.md 底层地基。
+            </div>
+            <select
+              value={learnExpertId}
+              onChange={(e) => setLearnExpertId(e.target.value)}
+              className="w-full px-3 py-2 rounded-lg text-xs border outline-none"
+              style={{ background: 'var(--bg)', borderColor: 'var(--border)', color: 'var(--text)' }}
+            >
+              {experts.map((e) => (
+                <option key={e.id} value={e.id}>{e.name}</option>
+              ))}
+            </select>
+            <div className="flex gap-1.5">
+              <input
+                autoFocus
+                value={learnFolderPath}
+                onChange={(e) => setLearnFolderPath(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') setShowLearn(false)
+                  else if (e.key === 'Enter' && busy === null) void handleLearn()
+                }}
+                placeholder="skill 文件夹路径，如 C:\...\chinese-novelist-skill-master"
+                className="flex-1 min-w-0 px-3 py-2 rounded-lg text-xs border outline-none"
+                style={{ background: 'var(--bg)', borderColor: 'var(--border)', color: 'var(--text)' }}
+              />
+              <label
+                className={BTN + ' shrink-0'}
+                style={{ background: 'var(--bg-secondary)', border: '1px solid var(--border)', color: 'var(--text)' }}
+              >
+                浏览…
+                <input
+                  type="file"
+                  multiple
+                  // @ts-expect-error Electron 支持 webkitdirectory 选择整个文件夹
+                  webkitdirectory=""
+                  directory=""
+                  className="hidden"
+                  onChange={(e) => pickFolder(e.target.files)}
+                />
+              </label>
+            </div>
+            <label className="flex items-center gap-2 text-[11px] cursor-pointer" style={{ color: 'var(--text-secondary)' }}>
+              <input
+                type="checkbox"
+                checked={learnUseLLM}
+                onChange={(e) => setLearnUseLLM(e.target.checked)}
+                className="w-3 h-3 accent-[var(--accent)]"
+              />
+              用当前模型生成学习笔记草稿（记忆层，待人审）
+            </label>
+            {learnError && (
+              <div className="text-[11px]" style={{ color: 'var(--danger, #ef4444)' }}>{learnError}</div>
+            )}
+            {learnDone && (
+              <div className="text-[11px]" style={{ color: 'var(--status-success, #16a34a)' }}>{learnDone}</div>
+            )}
+            <button
+              className={BTN + ' w-full'}
+              style={{ background: 'var(--accent)', color: '#fff' }}
+              onClick={() => void handleLearn()}
+              disabled={busy !== null}
+            >
+              {busy === 'learn' ? '内化中…' : '开始内化学习'}
             </button>
           </div>
         </div>

@@ -10,8 +10,8 @@ import {
   type ForceParams,
 } from './obsidian-graph-engine'
 import { paintErmGraph } from './erm-graph-paint'
-import { buildErmGraph, ermGroupColor, matchErmQuery } from './erm-graph-model'
-import { ErmDetailPanel, ErmSettingsPanel, type ErmLang } from './SelfImprovingErmPanels'
+import { buildErmGraph, ERM_GROUP_ZH, ermGroupColor, matchErmQuery } from './erm-graph-model'
+import { ErmDetailPanel, ErmSettingsPanel } from './SelfImprovingErmPanels'
 
 interface Props {
   snap: SelfImprovingErmSnapshot
@@ -83,7 +83,6 @@ export default function SelfImprovingErmGraph({
   const [forces, setForces] = useState<ForceParams>({ ...forceDefaults })
   const forcesRef = useRef<ForceParams>({ ...forceDefaults })
   const [settingsOpen, setSettingsOpen] = useState(true)
-  const [lang, setLang] = useState<ErmLang>('both')
   const [zoomPct, setZoomPct] = useState(100)
   const [theme, setTheme] = useState(resolveGraphTheme)
   const [hoverId, setHoverId] = useState<string | null>(null)
@@ -487,7 +486,7 @@ export default function SelfImprovingErmGraph({
                   else showToast('未找到匹配的节点（支持 group:/tier:/status:/scope:/rel: 语法）')
                 }
               }}
-              placeholder="Search..."
+              placeholder="搜索..."
               autoComplete="off"
               spellCheck={false}
               className="flex-1 min-w-0 bg-transparent border-none outline-none text-[13px]"
@@ -517,7 +516,7 @@ export default function SelfImprovingErmGraph({
                     >
                       <span className="w-2 h-2 rounded-full shrink-0" style={{ background: ermGroupColor(n.group, theme.dark) }} />
                       <span className="flex-1 min-w-0 truncate" style={{ color: 'var(--text)' }}>{n.label}</span>
-                      <span className="text-[10px]" style={{ color: 'var(--text-tertiary)' }}>{n.group}</span>
+                      <span className="text-[10px]" style={{ color: 'var(--text-tertiary)' }}>{ERM_GROUP_ZH[n.group] || n.group}</span>
                     </button>
                   ))
                 ) : (
@@ -568,11 +567,11 @@ export default function SelfImprovingErmGraph({
               style={{ background: 'var(--card-bg)', borderColor: 'var(--border)' }}
             >
               {([
-                ['stats', 'memory stats', '分层统计'],
-                ['recent', 'what changed recently', '最近纠正'],
-                ['forget', 'forget X', '需确认 · 只读'],
-                ['export', 'export memory', '导出 JSON'],
-              ] as Array<readonly [string, string, string]>).map(([key, label, hint]) => (
+                ['stats', '分层统计', ''],
+                ['recent', '最近纠正', ''],
+                ['forget', '需确认 · 只读', ''],
+                ['export', '导出 JSON', ''],
+              ] as Array<readonly [string, string, string]>).map(([key, label]) => (
                 <button
                   key={key}
                   onClick={() => runCommand(key)}
@@ -580,7 +579,6 @@ export default function SelfImprovingErmGraph({
                   style={{ color: 'var(--text)' }}
                 >
                   {label}
-                  <span className="ml-2 text-[10.5px]" style={{ color: 'var(--text-tertiary)' }}>{hint}</span>
                 </button>
               ))}
             </div>
@@ -594,7 +592,7 @@ export default function SelfImprovingErmGraph({
         style={{ color: 'var(--text-tertiary)', background: 'var(--card-bg)', border: '1px solid var(--border)', fontVariantNumeric: 'tabular-nums' }}
       >
         {visibleNodeCount === graphData.nodes.length ? `${graphData.nodes.length}` : `${visibleNodeCount}/${graphData.nodes.length}`} 节点 · {visibleEdgeCount} 连接
-        {snap.heartbeat ? ` · HB ${snap.heartbeat.lastResult === 'HEARTBEAT_OK' ? 'OK' : 'reviewed'}` : ''}
+        {snap.heartbeat ? ` · 心跳：${snap.heartbeat.lastResult === 'HEARTBEAT_OK' ? '正常' : '已复核'}` : ''}
         {focusId ? ` · 聚焦：${nodeMap.get(focusId)?.label || focusId}` : searchHits ? ` · 匹配：${searchHits.size}` : cmdHits ? ` · 命令高亮：${cmdHits.size}` : ''}
       </div>
 
@@ -672,8 +670,6 @@ export default function SelfImprovingErmGraph({
           groupOrder={groupOrder}
           entityOrder={entityOrder}
           groupsLabel={groupsLabel}
-          lang={lang}
-          onLang={setLang}
         />
       )}
 

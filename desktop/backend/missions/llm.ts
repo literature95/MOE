@@ -32,6 +32,14 @@ export function resolveLLMFromConfig(): ResolvedLLM | null {
   }
 }
 
+/** 是否本地模型（单实例串行推理：本地模型尽量不并发，避免 --parallel 1 互相排队） */
+export function isLocalLLM(llm: ResolvedLLM | null | undefined): boolean {
+  if (!llm) return false
+  const p = String(llm.provider || '').toLowerCase()
+  if (p === 'llama-cpp' || p === 'llamacpp' || p === 'ollama' || p === 'local') return true
+  return /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:|\/|$)/i.test(String(llm.base_url || ''))
+}
+
 export function resolveMissionLLM(mission?: Mission | null): ResolvedLLM | null {
   const pin = mission?.llm
   if (pin && pin.model) {

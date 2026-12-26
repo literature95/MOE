@@ -272,12 +272,21 @@ export interface MilestoneDef {
   label: string
   /** 阶段分组（如 创作/发布/收入），前端按此归类展示 */
   stage?: string
-  /** 自动打点来源：words=工作区字数；money=收入；manual=专家主动 */
-  kind: 'words' | 'money' | 'manual'
-  /** 触发阈值（words/money 用；manual 可省略） */
+  /** 自动打点来源：words=工作区字数；money=收入；manual=专家主动；criteria=按验收标准由判定器确认 */
+  kind: 'words' | 'money' | 'manual' | 'criteria'
+  /** 触发阈值（words/money 用；manual/criteria 可省略） */
   target?: number
   /** 单位（字/元），仅展示用 */
   unit?: string
+  /** 里程碑验收标准：怎样算完成这个里程碑（由大模型决定） */
+  acceptance?: string
+  /** 推进状态：pending 未开始 / active 进行中 / done 已通过验收 */
+  status?: 'pending' | 'active' | 'done'
+  /** 通过验收的证据（判定器/模型给出） */
+  evidence?: string
+  doneAt?: string
+  /** 拆出的下一步小步骤（每轮只推进一小步并落盘） */
+  steps?: string[]
 }
 
 export interface MissionEvent {
@@ -305,6 +314,9 @@ export const MAX_DECISION_GATES = 20
 export const MAX_MEMORY_CHARS = 8000
 export const MAX_SUGGESTIONS = 20
 export const MAX_TRIGGERS = 20
+export const MAX_MILESTONES = 24
+export const MAX_MILESTONE_STEPS = 8
+export const MAX_MILESTONE_ACCEPTANCE_CHARS = 800
 
 const VALID_SCHEDULE_KINDS: MissionScheduleKind[] = ['once', 'interval', 'cron', 'self-paced']
 const VALID_TIERS: MissionPermissionTier[] = ['readonly', 'workspace', 'full']
@@ -396,7 +408,7 @@ export function normalizeTier(input: unknown): MissionPermissionTier {
     : 'workspace'
 }
 
-/** 归一化里程碑清单：去掉无效项，id 去重，target 取正数 */
+/** 归一化里程碑清单：去掉无效项，id 去重，target 取正数；每个里程碑可带独立验收标准与状态 */
 export function normalizeMilestones(input: unknown): MilestoneDef[] | undefined {
   if (!Array.isArray(input)) return undefined
   const out: MilestoneDef[] = []
@@ -407,14 +419,31 @@ export function normalizeMilestones(input: unknown): MilestoneDef[] | undefined 
     const id = str(o.id).trim()
     const label = str(o.label).trim()
     if (!id || !label || seen.has(id)) continue
-    const kind = (['words', 'money', 'manual'].includes(str(o.kind)) ? str(o.kind) : 'manual') as MilestoneDef['kind']
+    const kind = (
+      ['words', 'money', 'manual', 'criteria'].includes(str(o.kind)) ? str(o.kind) : 'manual'
+    ) as MilestoneDef['kind']
     const def: MilestoneDef = { id, label, kind }
     if (typeof o.stage === 'string' && o.stage.trim()) def.stage = o.stage.trim()
     if (typeof o.unit === 'string' && o.unit.trim()) def.unit = o.unit.trim()
     const target = num(o.target)
     if (target && target > 0) def.target = target
+    const acceptance = str(o.acceptance).trim()
+    if (acceptance) def.acceptance = acceptance.slice(0, MAX_MILESTONE_ACCEPTANCE_CHARS)
+    if (o.status === 'pending' || o.status === 'active' || o.status === 'done') def.status = o.status
+    if (typeof o.evidence === 'string' && o.evidence.trim()) def.evidence = o.evidence.trim().slice(0, 800)
+    if (typeof o.doneAt === 'string' && o.doneAt) def.doneAt = o.doneAt
+    if (Array.isArray(o.steps)) {
+      const steps: string[] = []
+      for (const s of o.steps) {
+        const v = str(s).trim()
+        if (v && !steps.includes(v)) steps.push(v.slice(0, 300))
+        if (steps.length >= MAX_MILESTONE_STEPS) break
+      }
+      if (steps.length) def.steps = steps
+    }
     seen.add(id)
     out.push(def)
+    if (out.length >= MAX_MILESTONES) break
   }
   return out
 }

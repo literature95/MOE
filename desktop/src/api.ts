@@ -1115,9 +1115,14 @@ export interface MilestoneDef {
   id: string
   label: string
   stage?: string
-  kind: 'words' | 'money' | 'manual'
+  kind: 'words' | 'money' | 'manual' | 'criteria'
   target?: number
   unit?: string
+  acceptance?: string
+  status?: 'pending' | 'active' | 'done'
+  evidence?: string
+  doneAt?: string
+  steps?: string[]
 }
 
 /** 子 Agent 结构化回执（mission_report） */

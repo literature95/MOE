@@ -115,7 +115,7 @@ export default function ExpertMindGraph({ expertId, onMessage }: Props) {
         onExport={onExport}
         groupOrder={MIND_GROUP_ORDER}
         entityOrder={MIND_ENTITY_ORDER}
-        groupsLabel="Groups"
+        groupsLabel="分组 · 层级 / 状态"
         toolbar={toolbar}
         minimal
         forceDefaults={{ centerForce: 0.018, repelForce: 520, linkForce: 1, linkDistance: 150 }}

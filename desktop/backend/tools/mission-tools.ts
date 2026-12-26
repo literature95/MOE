@@ -10,7 +10,12 @@ import { randomUUID } from 'crypto'
 import type { ToolDef } from './workspace'
 import { getCurrentMissionId } from '../missions/context'
 import { appendEvent, createMission, loadMission, missionId, normalizeExpertIds, saveMission } from '../missions/store'
-import { recordManualMilestone } from '../missions/milestones'
+import {
+  completeMilestone,
+  recordManualMilestone,
+  setMilestonePlan,
+} from '../missions/milestones'
+import { searchVault, writeVaultNote } from '../missions/memory-vault'
 import { createSubtaskWorkspace } from '../missions/subtasks'
 import {
   answerAsk,
@@ -22,6 +27,9 @@ import {
 import { setMemory, undoMemory } from '../missions/memory'
 import { resolveLLMFromConfig } from '../missions/llm'
 import {
+  normalizeMilestones,
+  normalizeSchedule,
+  normalizeTier,
   normalizeTriggers,
   MAX_NOTEPAD_TOTAL_CHARS,
   MAX_NOTEPAD_VALUE_CHARS,
@@ -39,80 +47,52 @@ function requireMissionId(): string {
 export const missionCreateTool: ToolDef = {
   name: 'mission_create',
   description:
-    '创建一个自治任务（专家只给一个目标 + 验收结果，之后会自动多轮/定时推进直到达成）。' +
-    '参数：objective（一句话目标，必填）、title、expert_id（单个专家）、expert_ids（多个专家协作）、verification（怎么算达成）、gates（验收命令数组，退出码 0 通过）、' +
-    'schedule（once=一次做到完 / self-paced=自定步调 / interval+cron 定时）、max_turns、workspace、permission_tier。',
+    '创建一个自治任务（只需目标 + 工作区 + 专家，其余由任务自己决定：里程碑与验收标准、推进方式、权限档位都会由大模型在执行中规划）。' +
+    '参数：objective（一句话目标，必填）、workspace（工作区绝对路径，必填）、expert_id（单个专家）、expert_ids（多个专家协作）。',
   parameters: {
     type: 'object',
     properties: {
       objective: { type: 'string', description: '一句话目标' },
-      title: { type: 'string', description: '任务标题（缺省取目标前 40 字）' },
+      workspace: { type: 'string', description: '工作区绝对路径（必填）' },
       expert_id: { type: 'string', description: '专家 id（可选）' },
       expert_ids: {
         type: 'array',
         items: { type: 'string' },
         description: '多个协作专家 id（可选；与 expert_id 合并去重）',
       },
-      verification: { type: 'string', description: '验收方式说明' },
-      gates: { type: 'array', items: { type: 'string' }, description: '验收命令列表（退出码 0 通过）' },
-      schedule: {
-        type: 'string',
-        enum: ['once', 'self-paced', 'interval', 'cron'],
-        description: '调度类型（默认 once：持续做到验收通过）',
-      },
-      every_ms: { type: 'number', description: 'interval 间隔毫秒' },
-      cron: { type: 'string', description: 'cron 5 段表达式' },
-      max_turns: { type: 'number', description: '最大续跑轮数（默认 100）' },
-      workspace: { type: 'string', description: '工作区绝对路径（缺省沿用当前工作区）' },
-      permission_tier: { type: 'string', enum: ['readonly', 'workspace', 'full'] },
     },
-    required: ['objective'],
+    required: ['objective', 'workspace'],
   },
   category: 'mission',
   checkPermissions: () => 'ask',
   async invoke(args) {
     const objective = String(args.objective || '').trim()
     if (!objective) return 'Error: objective 必填'
-    const gates = Array.isArray(args.gates)
-      ? args.gates.map((g, i) => ({ id: `g${i + 1}`, command: String(g) })).filter((g) => g.command.trim())
-      : []
-    const kind = String(args.schedule || 'once')
-    const schedule =
-      kind === 'interval'
-        ? { kind: 'interval', everyMs: Number(args.every_ms) || 3_600_000 }
-        : kind === 'cron'
-          ? { kind: 'cron', cron: String(args.cron || '0 9 * * *') }
-          : kind === 'self-paced'
-            ? { kind: 'self-paced' }
-            : { kind: 'once' }
+    const workspace = String(args.workspace || '').trim()
+    if (!workspace) return 'Error: workspace 必填（请传入工作区绝对路径）'
     const m = createMission({
       objective,
-      title: args.title ? String(args.title) : undefined,
       expertId: args.expert_id ? String(args.expert_id) : undefined,
       expertIds: Array.isArray(args.expert_ids)
         ? args.expert_ids.map((x) => String(x)).filter((x) => x.trim())
         : undefined,
-      acceptance: {
-        outcome: objective,
-        verification: String(args.verification || ''),
-        gates,
-      },
-      schedule,
-      budget: { maxTurns: Number(args.max_turns) || 100 },
-      workspace: args.workspace ? String(args.workspace) : undefined,
-      permissionTier: args.permission_tier ? String(args.permission_tier) : undefined,
+      workspace,
     })
-    return `已创建任务 ${m.id}（${m.title}），状态 ${m.status}，${m.acceptance.gates.length} 条验收命令。它会自动开始运行。`
+    return `已创建任务 ${m.id}（${m.title}），状态 ${m.status}。它会自动开始运行，并在第 1 轮自行规划里程碑与验收标准。`
   },
 }
 
 export const missionUpdateTool: ToolDef = {
   name: 'mission_update',
   description:
-    '更新当前任务：action=add_subgoal（追加验收项，text 必填）、set_notepad（写跨轮游标/临时状态，key+value）、' +
+    '更新当前任务：action=set_milestones（由你决定里程碑计划：milestones=[{label, acceptance 验收标准, steps 小步骤}]，3-8 个循序渐进）、' +
+    'complete_milestone（当前里程碑通过验收：key=里程碑id，value=通过证据）、' +
+    'set_schedule（由你决定推进方式：kind=once|self-paced|interval|cron，可带 every_ms/cron）、set_tier（按需要调整权限：tier=readonly|workspace|full）、' +
+    'remember（写入 Markdown 记忆库：key=标题，value=内容，kind=fact|preference|lesson|decision，tags 可选）、recall（按 BM25 检索记忆库：text=查询词）、' +
+    'add_subgoal（追加验收项，text 必填）、set_notepad（写跨轮游标/临时状态，key+value）、' +
     'add_artifact（登记交付物绝对路径，path 必填）、update_acceptance（改验收说明，verification/constraints/boundaries/stop_when）、' +
     'add_milestone（记录关键里程碑到时间线，label 必填，stage 可选）、' +
-    'set_memory（写长期记忆：key=persona|notes，value 必填；persona=人设与约束，notes=事实/偏好/教训）、undo_memory（撤销上一次记忆整理）、' +
+    'set_memory（写长期记忆：key=persona|notes，value 必填）、undo_memory（撤销上一次记忆整理）、' +
     'add_trigger（加事件触发规则：event 必填，支持 github.* 与 *，source 可选）、remove_trigger（按 event 移除触发规则）。',
   parameters: {
     type: 'object',
@@ -120,6 +100,12 @@ export const missionUpdateTool: ToolDef = {
       action: {
         type: 'string',
         enum: [
+          'set_milestones',
+          'complete_milestone',
+          'set_schedule',
+          'set_tier',
+          'remember',
+          'recall',
           'add_subgoal',
           'set_notepad',
           'add_artifact',
@@ -131,6 +117,26 @@ export const missionUpdateTool: ToolDef = {
           'remove_trigger',
         ],
       },
+      milestones: {
+        type: 'array',
+        description: 'set_milestones：里程碑数组，每项 { label（必填）, acceptance（验收标准，必填）, steps（小步骤字符串数组，可选）, stage? }',
+        items: {
+          type: 'object',
+          properties: {
+            id: { type: 'string' },
+            label: { type: 'string' },
+            acceptance: { type: 'string' },
+            steps: { type: 'array', items: { type: 'string' } },
+            stage: { type: 'string' },
+          },
+          required: ['label', 'acceptance'],
+        },
+      },
+      kind: { type: 'string', description: 'remember 的记忆类型 fact|preference|lesson|decision；或 set_schedule 的推进方式' },
+      tier: { type: 'string', enum: ['readonly', 'workspace', 'full'], description: 'set_tier：权限档位' },
+      every_ms: { type: 'number', description: 'set_schedule：interval 间隔毫秒' },
+      cron: { type: 'string', description: 'set_schedule：cron 5 段表达式' },
+      tags: { type: 'array', items: { type: 'string' }, description: 'remember：标签（可选）' },
       text: { type: 'string' },
       key: { type: 'string' },
       value: { type: 'string' },
@@ -153,6 +159,86 @@ export const missionUpdateTool: ToolDef = {
     const m = loadMission(id)
     if (!m) return 'Error: 任务不存在'
     const action = String(args.action || '')
+    if (action === 'set_milestones') {
+      const raw = Array.isArray(args.milestones) ? args.milestones : []
+      const withIds = raw.map((x, i) => {
+        const o = x && typeof x === 'object' ? (x as Record<string, unknown>) : { label: String(x ?? '') }
+        return { ...o, id: String(o.id || `ms${i + 1}`) }
+      })
+      const defs = normalizeMilestones(withIds)
+      if (!defs || !defs.length) return 'Error: milestones 至少需要一个带 label 与 acceptance 的里程碑'
+      const missing = defs.filter((d) => !d.acceptance || !d.acceptance.trim())
+      if (missing.length) return `Error: 每个里程碑都要有 acceptance 验收标准（缺少：${missing.map((d) => d.label).join('、')}）`
+      setMilestonePlan(m, defs)
+      saveMission(m)
+      appendEvent(id, { type: 'status', status: m.status, reason: `milestone plan set: ${defs.length}` })
+      return `已写入里程碑计划（${defs.length} 个）：\n${defs.map((d, i) => `${i + 1}. ${d.label} — 验收：${d.acceptance}`).join('\n')}\n当前只推进第 1 个里程碑，每轮做一个小步骤。`
+    }
+    if (action === 'complete_milestone') {
+      const key = String(args.key || args.text || '').trim()
+      if (!key) return 'Error: key 必填（里程碑 id 或名称）'
+      const target =
+        (m.milestones || []).find((d) => d.id === key) ||
+        (m.milestones || []).find((d) => d.label === key) ||
+        (m.milestones || []).find((d) => d.label.includes(key))
+      if (!target) return `Error: 找不到里程碑 ${key}`
+      const evidence = String(args.value || '').trim()
+      const done = completeMilestone(m, target.id, evidence)
+      if (!done) return `里程碑「${target.label}」已通过，无需重复记录`
+      saveMission(m)
+      const next = (m.milestones || []).find((d) => d.status !== 'done')
+      return next
+        ? `里程碑「${done.label}」已标记通过。下一个里程碑：${next.label}（验收：${next.acceptance || '未写明'}）`
+        : `里程碑「${done.label}」已标记通过，全部里程碑已完成。`
+    }
+    if (action === 'set_schedule') {
+      const kind = String(args.kind || '').trim()
+      if (!['once', 'self-paced', 'interval', 'cron'].includes(kind)) {
+        return 'Error: kind 只能是 once / self-paced / interval / cron'
+      }
+      m.schedule = normalizeSchedule({
+        kind,
+        everyMs: args.every_ms,
+        cron: args.cron,
+      })
+      saveMission(m)
+      appendEvent(id, { type: 'status', status: m.status, reason: `schedule set: ${m.schedule.kind}` })
+      return `已设置推进方式：${m.schedule.kind}${m.schedule.kind === 'interval' ? `（每 ${m.schedule.everyMs}ms）` : ''}${m.schedule.kind === 'cron' ? `（${m.schedule.cron}）` : ''}`
+    }
+    if (action === 'set_tier') {
+      const tier = String(args.tier || args.value || '').trim()
+      if (!['readonly', 'workspace', 'full'].includes(tier)) {
+        return 'Error: tier 只能是 readonly / workspace / full'
+      }
+      m.permissionTier = normalizeTier(tier)
+      saveMission(m)
+      appendEvent(id, { type: 'status', status: m.status, reason: `tier set: ${m.permissionTier}` })
+      return `已调整权限档位：${m.permissionTier}`
+    }
+    if (action === 'remember') {
+      const title = String(args.key || args.label || '').trim()
+      const content = String(args.value || args.text || '').trim()
+      if (!title) return 'Error: key（记忆标题）必填'
+      if (!content) return 'Error: value（记忆内容）必填'
+      const kind = String(args.kind || 'note').trim()
+      const r = writeVaultNote(id, {
+        title,
+        content,
+        kind: ['fact', 'preference', 'lesson', 'decision', 'note'].includes(kind)
+          ? (kind as 'fact' | 'preference' | 'lesson' | 'decision' | 'note')
+          : 'note',
+        tags: Array.isArray(args.tags) ? args.tags.map(String) : undefined,
+      })
+      if (!r.ok) return `Error: ${r.error}`
+      return `已写入记忆库「${title}」（${r.created ? '新建' : r.archived ? '更新，旧版已归档' : '内容未变'}）`
+    }
+    if (action === 'recall') {
+      const query = String(args.text || args.value || '').trim()
+      if (!query) return 'Error: text（查询词）必填'
+      const hits = searchVault(id, query, 5)
+      if (!hits.length) return '记忆库没有命中'
+      return hits.map((h, i) => `${i + 1}. ${h.title}（${h.kind}）\n${h.body.slice(0, 600)}`).join('\n\n')
+    }
     if (action === 'add_subgoal') {
       const text = String(args.text || '').trim()
       if (!text) return 'Error: text 必填'
@@ -243,7 +329,7 @@ export const missionSpawnTool: ToolDef = {
   description:
     '把当前目标拆成多个可并行的子任务，交给子 Agent 执行：每个子任务是一个独立任务（有自己的验收/轮次/工作区，' +
     '父工作区为 git 仓库时自动建独立 git worktree 与分支，否则复制独立目录副本），会与其他子任务并行推进；全部完成后父任务会被唤醒汇总。' +
-    '参数：subtasks（数组，每项 { objective（必填）, title?, verification?, gates?（验收命令数组）, base_ref?（worktree 起点 ref）, model?（覆盖模型）, temperature?（覆盖推理温度）, expert_ids?（该子任务加载的协作专家，缺省继承父任务）}）、' +
+    '参数：subtasks（数组，每项 { objective（必填）, acceptance（验收标准，必填：怎样算完成）, title?, verification?, gates?（验收命令数组）, base_ref?（worktree 起点 ref）, model?（覆盖模型）, temperature?（覆盖推理温度）, expert_ids?（该子任务加载的协作专家，缺省继承父任务）}）、' +
     'expert_id / expert_ids（可选，默认继承父任务专家）、base_ref（可选，所有子任务默认起点）。',
   parameters: {
     type: 'object',
@@ -254,8 +340,9 @@ export const missionSpawnTool: ToolDef = {
           type: 'object',
           properties: {
             objective: { type: 'string', description: '子任务目标' },
+            acceptance: { type: 'string', description: '子任务验收标准（怎样算完成，必填）' },
             title: { type: 'string', description: '子任务标题' },
-            verification: { type: 'string', description: '验收方式' },
+            verification: { type: 'string', description: '验收方式（与 acceptance 同义）' },
             gates: { type: 'array', items: { type: 'string' }, description: '验收命令（退出码 0 通过）' },
             base_ref: { type: 'string', description: 'worktree 起点 ref（分支/commit，缺省 HEAD）' },
             model: { type: 'string', description: '覆盖子任务模型（缺省继承父任务/当前配置）' },
@@ -266,7 +353,7 @@ export const missionSpawnTool: ToolDef = {
               description: '该子任务加载的协作专家 id（缺省继承父任务的 expert_ids）',
             },
           },
-          required: ['objective'],
+          required: ['objective', 'acceptance'],
         },
       },
       expert_id: { type: 'string', description: '子任务专家 id（可选，默认继承父任务）' },
@@ -294,7 +381,7 @@ export const missionSpawnTool: ToolDef = {
       .map((o) => ({
         objective: String(o.objective || '').trim(),
         title: String(o.title || '').trim(),
-        verification: String(o.verification || '').trim(),
+        acceptance: String(o.acceptance || o.verification || '').trim(),
         gates: Array.isArray(o.gates)
           ? o.gates.map((g) => String(g)).filter((g) => g.trim())
           : [],
@@ -310,6 +397,10 @@ export const missionSpawnTool: ToolDef = {
       }))
       .filter((o) => o.objective)
     if (!items.length) return 'Error: subtasks 至少需要一个带 objective 的子任务'
+    // 验收标准缺省时按子目标回落（提示词已要求每个子任务写清 acceptance）
+    for (const it of items) {
+      if (!it.acceptance) it.acceptance = `完成子目标：${it.objective}`
+    }
     if (items.length > 8) return 'Error: 单次最多派生 8 个子任务'
     const baseLLM: MissionLLM | undefined =
       parent.llm ||
@@ -360,7 +451,7 @@ export const missionSpawnTool: ToolDef = {
         expertIds: it.expertIds?.length ? it.expertIds : baseExpertIds,
         acceptance: {
           outcome: it.objective,
-          verification: it.verification || '由判定器确认子目标达成',
+          verification: it.acceptance,
           gates: it.gates.map((g, i) => ({ id: `g${i + 1}`, command: g })),
         },
         schedule: { kind: 'once' },
