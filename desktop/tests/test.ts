@@ -326,6 +326,7 @@ import {
   normalizeBudget,
   hasPendingAsk,
   openDecisionGates,
+  type Mission,
 } from '../backend/missions/types'
 import {
   createSubtaskWorkspace,
@@ -372,6 +373,39 @@ import {
   isNamedPipePath,
 } from '../backend/transports/endpoint-ownership'
 import { WORKER_CONTRACT, COORDINATOR_CONTRACT, formatMemoryBlock } from '../backend/missions/prompts'
+import {
+  HARNESS_CORE_TOOLS,
+  harnessCheckIds,
+  harnessPromptBlock,
+  harnessToolAllowlist,
+  normalizeHarnessProfileId,
+  resolveMissionHarness,
+  selectHarnessProfile,
+} from '../backend/harness/registry'
+import {
+  extractWordTarget,
+  harnessFixGuidance,
+  harnessHardFailures,
+  harnessSoftHints,
+  runHarnessChecks,
+} from '../backend/harness/checks'
+import { appendHarnessUsage, readHarnessUsage, summarizeHarnessUsage } from '../backend/harness/usage'
+import {
+  approveProjectNote,
+  buildProjectInjection,
+  checkProjectDuplicate,
+  ensureProjectVault,
+  getProjectNote,
+  isProjectNoteVerified,
+  listProjectNotes,
+  projectMemoryStats,
+  readProjectTruth,
+  searchProjectMemory,
+  writeProjectNote,
+} from '../backend/projects/project-memory'
+import { distillMissionToProject } from '../backend/projects/project-distill'
+import { handleProjectRoutes } from '../backend/projects/project-routes'
+import { writeVaultNote } from '../backend/missions/memory-vault'
 import { runWithMission } from '../backend/missions/context'
 import {
   missionSpawnTool,
@@ -10122,6 +10156,315 @@ async function main(): Promise<void> {
     }
     if (prevExp73 === undefined) delete process.env.MOE_EXPERTS_DIR
     else process.env.MOE_EXPERTS_DIR = prevExp73
+  }
+
+  // ===== Harness 组件化：按任务类型选型 + 工具面收窄 + 确定性检查 + 复盘 =====
+  {
+    // ① 按目标自动选型
+    assert(selectHarnessProfile('写一部百万字长篇小说').id === 'writing', 'harness 选型：长篇创作 → writing')
+    assert(selectHarnessProfile('做一份市场竞品调研报告').id === 'research', 'harness 选型：调研报告 → research')
+    assert(selectHarnessProfile('重构后端接口并修复 bug').id === 'code', 'harness 选型：工程实现 → code')
+    assert(selectHarnessProfile('帮我把桌子挪一下').id === 'general', 'harness 选型：无匹配 → general')
+    assert(
+      normalizeHarnessProfileId('code') === 'code' && normalizeHarnessProfileId('不存在的') === undefined,
+      'harness profile id 校验：非法值按未指定处理'
+    )
+
+    // ② 显式指定优先于自动选型，并随任务落盘
+    const hWriting = createMission({
+      id: 'm-harness-writing',
+      objective: '写一部长篇小说',
+      title: '长篇创作',
+      workspace: path.join(tmpDir, 'harness-ws'),
+      milestones: [{ id: 'ms1', label: '第一章', acceptance: '至少 500 字', kind: 'criteria', status: 'active' }],
+      draft: true,
+    })
+    const hCode = createMission({
+      id: 'm-harness-code',
+      objective: '写一部长篇小说',
+      workspace: path.join(tmpDir, 'harness-ws'),
+      harnessProfile: 'code',
+      draft: true,
+    })
+    assert(
+      resolveMissionHarness(hWriting).id === 'writing' &&
+        resolveMissionHarness(hCode).id === 'code' &&
+        loadMission(hCode.id)?.harnessProfile === 'code',
+      'harness 选型：显式指定优先，且随任务落盘'
+    )
+
+    // ③ 提示片段注入系统提示
+    const hPrompt = buildMissionSystemPrompt(hWriting)
+    assert(
+      hPrompt.includes('## 创作节奏（长篇）') && hPrompt.includes('执行模式：长篇创作'),
+      'harness 提示：写作 profile 的规范块注入系统提示'
+    )
+    assert(
+      !buildMissionSystemPrompt(hCode).includes('## 创作节奏（长篇）') &&
+        buildMissionSystemPrompt(hCode).includes('## 实现规范'),
+      'harness 提示：不同 profile 注入不同规范块'
+    )
+
+    // ④ 工具面收窄（核心工具恒保留，越界工具被裁掉）
+    const writingTools = getMissionTools(hWriting).map((t) => t.name)
+    const generalTools = getMissionTools(
+      createMission({ id: 'm-harness-general', objective: '随手做点事', workspace: path.join(tmpDir, 'harness-ws'), draft: true })
+    ).map((t) => t.name)
+    assert(
+      HARNESS_CORE_TOOLS.every((t) => writingTools.includes(t)) &&
+        writingTools.includes('bash') &&
+        !writingTools.includes('browser_click') &&
+        !writingTools.includes('git_status'),
+      'harness 工具面：writing 收窄到创作工具，核心工具全部保留'
+    )
+    assert(
+      generalTools.includes('browser_click') && generalTools.length > writingTools.length,
+      'harness 工具面：general 不收窄（保持全量工具）'
+    )
+    assert(
+      harnessToolAllowlist(resolveMissionHarness(hWriting))?.has('mission_update') === true &&
+        harnessCheckIds(resolveMissionHarness(hWriting)).includes('word_count'),
+      'harness 注册表：白名单与检查器配置正确'
+    )
+
+    // ⑤ 确定性检查器：硬/软分级 + 字数阈值
+    assert(extractWordTarget('至少 500 字') === 500 && extractWordTarget('随便写写') === 0, 'harness 检查：字数阈值抽取')
+    const hWs = path.join(tmpDir, 'harness-ws')
+    fs.mkdirSync(hWs, { recursive: true })
+    fs.writeFileSync(path.join(hWs, 'chapter1.md'), '长'.repeat(600))
+    const hChecks = runHarnessChecks(['output_exists', 'word_count', 'truth_file_present', 'citation_present'], {
+      mission: hWriting,
+      workspace: hWs,
+      reply: '第一章已完成，来源见 https://example.com/ref',
+    })
+    const hHard = harnessHardFailures(hChecks)
+    const hSoft = harnessSoftHints(hChecks)
+    assert(
+      hChecks.find((c) => c.id === 'output_exists')?.ok === true &&
+        hChecks.find((c) => c.id === 'word_count')?.ok === true &&
+        hChecks.find((c) => c.id === 'citation_present')?.ok === true,
+      'harness 检查：产出存在 / 字数达标 / 有出处 → 全部通过'
+    )
+    assert(
+      hSoft.length === 1 && hSoft[0].id === 'truth_file_present' && hHard.length === 0,
+      'harness 检查：真相文件缺失属软性建议，不阻塞判定'
+    )
+    const hNoCite = runHarnessChecks(['citation_present'], { mission: hWriting, workspace: hWs, reply: '没有出处' })
+    assert(
+      harnessHardFailures(hNoCite).length === 1 &&
+        harnessFixGuidance(hNoCite).includes('必须修') &&
+        harnessFixGuidance(hNoCite).length > 0,
+      'harness 检查：无出处为硬性失败，且产出修复指引'
+    )
+    const hNoFile = runHarnessChecks(['output_exists'], {
+      mission: hWriting,
+      workspace: path.join(tmpDir, 'harness-empty'),
+      reply: '',
+    })
+    assert(harnessHardFailures(hNoFile).length === 1, 'harness 检查：工作区无文件 → 硬性失败')
+
+    // ⑥ 复盘记录：可写入、可读回、可汇总
+    const prevHarnessDir = process.env.MOE_HARNESS_DIR
+    const harnessDir = path.join(tmpDir, 'harness-usage')
+    process.env.MOE_HARNESS_DIR = harnessDir
+    try {
+      appendHarnessUsage({
+        at: new Date().toISOString(),
+        missionId: hWriting.id,
+        profile: 'writing',
+        turn: 1,
+        checks: [{ id: 'word_count', ok: false, severity: 'hard' }],
+        checksOk: false,
+        tools: 3,
+        stop: 'stop',
+        verdict: 'continue',
+        reason: '字数未达标',
+      })
+      const hUsage = readHarnessUsage()
+      const hSummary = summarizeHarnessUsage(hUsage)
+      assert(
+        hUsage.length === 1 &&
+          hUsage[0].profile === 'writing' &&
+          hSummary[0].runs === 1 &&
+          hSummary[0].failingChecks[0]?.id === 'word_count',
+        'harness 复盘：记录写入、按 profile 汇总并统计高频失败项'
+      )
+    } finally {
+      if (prevHarnessDir === undefined) delete process.env.MOE_HARNESS_DIR
+      else process.env.MOE_HARNESS_DIR = prevHarnessDir
+    }
+  }
+
+  // ===== 项目（工作区）层记忆：三层分离的中间层 =====
+  {
+    const pWs = path.join(tmpDir, 'project-ws')
+    fs.mkdirSync(pWs, { recursive: true })
+
+    // ① 目录拓扑：初始化后保留文件齐备
+    const pRoot = ensureProjectVault(pWs)
+    assert(
+      !!pRoot &&
+        fs.existsSync(path.join(pRoot, 'INDEX.md')) &&
+        fs.existsSync(path.join(pRoot, 'TRUTH.md')) &&
+        fs.existsSync(path.join(pRoot, 'journal.md')) &&
+        fs.existsSync(path.join(pRoot, 'notes')),
+      '项目层记忆：初始化生成 INDEX/TRUTH/journal/notes 四件套'
+    )
+
+    // ② 写入即待审：AI 写的条目不进项目真相
+    const pWrite = writeProjectNote(pWs, {
+      title: '数据库使用 PostgreSQL 16',
+      content: '本项目统一使用 PostgreSQL 16，禁止使用 MySQL 语法。',
+      kind: 'constraint',
+      tags: ['db'],
+    })
+    assert(
+      pWrite.ok === true &&
+        pWrite.path === 'notes/数据库使用-postgresql-16.md' &&
+        pWrite.promotedToTruth === false,
+      '项目层记忆：AI 写入落在 notes/ 且不自动进 TRUTH'
+    )
+    const pPending = listProjectNotes(pWs)
+    assert(
+      pPending.length === 1 && pPending[0].fm.review_required === true && !pPending[0].fm.verified?.length,
+      '项目层记忆：待审草稿带 review_required 且无 verified'
+    )
+    assert(
+      readProjectTruth(pWs).includes('暂无已确认的项目真相'),
+      '项目层记忆：未确认时 TRUTH 为空'
+    )
+
+    // ③ 人工确认 → 升格进项目真相
+    const pApprove = approveProjectNote(pWs, pWrite.path as string, 'human')
+    assert(
+      pApprove.ok === true && pApprove.promotedToTruth === true,
+      '项目层记忆：人工确认后 constraint 类条目升格进 TRUTH'
+    )
+    assert(
+      readProjectTruth(pWs).includes('PostgreSQL 16'),
+      '项目层记忆：确认后 TRUTH.md 含该条目'
+    )
+
+    // ④ 更新不改写历史：旧版本归档到 history/；且正文变更使旧确认失效（fail-closed）
+    writeProjectNote(pWs, {
+      title: '数据库使用 PostgreSQL 16',
+      content: '本项目统一使用 PostgreSQL 17。',
+      kind: 'constraint',
+    })
+    const pArchived = fs.readdirSync(path.join(pRoot, 'history')).filter((f) => f.endsWith('.md'))
+    assert(pArchived.length === 1, '项目层记忆：同名条目更新时旧版本归档到 history/（不改写历史）')
+    const pAfterEdit = listProjectNotes(pWs).find((n) => n.fm.title.includes('PostgreSQL'))
+    assert(
+      pAfterEdit?.fm.review_required === true && isProjectNoteVerified(pAfterEdit as never) === false,
+      '项目层记忆：正文变更后旧人工确认失效，条目退回待审'
+    )
+
+    // ⑤ BM25 检索命中
+    const pHits = searchProjectMemory(pWs, 'PostgreSQL 数据库', 5)
+    assert(pHits.length >= 1 && pHits[0].fm.title.includes('PostgreSQL'), '项目层记忆：BM25 检索命中相关条目')
+
+    // ⑥ 注入块：TRUTH → INDEX → 命中，且受预算约束
+    const pInjection = buildProjectInjection(pWs, '数据库版本', { budgetChars: 2400 })
+    assert(
+      pInjection.includes('项目层记忆') &&
+        pInjection.includes('PostgreSQL') &&
+        pInjection.length < 2400,
+      '项目层记忆：注入块含项目真相与命中，且不超过字符预算'
+    )
+
+    // ⑦ 查重：标题二元组重合 ≥0.6 判 probable
+    assert(
+      checkProjectDuplicate(pWs, '数据库使用 PostgreSQL 16').status === 'exists' &&
+        checkProjectDuplicate(pWs, '数据库使用 PostgreSQL 16 规范').status === 'probable' &&
+        checkProjectDuplicate(pWs, '完全无关的另一个条目').status === 'unknown',
+      '项目层记忆：查重区分 exists / probable / unknown'
+    )
+
+    // ⑧ 路径穿越防护
+    assert(
+      getProjectNote(pWs, '../../etc/passwd') === null &&
+        getProjectNote(pWs, 'C:/Windows/system32/config') === null,
+      '项目层记忆：拒绝路径穿越与绝对路径'
+    )
+
+    // ⑨ 任务经历蒸馏进项目层：只写待审草稿
+    const pMission = createMission({
+      id: 'm-project-distill',
+      objective: '修复项目里的大厅渲染性能问题',
+      workspace: pWs,
+      draft: true,
+    })
+    writeVaultNote(pMission.id, {
+      title: '大厅渲染走 InstancedMesh',
+      content: `大厅渲染统一走 InstancedMesh，避免逐个 Mesh 创建。参见 ${pWs}/src/render/lobby.ts。`,
+      kind: 'decision',
+    })
+    writeVaultNote(pMission.id, {
+      title: '无关的个人偏好',
+      content: '我喜欢用深色主题。',
+      kind: 'preference',
+    })
+    const pDistill = distillMissionToProject(pMission)
+    assert(
+      pDistill.written.length === 1 &&
+        pDistill.written[0].includes('instancedmesh') &&
+        listProjectNotes(pWs).some((n) => n.fm.review_required === true),
+      '项目层记忆：任务经历蒸馏只收项目相关条目，且写为待审草稿'
+    )
+
+    // ⑩ 记忆策略生效：code / writing profile 都注入项目层
+    const pMission2 = createMission({
+      id: 'm-project-strategy',
+      objective: '继续优化项目渲染',
+      workspace: pWs,
+      harnessProfile: 'code',
+      draft: true,
+    })
+    const pPrompt = buildMissionSystemPrompt(loadMission(pMission2.id) as Mission)
+    assert(
+      pPrompt.includes('项目层记忆'),
+      '项目层记忆：记忆策略含 project 时注入项目层记忆块'
+    )
+    const pMission3 = createMission({
+      id: 'm-project-strategy-task',
+      objective: '继续优化项目渲染',
+      workspace: pWs,
+      harnessProfile: 'writing',
+      draft: true,
+    })
+    const pPrompt3 = buildMissionSystemPrompt(loadMission(pMission3.id) as Mission)
+    assert(
+      pPrompt3.includes('项目层记忆'),
+      '项目层记忆：writing profile 同样注入项目层'
+    )
+
+    // ⑪ 统计与路由
+    const pStats = projectMemoryStats(pWs)
+    assert(
+      pStats.exists === true && pStats.notes >= 2 && pStats.pending >= 1,
+      '项目层记忆：统计区分总数 / 待审'
+    )
+    const pRouteInit = handleProjectRoutes({
+      method: 'POST',
+      path: '/api/project/init',
+      body: { workspace: pWs },
+    })
+    const pRouteQuery = handleProjectRoutes({
+      method: 'POST',
+      path: '/api/project/query',
+      body: { workspace: pWs, query: 'PostgreSQL' },
+    })
+    const pRouteApprove = handleProjectRoutes({
+      method: 'POST',
+      path: '/api/project/approve',
+      body: { workspace: pWs, path: pDistill.written[0] },
+    })
+    assert(
+      pRouteInit?.status === 200 && pRouteQuery?.status === 200 && pRouteApprove?.status === 200,
+      '项目层记忆：HTTP 路由 init / query / approve 全部可用'
+    )
+    const pQueryData = pRouteQuery?.data as { ok: boolean; hits: unknown[] }
+    assert(pQueryData.ok === true && pQueryData.hits.length >= 1, '项目层记忆：检索路由返回命中')
   }
 
   // 清理（先关闭 SQLite 索引连接，避免 Windows 上文件被占用无法删除临时目录）

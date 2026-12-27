@@ -5,6 +5,7 @@ import os from 'os'
 import path from 'path'
 import { randomUUID } from 'crypto'
 import { readJson, writeJson, sanitizeSessionId } from '../store/io'
+import { normalizeHarnessProfileId } from '../harness/registry'
 import {
   indexEvent,
   indexMission,
@@ -178,6 +179,8 @@ export interface CreateMissionInput {
   triggers?: unknown
   /** 创建后直接激活（默认 true；draft=true 时仅保存为草稿） */
   draft?: boolean
+  /** Harness 选型（writing/research/code/general）；缺省按目标自动选型 */
+  harnessProfile?: string
 }
 
 export function createMission(input: CreateMissionInput): Mission {
@@ -213,6 +216,8 @@ export function createMission(input: CreateMissionInput): Mission {
     createdAt: now,
     updatedAt: now,
   }
+  const hp = normalizeHarnessProfileId(input.harnessProfile)
+  if (hp) m.harnessProfile = hp
   if (!input.draft) {
     m.nextRunAt = schedule.kind === 'once' && schedule.at ? schedule.at : now
   }

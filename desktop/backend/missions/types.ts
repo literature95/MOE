@@ -229,6 +229,10 @@ export interface Mission {
   /** 最近一轮最终回复（≤4000 字符） */
   lastReply?: string
   lastVerdict?: MissionVerdict
+  /** Harness 选型：缺省按目标自动判定（writing/research/code/general），可显式指定 */
+  harnessProfile?: string
+  /** 最近一轮的确定性检查结果（供下一轮提示与复盘使用） */
+  harnessChecks?: { id: string; ok: boolean; severity: string; detail: string; fix?: string }[]
   /** self-paced 当前间隔 */
   selfPaceMs?: number
   /** 上一轮回复摘要（判断是否有进展，用于自定步调退避） */

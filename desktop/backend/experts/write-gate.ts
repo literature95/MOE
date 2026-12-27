@@ -69,7 +69,15 @@ export function preflightExpertWrite(
   const role = resolveVaultRole(norm)
   if (!role) return { ok: false, reason: `未分类路径（需先在 schema/profile.json 扩展角色）：${norm}` }
   if (role === 'sources') return { ok: false, reason: 'sources/ 为只读原始证据层，禁止通过写门修改或删除' }
-  if (norm === 'wiki/index.md' || norm === 'wiki/_log.md' || norm === 'wiki/_graph.json') {
+  if (
+    norm === 'wiki/index.md' ||
+    norm === 'wiki/_log.md' ||
+    norm === 'wiki/_graph.json' ||
+    norm === 'index.md' ||
+    norm === 'log.md' ||
+    norm === 'purpose.md' ||
+    /^wiki\/[^/]+\/index\.md$/.test(norm)
+  ) {
     return { ok: false, reason: `${norm} 由系统根据知识库自动重建，不接受直接写入` }
   }
   if (role === 'schema') {

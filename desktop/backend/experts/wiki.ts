@@ -211,6 +211,8 @@ export function resolveVaultRole(relPath: string): VaultRole | null {
   if (lower.startsWith('schema/')) return 'schema'
   if (lower.startsWith('sources/')) return 'sources'
   if (lower.startsWith('notes/')) return 'notes'
+  // OKF v0.3 保留文件：根 index.md / log.md / purpose.md 与 wiki 保留索引均由系统确定性重建
+  if (lower === 'index.md' || lower === 'log.md' || lower === 'purpose.md') return 'wiki'
   if (lower === 'wiki/index.md' || lower === 'wiki/_log.md' || lower === 'wiki/_graph.json') {
     return 'schema'
   }
@@ -602,6 +604,8 @@ export function listNoteDocs(id: string): ExpertKnowledgeDoc[] {
   const out: ExpertKnowledgeDoc[] = []
   for (const f of fs.readdirSync(dir)) {
     if (!f.endsWith('.md')) continue
+    // index.md / index-*.md 是 write-gate 的复盘追加日志，不是知识笔记
+    if (/^index(-\d+)?\.md$/.test(f)) continue
     const doc = parseDocFile(id, `notes/${f}`, 'notes')
     if (doc) out.push(doc)
   }
@@ -615,6 +619,8 @@ export function listWikiDocs(id: string): ExpertKnowledgeDoc[] {
     if (!fs.existsSync(dir)) continue
     for (const f of fs.readdirSync(dir)) {
       if (!f.endsWith('.md')) continue
+      // index.md 是目录索引（OKF v0.3 §8），不是知识页
+      if (f === 'index.md') continue
       const doc = parseDocFile(id, `wiki/${WIKI_KIND_DIRS[kind]}/${f}`, 'wiki')
       if (doc) out.push(doc)
     }

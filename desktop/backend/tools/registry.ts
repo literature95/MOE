@@ -30,6 +30,7 @@ import { agentGetStatusTool, agentCancelTool } from './agent-tool'
 import { MCP_STATIC_TOOLS } from './mcp'
 import { syncSkillTools } from './skill-tool'
 import { MEMDIR_TOOLS } from './memdir-tools'
+import { PROJECT_MEMORY_TOOLS } from './project-memory-tools'
 import { MISSION_TOOLS } from './mission-tools'
 import { RESOURCE_TOOLS } from './resource-tools'
 import { EXPERT_TOOLS } from './expert-tools'
@@ -78,6 +79,7 @@ const baseTools: ToolDef[] = [
   agentCancelTool, // 取消后台 agent（阶段 3）
   ...MCP_STATIC_TOOLS, // mcp_list_resources/mcp_read_resource（阶段 4）
   ...MEMDIR_TOOLS, // remember/forget/memories（T2.1 持久记忆库）
+  ...PROJECT_MEMORY_TOOLS, // project_remember/project_recall/project_truth（项目层记忆）
   ...MISSION_TOOLS, // mission_create / mission_update / resource_request（自治专家）
   ...RESOURCE_TOOLS, // skill_manage / skill_install / mcp_install（资源自给）
   ...EXPERT_TOOLS, // expert_forge（按需构建专家 / 多专家协作）

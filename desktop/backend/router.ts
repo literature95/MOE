@@ -50,6 +50,9 @@ import {
 import { forgeExpert } from './experts/forge'
 import { learnFolder, previewFolder } from './experts/learn-folder'
 import { handleExpertLayerRoutes } from './experts/layer-routes'
+import { handleOkfRoutes } from './experts/okf-routes'
+import { handleHarnessRoutes } from './harness/routes'
+import { handleProjectRoutes } from './projects/project-routes'
 import {
   expertAgentType,
   expertLaunchSpecFor,
@@ -280,6 +283,18 @@ interface DispatchResult {
 
 async function dispatch(req: DispatchRequest): Promise<DispatchResult> {
   const { method, path: p, query: q, body } = req
+
+  // OKF v0.3 专家记忆库路由（索引 / 查询 / lint / 三态修订 / 蒸馏）
+  const okf = handleOkfRoutes(req)
+  if (okf) return okf
+
+  // Harness 组件化路由（profile 选型 / 复盘统计）
+  const harness = handleHarnessRoutes(req)
+  if (harness) return harness
+
+  // 项目（工作区）层记忆路由（清单 / 检索 / 写入 / 人工确认 / 蒸馏）
+  const project = handleProjectRoutes(req)
+  if (project) return project
 
   // 专家三件套内核路由（llm-wiki 知识底座 + skills 补充 / 门控治理 / ERM 索引演化）独立模块
   const expertLayer = await handleExpertLayerRoutes(req)
@@ -1406,6 +1421,7 @@ async function dispatch(req: DispatchRequest): Promise<DispatchResult> {
         milestones: b.milestones,
         memory: b.memory,
         triggers: b.triggers,
+        harnessProfile: b.harness_profile ? String(b.harness_profile) : b.harnessProfile ? String(b.harnessProfile) : undefined,
         draft: b.draft === true,
       })
       return { status: 200, data: { ok: true, mission: m } }

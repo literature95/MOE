@@ -22,6 +22,25 @@ import {
   hasMilestonePlan,
 } from './milestones'
 import { formatVaultBlock, appendJournal } from './memory-vault'
+import { distillMissionToOkf } from '../experts/okf-distill'
+import { buildProjectInjection } from '../projects/project-memory'
+import { distillMissionToProject } from '../projects/project-distill'
+import {
+  HARNESS_CORE_TOOLS,
+  harnessCheckIds,
+  harnessHasMemoryLayer,
+  harnessPromptBlock,
+  harnessToolAllowlist,
+  resolveMissionHarness,
+} from '../harness/registry'
+import {
+  harnessChecksSummary,
+  harnessFixGuidance,
+  harnessHardFailures,
+  harnessSoftHints,
+  runHarnessChecks,
+} from '../harness/checks'
+import { appendHarnessUsage } from '../harness/usage'
 import { formatChildrenSummary, listChildMissions, maybeWakeParent, pendingChildren } from './subtasks'
 import {
   formatOpenGatesForPrompt,
@@ -86,6 +105,44 @@ export function missionToolAutoAllowed(tier: Mission['permissionTier'], toolName
 const inFlight = new Set<string>()
 const controllers = new Map<string, AbortController>()
 
+/** 事件驱动蒸馏：里程碑通过 / 任务完成时把经历沉淀进专家 OKF 记忆库（失败不影响主流程） */
+function triggerOkfDistill(mission: Mission, reason: string): void {
+  const ids = mission.expertIds?.length ? mission.expertIds : mission.expertId ? [mission.expertId] : []
+  if (!ids.length) return
+  try {
+    const results = distillMissionToOkf(mission, ids)
+    const written = results.reduce((acc, r) => acc + r.written.length, 0)
+    if (written) {
+      appendEvent(mission.id, {
+        type: 'memory',
+        action: 'okf_distill',
+        key: reason,
+        chars: written,
+      })
+    }
+  } catch (e) {
+    console.warn(`[okf-distill] ${mission.id}:`, (e as Error).message)
+  }
+}
+
+/** 事件驱动蒸馏：里程碑通过 / 任务完成时把经历沉淀进项目层记忆（失败不影响主流程） */
+function triggerProjectDistill(mission: Mission, reason: string): void {
+  if (!mission.workspace) return
+  try {
+    const r = distillMissionToProject(mission)
+    if (r.written.length) {
+      appendEvent(mission.id, {
+        type: 'memory',
+        action: 'project_distill',
+        key: reason,
+        chars: r.written.length,
+      })
+    }
+  } catch (e) {
+    console.warn(`[project-distill] ${mission.id}:`, (e as Error).message)
+  }
+}
+
 export function isMissionInFlight(id: string): boolean {
   return inFlight.has(id)
 }
@@ -101,19 +158,31 @@ function stripChoicesHint(text: string): string {
 }
 
 export function buildMissionSystemPrompt(mission: Mission): string {
+  // Harness 记忆策略：决定额外注入了哪几层记忆（专家层 / 项目层；任务层恒开）
+  const harness = resolveMissionHarness(mission)
+  const wantExpertLayer = harnessHasMemoryLayer(harness, 'expert')
+  const wantProjectLayer = harnessHasMemoryLayer(harness, 'project')
   // 协作专家：优先 expertIds，兼容旧单专家 expertId；按 id 去重并过滤已删除的专家
   const ids = mission.expertIds?.length ? mission.expertIds : mission.expertId ? [mission.expertId] : []
   const experts = [...new Set(ids)]
     .map((id) => getExpert(id))
     .filter((e): e is NonNullable<typeof e> => !!e)
+  const curForQuery = currentMilestone(mission)
+  const expertQuery = [
+    mission.title || '',
+    mission.objective || '',
+    curForQuery?.label || '',
+    curForQuery?.acceptance || '',
+  ]
+    .filter(Boolean)
+    .join(' ')
   const base = experts.length
     ? experts
-        .map(
-          (e) =>
-            stripChoicesHint(buildExpertSystemPrompt('', e)) +
-            buildExpertSkillSupplement(e.id) +
-            buildExpertWikiContext(e.id, `${mission.title || ''} ${mission.objective || ''}`)
-        )
+        .map((e) => {
+          // 记忆策略决定注入了哪些层：专家层知识库只在需要时注入，避免上下文膨胀
+          const wiki = wantExpertLayer ? buildExpertWikiContext(e.id, expertQuery) : ''
+          return stripChoicesHint(buildExpertSystemPrompt('', e)) + buildExpertSkillSupplement(e.id) + wiki
+        })
         .join('\n\n') +
       (experts.length > 1
         ? `\n\n## 多专家协作\n本任务同时内化了 ${experts.length} 位专家：${experts
@@ -126,15 +195,36 @@ export function buildMissionSystemPrompt(mission: Mission): string {
   const blocks: string[] = [AUTONOMY_RULES, `> 协作契约版本：mission contract v${MISSION_CONTRACT_VERSION}`]
   if (isWorker) blocks.push(WORKER_CONTRACT)
   if (hasChildren) blocks.push(COORDINATOR_CONTRACT)
+  // Harness 组件：按任务类型注入的窄提示（比通用规则更具体，优先被遵守）
+  const harnessBlock = harnessPromptBlock(harness)
+  if (harnessBlock) blocks.push(harnessBlock)
   const memBlock = formatMemoryBlock(mission)
   if (memBlock) blocks.push(memBlock)
   const msBlock = formatMilestoneBlock(mission)
   if (msBlock) blocks.push(msBlock)
   try {
+    // 任务层记忆恒开（就是本次任务自己的记忆）
     const vaultBlock = formatVaultBlock(mission)
     if (vaultBlock) blocks.push(vaultBlock)
   } catch (e) {
     console.warn('[mission] vault inject failed:', (e as Error).message)
+  }
+  // 项目层记忆：这个工作区自己的约定与决策（只在有工作区且策略允许时注入）
+  if (mission.workspace && wantProjectLayer) {
+    try {
+      const projQuery = [
+        mission.title || '',
+        mission.objective || '',
+        curForQuery?.label || '',
+        curForQuery?.acceptance || '',
+      ]
+        .filter(Boolean)
+        .join(' ')
+      const projBlock = buildProjectInjection(mission.workspace, projQuery, { budgetChars: 2000 })
+      if (projBlock) blocks.push(projBlock)
+    } catch (e) {
+      console.warn('[mission] project memory inject failed:', (e as Error).message)
+    }
   }
   if (mission.ask && !mission.ask.answeredAt) {
     blocks.push(
@@ -153,6 +243,7 @@ export function buildMissionSystemPrompt(mission: Mission): string {
     `- 角色：${isWorker ? `子 Agent（父任务 ${mission.parentId}）` : hasChildren ? '协调者（已派生子任务）' : '独立任务'}`,
     mission.workspace ? `- 工作区：${mission.workspace}` : '- 工作区：未指定（仅可用非文件类工具）',
     `- 权限档位：${mission.permissionTier}`,
+    `- 执行模式：${harness.name}（harness profile: ${harness.id}）`,
   ].join('\n')
   return base + meta
 }
@@ -161,6 +252,13 @@ export function getMissionTools(mission: Mission): ToolDef[] {
   let tools = getAllTools(mission.workspace || undefined)
   tools = tools.filter((t) => !MISSION_EXCLUDED_TOOLS.has(t.name))
   if (mission.expertIds?.length || mission.expertId) tools = tools.filter((t) => t.category !== 'skill')
+  // Harness 工具面收窄：按任务类型只给必要工具（小模型工具面越窄越准）
+  const allow = harnessToolAllowlist(resolveMissionHarness(mission))
+  if (allow) {
+    const narrowed = tools.filter((t) => allow.has(t.name))
+    // 安全兜底：收窄后不得低于核心工具面，避免把任务卡死
+    if (narrowed.length >= HARNESS_CORE_TOOLS.length - 2) tools = narrowed
+  }
   return tools
 }
 
@@ -854,6 +952,33 @@ export async function runMissionTurn(id: string, opts: RunMissionOptions = {}): 
     }
   }
 
+  // ①·b Harness 确定性检查：能用程序判定的验收项由程序判定，不交给模型自评
+  const harnessProfile = resolveMissionHarness(mission)
+  const checkIds = harnessCheckIds(harnessProfile)
+  const checkResults = checkIds.length
+    ? runHarnessChecks(checkIds, { mission, workspace, reply: finalReply })
+    : []
+  const hardFailures = harnessHardFailures(checkResults)
+  const softHints = harnessSoftHints(checkResults)
+  if (checkResults.length) {
+    mission.harnessChecks = checkResults.map((r) => ({
+      id: r.id,
+      ok: r.ok,
+      severity: r.severity,
+      detail: r.detail,
+      fix: r.fix,
+    }))
+    saveMission(mission)
+    appendEvent(id, {
+      type: 'memory',
+      action: 'harness_check',
+      key: harnessProfile.id,
+      chars: 0,
+      passed: hardFailures.length === 0,
+      summary: harnessChecksSummary(checkResults),
+    })
+  }
+
   // ② 判定：有里程碑计划时按「当前里程碑的验收标准」逐级推进；否则走整体 judge
   let verdict: MissionVerdict
   const gateSummary = formatGateSummaryForJudge(gatesOutcome?.results || [])
@@ -862,6 +987,14 @@ export async function runMissionTurn(id: string, opts: RunMissionOptions = {}): 
     verdict = {
       verdict: 'continue',
       reason: `验收命令未通过（gate ${failedCmds}），按输出修复后重试`,
+      at: new Date().toISOString(),
+    }
+  } else if (hardFailures.length) {
+    verdict = {
+      verdict: 'continue',
+      reason: `确定性检查未通过（${hardFailures.map((h) => h.id).join('、')}）：${hardFailures
+        .map((h) => h.detail)
+        .join('；')}。${harnessFixGuidance(hardFailures)}`,
       at: new Date().toISOString(),
     }
   } else if (hasMilestonePlan(mission)) {
@@ -882,6 +1015,8 @@ export async function runMissionTurn(id: string, opts: RunMissionOptions = {}): 
         const done = completeMilestone(mission, cur.id, mv.evidence || mv.reason)
         const next = currentMilestone(mission)
         saveMission(mission)
+        triggerOkfDistill(mission, `milestone:${cur.label}`)
+        triggerProjectDistill(mission, `milestone:${cur.label}`)
         verdict = next
           ? {
               verdict: 'continue',
@@ -913,8 +1048,30 @@ export async function runMissionTurn(id: string, opts: RunMissionOptions = {}): 
   if (runStopReason === 'error' && verdict.verdict === 'continue') {
     verdict.reason = `模型调用出错，稍后重试：${verdict.reason}`
   }
+  // 软性建议不阻塞判定，但写进理由，下一轮提示会带着它
+  if (softHints.length && verdict.verdict === 'continue') {
+    verdict.reason += `（建议改进：${harnessFixGuidance(softHints)}）`
+  }
   mission.lastVerdict = verdict
   appendEvent(id, { type: 'verdict', ...verdict })
+
+  // Harness 复盘：记录本轮选型与检查表现，供后续改进（harness2 的可改进 harness）
+  try {
+    appendHarnessUsage({
+      at: new Date().toISOString(),
+      missionId: id,
+      profile: harnessProfile.id,
+      turn: turnNo,
+      checks: checkResults.map((r) => ({ id: r.id, ok: r.ok, severity: r.severity })),
+      checksOk: hardFailures.length === 0,
+      tools: toolEvents.length,
+      stop: runStopReason,
+      verdict: verdict.verdict,
+      reason: verdict.reason.slice(0, 300),
+    })
+  } catch (e) {
+    console.warn('[harness-usage] record failed:', (e as Error).message)
+  }
 
   // ③ 应用判定
   const after = new Date()
@@ -933,6 +1090,10 @@ export async function runMissionTurn(id: string, opts: RunMissionOptions = {}): 
         mission.nextRunAt = undefined
         mission.pausedReason = undefined
         saveMission(mission)
+        if (!mission.milestones?.length) {
+          triggerOkfDistill(mission, 'mission_done')
+          triggerProjectDistill(mission, 'mission_done')
+        }
         appendEvent(id, { type: 'status', status: 'done', reason: verdict.reason })
         await notifyMission(mission, { kind: 'done', summary: verdict.reason })
       }

@@ -95,6 +95,18 @@ export function formatPlanHint(mission: Mission): string {
 你还没有里程碑计划。先用 mission_update(action=set_milestones, milestones=[{"label":"…","acceptance":"怎样算完成（可验证）","steps":["小步骤1","小步骤2"]}, …]) 把目标拆成 3-8 个循序渐进的里程碑（每个都要有验收标准），再开始第 1 个里程碑的第一个小步骤。\n`
 }
 
+/** 上一轮确定性检查未通过项（harness）：硬性必须修，软性建议 */
+export function formatHarnessFailuresForPrompt(mission: Mission): string {
+  const failed = (mission.harnessChecks || []).filter((c) => !c.ok)
+  if (!failed.length) return ''
+  return failed
+    .map(
+      (c) =>
+        `- [${c.severity === 'hard' ? '必须修' : '建议'}] ${c.id}：${c.detail}${c.fix ? ` → ${c.fix}` : ''}`
+    )
+    .join('\n')
+}
+
 /** 首轮提示：任务上下文 + 立即开始 */
 export function buildKickoffPrompt(mission: Mission): string {
   const ms = formatMilestoneBlock(mission)
@@ -123,6 +135,11 @@ export function buildContinuationPrompt(
   if (opts.gateFailures) {
     parts.push('\n## 上一轮验收未通过（先修复这些失败）')
     parts.push(opts.gateFailures)
+  }
+  const harnessFailures = formatHarnessFailuresForPrompt(mission)
+  if (harnessFailures) {
+    parts.push('\n## 上一轮确定性检查未通过（先修这些）')
+    parts.push(harnessFailures)
   }
   if (opts.reason) {
     parts.push('\n## 上一轮判定')

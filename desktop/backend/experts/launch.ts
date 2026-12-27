@@ -7,6 +7,7 @@ import { getExpert, listExperts, type ExpertProfile } from './manager'
 import { buildExpertSystemPrompt } from '../skills/manager'
 import { searchExpertWiki } from './index-evolution'
 import { buildExpertSkillSupplement } from './skill-supplement'
+import { buildOkfInjection } from './okf-query'
 
 export const EXPERT_AGENT_PREFIX = 'expert:'
 
@@ -117,6 +118,13 @@ export function retrieveExpertWiki(
 }
 
 export function buildExpertWikiContext(expertId: string, query?: string): string {
+  // 优先 OKF v0.3 渐进披露（根 index.md 锚点 + 多字段 BM25 + 1-hop 认知边）
+  try {
+    const okf = buildOkfInjection(expertId, String(query || ''), { budgetChars: RUNTIME_WIKI_BUDGET })
+    if (okf.trim()) return okf
+  } catch {
+    /* 降级到旧 KeyStore 检索 */
+  }
   return retrieveExpertWiki(expertId, query).text
 }
 
