@@ -39,6 +39,8 @@
     "experts/**/*.ts",
     "harness/**/*.ts",
     "projects/**/*.ts",
+    "finetune/**/*.ts",
+    "worlds/**/*.ts",
     "routing/**/*.ts",
     "gateway/**/*.ts",
     "missions/**/*.ts",

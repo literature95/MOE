@@ -28,6 +28,9 @@ import ExpertPage from './ExpertPage'
 import ExpertLibraryPage from './ExpertLibraryPage'
 import CollabPage from './CollabPage'
 import ModelPage from './ModelPage'
+import FinetunePage from './FinetunePage'
+import DatabasePage from './DatabasePage'
+import HtmlWorldPage from './HtmlWorldPage'
 
 // 流式输出期间父组件每帧都会重渲染：面板组件用 memo 隔离，避免文件树/网页/设置面板跟着逐帧重绘
 const MemoEnvironmentPanel = memo(EnvironmentPanel)
@@ -80,7 +83,7 @@ export default function ChatPage() {
   const [mode, setMode] = useState<
     'chat' | 'work' | 'task' | 'expert' |
     'memory' | 'permission' | 'mcp' | 'context' | 'routing' | 'ocr' |
-    'model' | 'collab' | 'settings'
+    'model' | 'database' | 'finetune' | 'collab' | 'html' | 'settings'
   >('chat')
   const [leftOpen, setLeftOpen] = useState(false)
   const [workOpen, setWorkOpen] = useState(false)
@@ -445,7 +448,10 @@ export default function ChatPage() {
             ['routing', '路由'],
             ['ocr', 'OCR'],
             ['model', '模型'],
+            ['database', '数据库'],
+            ['finetune', '微调'],
             ['collab', '协作'],
+            ['html', 'html世界'],
             ['settings', '设置'],
           ] as const
         ).map(([key, label]) => (
@@ -688,7 +694,10 @@ export default function ChatPage() {
         <ExpertPage config={config} visible={mode === 'task'} />
         <ExpertLibraryPage config={config} setConfig={setConfig} visible={mode === 'expert'} />
         <ModelPage config={config} setConfig={setConfig} visible={mode === 'model'} />
+        <DatabasePage visible={mode === 'database'} onOpenFinetune={() => setMode('finetune')} />
+        <FinetunePage visible={mode === 'finetune'} onOpenDatabase={() => setMode('database')} />
         <CollabPage config={config} visible={mode === 'collab'} />
+        <HtmlWorldPage visible={mode === 'html'} config={config} />
         {(mode === 'settings' || DIRECT_SETTINGS.has(mode as SettingsTabKey)) && (
           <MemoSettingsPanel
             config={config}

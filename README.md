@@ -196,6 +196,42 @@ Layer 9  store/session.ts    JSONL append-only 会话存储 + turn 级 save poin
 
 ---
 
+### 2.6 小说数据库与本地模型微调（主 tab「数据库」+「微调」）
+
+按职责拆成两个独立主 tab，通过共享勾选集（勾选的小说即微调语料来源）衔接：
+
+- **主 tab「数据库」**（[DatabasePage.tsx](desktop/src/pages/DatabasePage.tsx)）：资产管理，不依赖微调。后端 `backend/finetune/novel-db.ts` 让每本小说一个 txt 落盘 `~/.moe/novels/books/<id>.txt`（可由 `MOE_NOVELS_DIR` 覆盖），`index.json` 为元数据真相源、`novels.sqlite` 为可选检索镜像。支持多选文件 / 本机绝对路径导入、UTF-8 BOM / 严格 UTF-8 / GB18030（兼容 GBK）自动识别、sha256 去重、字数与段落统计、分页预览、正文检索、删除与微调语料勾选。
+  - **技术栈选型**：daemon 由 Electron 33 的 `process.execPath` 启动（内置 Node 20，无 `node:sqlite`），故打包态自动降级为 JSON 扫描；<100 本足够。上百本 recommended 栈为 **SQLite + FTS5 trigram + 原文 txt 落盘，引擎用 `sql.js`（WASM）统一开发态与打包态**——零原生模块、无需 rebuild Electron ABI、FTS5 trigram 支持中文子串检索；不用 `better-sqlite3`（原生扩展与打包/签名冲突），不直接依赖 `node:sqlite`（除非升级 Electron 到 35+）。
+- **主 tab「微调」**（[FinetunePage.tsx](desktop/src/pages/FinetunePage.tsx) + [api-finetune.ts](desktop/src/api-finetune.ts)）：锁定**本机部署的模型**（`config.models` 中 `127.0.0.1` 条目，默认 `Qwen3.5-4B-Q4_K_M.gguf`），串起语料生成与 LoRA 训练：
+  - **环境探测**（`backend/finetune/environment.ts`）：检查 llama-server `--lora` 能力、NVIDIA 显存、Python / PyTorch+CUDA、LLaMA-Factory（`python -m llamafactory.cli` 或 `MOE_LLAMAFACTORY_DIR` 源码目录）、HF 缓存与小说数量，逐项给出修复建议与安装命令。**量化 GGUF 是推理文件，不能直接训练**：LLaMA-Factory 使用对应 HF 未量化原权重，产出的适配器仍由现有 llama-server 通过 `--lora` 加载。
+  - **训练策略：先 CPT，后积累真实对话做 SFT**。当前默认只生成 CPT 数据集学小说文风；等日常对话与指令积累足够，再从真实会话抽取 SFT 数据喂给模型。
+  - **数据集生成**（`backend/finetune/trainer.ts`，严格按 [LLaMA-Factory](https://github.com/hiyouga/LLaMA-Factory) 规范）：
+    - `CPT` 继续预训练：按段落边界切块，直接产出 **txt**（每块一行文档），在 `dataset_info.json` 注册 `columns.prompt = "text"`，只学习小说正文的文风与设定。
+    - `SFT` 指令微调：产出 **OpenAI messages 格式** `.json` 数组，每条样本三角色——`system` = 咱们的内化专家（`schema/expert.json` 的 `prompt`，UI 可选专家）、`user` = 指令、`assistant` = 回答或小说正文；在 `dataset_info.json` 注册 `formatting: sharegpt` + `columns.messages = "messages"` + `tags(role/content/user/assistant/system)`。
+    - **真实对话语料**（`backend/finetune/chat-corpus.ts`）：从 `~/.moe/sessions` 抽取干净的 `user → assistant` 轮次（自动排除工具调用、图片、错误与中断回复、过短回复，清理 `choices` 提示块），配 `system = 咱们的内化专家`，输出 LLaMA-Factory messages 数据集；页面显示可用会话数 / 轮次数 / 字数，可一键切换为当前 SFT 训练数据集。
+    - 生成后可在页面预览首条样本与训练 YAML；合并写入 `dataset_info.json` 不覆盖已有数据集条目。
+  - **去 AI 味精修**（`backend/finetune/deai.ts`，占位链路已就绪）：本机 4GB 显存跑不了 Unsloth bf16 LoRA 训练（`canisminor1990/train-novel` 面向 RTX 4090 24GB；该框架的训练已按其规范完整移植为下方 §2.6.1「整章文风训练」），故日常采用「其他大模型写初稿 → 本地去 AI 味」路线。内置 `soiyu/Qwen3.5-4B-Novel-DeAI-v7.3` 官方 system prompt 与 Clean-Chunk 切块（280–350 字独立块、原位还原空行排版），通过 `llama-server --lora` 挂载 129.9 MB GGUF LoRA 到现有 `Qwen3.5-4B-Q4_K_M.gguf`；推理参数 `enable_thinking=False`、`temperature 0.62`、`top_p 0.90`、`min_p 0.0`、`repeat_penalty 1.08`。LoRA 文件未下载时明确提示下载地址（`soiyu/Gaibi-Qwen3.5-4B-DeAI-Humanizer-GGUF`）与启动命令，不伪造推理结果。
+  - **训练入口**：生成 `train.yaml`（`stage: pt|sft`、`quantization_bit: 4`、`quantization_method: bnb`、`finetuning_type: lora`、`lora_target: all`、`cutoff_len` 等），由 `python -m llamafactory.cli train <yaml>` 后台单任务串行执行（4GB 显存不并发），写日志、解析 loss/epoch 进度、支持取消，并列出适配器与 `--lora` 加载命令。
+
+#### 2.6.1 整章文风训练（按 canisminor1990/train-novel 规范移植，换卡即用）
+
+微调页第三个分区「整章文风训练」（[NovelTrainPanel.tsx](desktop/src/components/NovelTrainPanel.tsx)）把上游「命题 → 一整章正文」的数据工程与 bf16 LoRA 训练完整落地；本机 4GB 显存放不下（4B 需约 10GB、9B 约 22GB），**显存门槛由后端硬判定拒绝启动**，数据与配置先备好，换到 24GB 卡即可直接训练：
+
+- **清洗与整章切窗**（`backend/finetune/novel-text.ts` + `novel-prepare.ts`，逐条对应 `novel_train/textutil.py`、`prepare.py`、`prompts.py`）：去网址/站点广告/求月票/本章完/作者的话/页码/分隔线，接回硬换行，合并重复行与重复章节，统一中文标点；分隔线记为场景切换；整章样本 4000–6500 字（短章合并、长章等分，切点优先分隔线 → 时间跳转 → 句末，不切在对话中间）；不到 300 条再按约 4300 字切第二遍；书尾约 5% 做验证（≥8 段留 1 段、≥20 段留 5%）；一半样本带 600 字前情，另一半只给命题。一个项目放一本目标长篇（或同一作者的几本），样本写到 `~/.moe/finetune/novel-projects/<项目>/processed/{sft/train.jsonl,sft/eval.jsonl,cpt/books.jsonl,passages.jsonl,stats.json}`；训练集只有「示例」书时拒绝开训。
+- **命题反推**（`backend/finetune/novel-premise.ts`，对应 `premise.py`）：按上游提示词（60–150 字，写清人物、地点、事件、情绪与停顿处）读每段正文反推写作命题，走 OpenAI 兼容端点（本地 llama-server 需 `-c 6144` 以上，或云端 provider），后台串行、可停止、按正文 sha1 前 16 位落盘 `premises.jsonl` 断点续跑，写完自动重新切样本把命题并入 `user`。
+- **训练**（`backend/finetune/novel-train.ts` + `novel-train-py.ts`，对应 `train_sft.py`、`train_cpt.py`、`presets.py`、`models.py`）：三档预设——试跑（20 步 / rank 8 / lr 2e-4 / 常数预热）、标准（2 轮 / rank 16 / lr 1e-4 / cosine / 早停 patience 2）、细读（3 轮 / rank 32）；`seq 6144`、`load_in_4bit: false`、`load_in_16bit: true`、`finetune_language_layers=True` 且**不写 `target_modules`**（Qwen3.5 32 层里 24 层是线性注意力，由 Unsloth 选全部语言层）、`completion_only_loss` + `enable_thinking=False`、超长样本丢弃不截断、回答掩码 token < 8 拒绝开训、每 1/8 步存断点并验证、`EarlyStoppingCallback` 回最低 eval_loss；CPT 走 `chunk_book` 按 token 切 2048 片段、rank 32、梯度累积 8。运行目录 `~/.moe/finetune/novel-runs/<运行名>/`（冻结当时的数据与配置），`MOE_TRAIN_NOVEL_DIR` 指向 train-novel 仓库时用其 `pixi run python` 环境，否则用指定 python；训练完给出 PEFT LoRA → GGUF LoRA（`convert_lora_to_gguf.py`）→ `llama-server --lora` 的加载命令。
+
+### 2.7 html 世界（主 tab「html世界」）
+
+一个自包含的单文件 HTML——画面、声音、规则全装在一个文件里，不联网也能跑——就是一个「世界」。主 tab「html世界」（[HtmlWorldPage.tsx](desktop/src/pages/HtmlWorldPage.tsx) + [api-worlds.ts](desktop/src/api-worlds.ts)）把它们收成一个本机世界列表：
+
+- **存储**（`backend/worlds/store.ts`）：每个世界一个目录 `~/.moe/html-worlds/<id>/`（`index.html` + `meta.json`，可用 `MOE_WORLDS_DIR` 覆盖），id 形如 `w_1eca9c6b`；标题优先取 `<title>`（解码实体），没有就回退到来源文件名（`index.html` 这类通用名不算数）；单文件上限 8MB（与 HTTP 请求体 10MB 上限留余量）；空内容、非 HTML、含 NUL、路径不存在一律拒绝；id 只接受 `w_[a-f0-9]{8}`，防路径穿越。
+- **入口**（`backend/worlds/routes.ts`，`/api/worlds/*`）：`list` 列世界、`import` 支持直接给 HTML 内容（文件选择 / 拖拽）或本机绝对路径、`read` 取完整 HTML、`rename` 改名、`delete` 连目录删除。
+- **打开方式**：不使用左侧世界列表，顶部是**浏览器式标签页**（每个世界一个标签：圆点表示是否已学结构、双击改名、× 删除、`+` 导入 HTML，标签栏下方是工具栏：从路径导入 / 刷新 / 重新载入 / 新窗口 / 全屏 / 结构 / 沉浸）。前端 `read` 到 HTML 后转成 blob URL 塞进 `<iframe>`（不走静态路由，Electron IPC 与浏览器 HTTP 两种通道都可用），并放行 `fullscreen / pointer-lock / autoplay / gamepad` 等权限，游戏类世界可以全屏、锁鼠标、出声；沉浸模式隐藏标签栏与工具栏只留世界（右上角「退出沉浸」）。
+- **对话浮窗**：右下角可收起的对话面板（默认展开，状态记在 `localStorage` 的 `moe_world_dialog_open`；收起后变成「对话」气泡）。对话按世界分开保存到会话 `world-<世界 id>`（`~/.moe/sessions/`，切换标签自动载入该世界历史）；每次发送都会把当前世界的标题、大小、源路径和已学结构档案（摘要 / 场景对象 / 着色器 / 地面平面）拼进系统提示，让 AI 围绕这个世界回答或给修改方案；走既有 `/api/chat` 流式链路（`chatStream`，Electron IPC 与 HTTP 都可用），`permission_mode: 'plan'` 只读，遇到 `permission_request` 自动拒绝，失败时显示中文提示（如「连不上模型服务」）；Enter 发送、Shift+Enter 换行，生成中可「停止」。
+- **结构学习**（`backend/worlds/structure.ts`，`POST /api/worlds/learn` + `GET /api/worlds/structure`）：静态读世界的 HTML，抽出引擎与维度（three.js / Babylon.js / PixiJS / Phaser / 原生 WebGL / Canvas 2D）、能力清单（WebGL2、GLSL 着色器入口数、实例化渲染、Canvas 程序化贴图、指针锁定、触屏输入、Web Audio、localStorage、实时反射、后期处理、内嵌 data URI）、场景命名对象（`.name = '...'`，滤掉模板前缀与内部名）、自写着色器线索（`customProgramCacheKey` 名 + `SALTLINE_SKY` 这类全大写标记注释）、水平地面平面（`PlaneGeometry(w,h,…).rotateX(-π/2)[.translate(x,y,z)]`）与页面文案，落盘为世界目录下的 `structure.json`（一句话中文摘要 + 各字段），列表项带 `learned` 标记；前端工具栏「结构」按钮打开右侧档案面板（覆盖在舞台上，不挡标签栏），可学习 / 重新学习。
+- 桌面上的 `index.html`（Saltline，1.4MB 单文件游戏）已作为第一个世界导入并完成结构学习：`three.js 3D 世界；WebGL2、GLSL 着色器入口 80、实例化渲染；场景命名对象 39 个；自写着色器线索 8 个；主地面 190×320 位于 (-65, 0, 0)`，源路径记在 `meta.json` 的 `source`；「世界模型 · 底座」（`docs/worlds/world-base.html`，240×240 平面 + 东西南北主轴 + 上/中/下三层；拖拽旋转 / 滚轮缩放 / Ctrl+拖拽平移 / 双击复位；底部居中四个角图标亮=显示、暗=收起，状态存 `localStorage` 的 `moe_world_base_corners`；`window.__worldBase()` 暴露 `placeAsset / removeAsset / getAssets / selectAsset / corners` 供后续往底座加素材，点选素材后拖拽定位默认吸附 20 格、Shift 精调、Delete 删除，选中时显示世界坐标；`?demo=1` 放一个示例素材）是第二个世界。
+
 ## 3. 快速开始（最小化执行路径）
 
 ### 3.1 环境要求
@@ -355,6 +391,7 @@ npm run dev:electron        # 自动 build:backend + build:electron → spawn da
 | `MOE_HTTP_TOKEN`             | HTTP 独立模式鉴权 token（也可用 `--token` 传入）               | 环境变量 / daemon 参数                 | 未设置（不鉴权）                 |
 | `MOE_SERVICE_STATE_PATH`     | 后台服务状态文件路径覆盖（测试隔离）                           | 环境变量                               | `~/.moe/server.json`       |
 | `MOE_USER_SKILLS_DIR`        | 用户技能目录覆盖（`skill_manage`/`skill_install` 写入位置）    | 环境变量                               | `~/.moe/skills`            |
+| `MOE_WORLDS_DIR`             | HTML 世界收藏目录覆盖（测试隔离）                              | 环境变量                               | `~/.moe/html-worlds`             |
 | `MOE_WEB_DIST`               | Web 面板构建产物目录覆盖（默认 daemon 旁的 `dist/`）          | 环境变量                               | `desktop/dist`                   |
 | `MOE_TELEGRAM_TOKEN`         | Telegram Bot token（或配置 `telegramBotToken`；两者都设才启用网关） | 环境变量 / 配置                       | 未设置                           |
 | `MOE_TELEGRAM_CHAT_ID`       | Telegram 允许控制的 chat id（或配置 `telegramChatId`）        | 环境变量 / 配置                       | 未设置                           |
@@ -385,6 +422,9 @@ npm run dev:electron        # 自动 build:backend + build:electron → spawn da
 ├── plans/<session_id>-<n>.md     # T2.6 plan 磁盘资产（exit_plan_mode 写盘，序号递增，resume 时 loadPlanFile 取最新）
 ├── missions/<id>.json            # 自治任务定义与运行态（目标/验收合同/计划/预算/判定/交付物）
 ├── missions/<id>.jsonl           # 自治任务事件流（append-only，崩溃/重启可追溯）
+├── html-worlds/<id>/index.html   # HTML 世界正文（单文件 HTML，原样落盘）
+├── html-worlds/<id>/meta.json    # HTML 世界元数据（标题 / 字节数 / 来源 / 时间）
+├── html-worlds/<id>/structure.json # 世界结构档案（引擎/能力/场景对象/着色器/地面平面，结构学习产物）
 ├── server.json                   # 后台服务状态（pid / pipe 或 port / token / 构建标签），桌面端据此复用常驻 daemon
 ├── skills/<name>/SKILL.md        # 用户技能目录（skill_manage / skill_install 创建或安装，与内置 skills/ 合并加载）
 ├── mcp.json                      # 用户级 MCP 配置（mcp_install 写入 / 手动配置，工作区级为 <ws>/.moe/mcp.json）
@@ -401,7 +441,7 @@ npm run dev:electron        # 自动 build:backend + build:electron → spawn da
 
 ### 5.1 HTTP 端点（standalone 模式）
 
-daemon 在两种传输层下暴露**同一套路由**（[backend/router.ts](desktop/backend/router.ts) 单一数据源，117 个非流式 + 1 个流式；专家三层路由与 OKF/harness 路由挂在独立模块里，由主路由转接）：
+daemon 在两种传输层下暴露**同一套路由**（[backend/router.ts](desktop/backend/router.ts) 单一数据源，141 个非流式 + 1 个流式；专家三层路由与 OKF/harness 路由挂在独立模块里，由主路由转接）：
 
 | 方法   | 路径                            | 入参                                                                                                                   | 出参                                                                                                                                   |
 | ------ | ------------------------------- | ---------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
@@ -505,6 +545,44 @@ daemon 在两种传输层下暴露**同一套路由**（[backend/router.ts](desk
 | POST   | `/api/project/approve`          | body: `{ workspace, path, by? }`                                                                                       | 人工确认并按需升格进 TRUTH                                                                                                       
 | POST   | `/api/project/deprecate`        | body: `{ workspace, path, reason? }`                                                                                   | 弃用条目                                                                                                                   
 | POST   | `/api/project/distill`          | body: `{ missionId }`                                                                                                  | 任务经历蒸馏进项目层待审草稿                                                                                                         
+| GET    | `/api/finetune/probe`           | —                                                                                                                      | 环境探测 / 本地模型 / 统计 / 适配器                                                                                                 
+| GET    | `/api/finetune/experts`         | query: `expertId?`                                                                                                     | 内化专家清单与 SFT system 提示预览                                                                                                
+| GET    | `/api/finetune/novels`          | —                                                                                                                      | 小说库清单与统计                                                                                                               
+| POST   | `/api/finetune/novels`          | body: `{ fileName, contentBase64?, filePath?, title?, tags? }`                                                         | 导入 txt（UTF-8/GB18030，sha256 去重）                                                                                        
+| PATCH  | `/api/finetune/novels`          | body: `{ id, title?, author?, tags?, notes? }`                                                                         | 更新小说元数据                                                                                                                
+| DELETE | `/api/finetune/novels`          | query: `id`                                                                                                            | 删除小说及其 txt                                                                                                             
+| GET    | `/api/finetune/novels/content`  | query: `id, offset?, limit?`                                                                                           | 分页读取小说正文                                                                                                               
+| POST   | `/api/finetune/novels/search`   | body: `{ query, limit? }`                                                                                              | 按书名 / 正文检索                                                                                                             
+| GET    | `/api/finetune/chat-corpus`     | query: `expertId?`                                                                                                     | 真实对话语料统计与专家 system 预览                                                                                                
+| POST   | `/api/finetune/chat-corpus`     | body: `{ expertId?, name?, minAssistantChars?, maxPairs? }`                                                            | 从真实对话生成 LLaMA-Factory SFT messages 数据集                                                                                 
+| GET    | `/api/finetune/deai/probe`      | —                                                                                                                      | 去 AI 味 LoRA 状态、下载地址与启动命令                                                                                             
+| POST   | `/api/finetune/deai/preview`    | body: `{ text, targetChars?, maxChars? }`                                                                              | Clean-Chunk 切块预览                                                                                                         
+| POST   | `/api/finetune/deai/rewrite`    | body: `{ text, baseUrl?, backend?, ... }`                                                                              | 本地 DeAI LoRA 逐块去 AI 味（LoRA 缺失时返回占位提示）                                                                               
+| POST   | `/api/finetune/corpus`          | body: `{ novelIds?, mode?, chunkChars? }`                                                                              | 生成 CPT / SFT 训练语料                                                                                                      
+| GET    | `/api/finetune/script`          | —                                                                                                                      | 查看 QLoRA 训练脚本                                                                                                          
+| GET    | `/api/finetune/jobs`            | —                                                                                                                      | 训练任务与适配器清单                                                                                                             
+| POST   | `/api/finetune/jobs`            | body: `{ corpusPath, baseModel, outputName, ... }`                                                                     | 启动 QLoRA 微调（单任务串行）                                                                                                     
+| GET    | `/api/finetune/jobs/log`        | query: `id, tail?`                                                                                                     | 查看训练日志                                                                                                                 
+| POST   | `/api/finetune/jobs/cancel`     | body: `{ id }`                                                                                                         | 停止运行中的训练                                                                                                               
+| GET    | `/api/finetune/adapters`        | —                                                                                                                      | LoRA 适配器与加载命令                                                                                                          
+| GET    | `/api/finetune/novel/state`     | query: `projectId?, modelKey?`                                                                                         | 整章训练面板快照：项目、模型、三档预设、显存门槛、已切样本、命题进度、运行记录（见 §2.6.1）                                     
+| POST   | `/api/finetune/novel/projects`  | body: `{ name?, novelIds? }`                                                                                           | 新建项目（一本目标长篇或同一作者的几本）                                                                                            
+| PATCH  | `/api/finetune/novel/projects`  | body: `{ id, name?, novelIds? }`                                                                                       | 修改项目                                                                                                                 
+| DELETE | `/api/finetune/novel/projects`  | query: `id`                                                                                                            | 删除项目及其样本、命题与运行记录                                                                                                     
+| POST   | `/api/finetune/novel/prepare`   | body: `{ projectId?, passageMax?, passageMin?, contextChars? }`                                                        | 清洗原文 + 整章切窗 + 产出 sft/cpt/passages/stats                                                                             
+| POST   | `/api/finetune/novel/premise`   | body: `{ projectId?, baseUrl?, apiKey?, model?, maxPassages? }`                                                        | 后台启动命题反推（OpenAI 兼容端点）                                                                                                
+| POST   | `/api/finetune/novel/premise/cancel` | body: `{ projectId? }`                                                                                            | 停止命题反推                                                                                                               
+| GET    | `/api/finetune/novel/jobs`      | —                                                                                                                      | 整章训练运行清单                                                                                                             
+| POST   | `/api/finetune/novel/jobs`      | body: `{ projectId?, mode?, preset?, modelKey?, runName?, force? }`                                                    | 启动整章 bf16 LoRA 训练（显存不足拒绝，除非显式 force）                                                                            
+| GET    | `/api/finetune/novel/jobs/log`  | query: `id, tail?`                                                                                                     | 训练日志与 run_status 阶段进度                                                                                                   
+| POST   | `/api/finetune/novel/jobs/cancel` | body: `{ id }`                                                                                                       | 停止运行中的整章训练                                                                                                          
+| GET    | `/api/worlds/list`              | —                                                                                                                      | `{ worlds, dir }`（HTML 世界清单与收藏目录，见 §2.7）                                                                             
+| POST   | `/api/worlds/import`            | body: `{ html?, path?, title?, source? }`                                                                              | 导入单文件 HTML 为一个世界（内容或本机绝对路径）                                                                                    
+| GET    | `/api/worlds/read`              | query: `id`                                                                                                            | `{ world, html }`（取完整 HTML 供 iframe 打开）                                                                                 
+| POST   | `/api/worlds/rename`            | body: `{ id, title }`                                                                                                  | 重命名世界                                                                                                                     
+| POST   | `/api/worlds/delete`            | body: `{ id }`                                                                                                         | 删除世界（连目录一起删）                                                                                                             
+| POST   | `/api/worlds/learn`             | body: `{ id }`                                                                                                         | 学习世界结构：静态分析 HTML 并写 `structure.json`（见 §2.7）                                                                        
+| GET    | `/api/worlds/structure`         | query: `id`                                                                                                            | `{ structure }`（已学的世界结构档案，未学习为 `null`）                                                                               
 | GET    | `/api/harness/profiles`         | —                                                                                                                      | `{ profiles: HarnessProfile[] }`（harness profile 清单：提示片段 / 工具白名单 / 检查器 / 记忆策略）                                         
 | POST   | `/api/harness/select`           | body: `{ objective, profile?, extra? }`                                                                                | `{ profile }`（按目标选 harness，显式 profile 优先）                                                                              
 | GET    | `/api/harness/usage`            | query: `limit?`                                                                                                        | `{ records, summary, text }`（每轮复盘记录与按 profile 汇总）                                                                      
@@ -642,7 +720,7 @@ function configureDispatcher(config?: {
 - **供应链硬化**（对齐 Pi 工程纪律）：直接依赖全部精确锁定（`.npmrc` `save-exact=true`，无 `^`/`~`）；`package-lock.json` 是依赖事实基准；`.npmrc` 另设 `min-release-age=2` 拒绝解析"同日发布"的依赖（npm 11 会提示 Unknown config 属正常，行为仍生效）
 - **lockfile 闸门**：暂存 `package-lock.json` 提交时若无 `MOE_ALLOW_LOCKFILE_CHANGE=1` 环境变量则直接拒绝，依赖变更必须有意识提交
 - **hooks 换行**：`.gitattributes` 强制钩子脚本 LF（`eol=lf`），防止 Windows 检出 CRLF 破坏 `/bin/sh`
-- 仓库已配置版本化 pre-commit 钩子（`desktop/scripts/hooks/pre-commit`），提交前自动执行 `check:lockfile` + `check:providers`（seed 与生成产物一致性）+ `build:backend` + 全量测试套件（`test.js` 1055 断言 + `verify-tools.js` 381 断言，共 1436）+ `check-baselines`（棘轮基线：最大文件行数/超 800 行文件数/any 数/missions 模块 process.env 直读次数只许下降，P2 工程质量）+ `check-readme-numbers`（文档断言数门禁，P1-5）
+- 仓库已配置版本化 pre-commit 钩子（`desktop/scripts/hooks/pre-commit`），提交前自动执行 `check:lockfile` + `check:providers`（seed 与生成产物一致性）+ `build:backend` + 全量测试套件（`test.js` 1125 断言 + `verify-tools.js` 381 断言，共 1506）+ `check-baselines`（棘轮基线：最大文件行数/超 800 行文件数/any 数/missions 模块 process.env 直读次数只许下降，P2 工程质量）+ `check-readme-numbers`（文档断言数门禁，P1-5）
 - 启用方式（克隆后、仓库根目录执行一次）：`git config core.hooksPath desktop/scripts/hooks`
 - 目的：杜绝修订记录"全绿"声明与实际测试结果脱节（历史教训见 TURN-BASED-LOOP.md §20 "修复"行）
 
@@ -734,7 +812,7 @@ curl 'http://127.0.0.1:8720/api/workspace/read?ws_path=/proj&file_path=../../etc
 
 ## 9. 文件树结构（desktop/ 核心文件说明）
 
-> **仓库根目录约定（2026-12-19 起）**：只保留 `desktop/`（完整应用工程）、`docs/`（[plan.md](docs/plan.md) + `superpowers/` 设计/实施文档）、`README.md` 与隐藏的 `.git/`、`.gitignore`、`.gitattributes`。下面是 `desktop/` 内的结构（相对 `desktop/`）；`dist/`、`dist-package/`、`node_modules/`、`logs/`、`.tmp-run/`、`.tmp-build/` 都被 `.gitignore` 忽略。
+> **仓库根目录约定（2026-12-19 起）**：只保留 `desktop/`（完整应用工程）、`docs/`（[plan.md](docs/plan.md) + `superpowers/` 设计/实施文档 + `worlds/` 世界模型底座：`world-base.template.html` 模板、`build-world-base.mjs` 内嵌 three.js 的构建脚本、`world-base.html` 产出的单文件世界）、`README.md` 与隐藏的 `.git/`、`.gitignore`、`.gitattributes`。下面是 `desktop/` 内的结构（相对 `desktop/`）；`dist/`、`dist-package/`、`node_modules/`、`logs/`、`.tmp-run/`、`.tmp-build/` 都被 `.gitignore` 忽略。
 
 ```text
 desktop/
@@ -757,8 +835,10 @@ desktop/
 │   ├── roles.ts            # 内置角色定义
 │   ├── utils/              # contextAnalysis（上下文分析）+ modelConfig（同密钥模型组合并）+ modelName（模型显示名格式化）
 │   ├── hooks/              # useResizablePanel（三处面板拖拽去重）+ useChatStream（流式收发/权限/恢复）
-│   ├── pages/              # ChatPage：模式切换（对话/工作/任务/专家/模型/协作）+ 对话编排（流式逻辑在 useChatStream）；WorkModePage：工作模式（资源管理器拖拽引用 + 输入文档自动保存/点击立即运行 + 截图粘贴/拖拽/插入 + 多标签编辑页 + 排队运行 + 全量/增量提示）；ExpertPage：任务页（任务列表 + 待回复收件箱 + 详情/验收 gate 输出/时间线 + 多专家协作与按需构建 + 新建向导 + AI 补全验收标准）；ExpertLibraryPage：专家页（左侧仅专家名；右侧 知识底座 / 索引演化 / 门控治理 三 tab，对应 llm-wiki 四层底座 + ERM KeyStore/选择性归因 + Quipu 写时门控三件套内核）；ModelPage：模型中心（模型列表 / 本机部署 / 本地运行时 / OCR / 选型指南五个分区）；CollabPage：仿 Orca 多 Agent 协作工作台（并排面板/活动流/回复）
+│   ├── pages/              # ChatPage：模式切换（对话/工作/任务/专家/模型/协作）+ 对话编排（流式逻辑在 useChatStream）；WorkModePage：工作模式（资源管理器拖拽引用 + 输入文档自动保存/点击立即运行 + 截图粘贴/拖拽/插入 + 多标签编辑页 + 排队运行 + 全量/增量提示）；ExpertPage：任务页（任务列表 + 待回复收件箱 + 详情/验收 gate 输出/时间线 + 多专家协作与按需构建 + 新建向导 + AI 补全验收标准）；ExpertLibraryPage：专家页（左侧仅专家名；右侧 知识底座 / 索引演化 / 门控治理 三 tab，对应 llm-wiki 四层底座 + ERM KeyStore/选择性归因 + Quipu 写时门控三件套内核）；ModelPage：模型中心（模型列表 / 本机部署 / 本地运行时 / OCR / 选型指南五个分区）；CollabPage：仿 Orca 多 Agent 协作工作台（并排面板/活动流/回复）；HtmlWorldPage：html 世界（浏览器式顶部标签页 + iframe 直接打开 + 按世界保存的对话浮窗，见 §2.7）
 │   └── components/
+│       ├── WorldDialog.tsx     # html世界右下对话浮窗：按世界分开保存、注入结构档案、plan 只读权限 + 自动拒绝写工具
+│       ├── WorldStructurePanel.tsx # html世界右侧结构档案面板（能力/场景对象/着色器/地面/文案）
 │       ├── setup/          # SetupWizard（4 步设置向导组件，保留但启动不再自动弹出）
 │       ├── chat/           # InputArea / MessageBubble / MemoryRing / WebPreview / PermissionDialog / SessionRestore
 │       ├── work/           # 工作模式：FilePickerModal（工作区文件选择弹窗）+ HistoryDrawer（历史版本预览/恢复侧栏）
@@ -839,6 +919,22 @@ desktop/
 │   │   ├── project-memory.ts # <workspace>/.moe/ 保留文件、OKF frontmatter、BM25、写门与信任时效
 │   │   ├── project-distill.ts # 任务经历 → 项目级候选筛选 → 待审草稿
 │   │   └── project-routes.ts # /api/project/* 路由
+│   ├── finetune/        # 小说 txt 库与本地微调（见 §2.6）
+│   │   ├── novel-db.ts # 每本一个 txt 落盘，JSON 真相源 + SQLite 索引，UTF-8/GB18030，sha256 去重
+│   │   ├── environment.ts # 本地模型锁定、llama-server --lora、GPU 与 Python 训练依赖探测
+│   │   ├── trainer.ts  # CPT/SFT 语料生成、QLoRA 训练配置与任务管理、适配器清单
+│   │   ├── chat-corpus.ts # 真实对话抽取与 LLaMA-Factory SFT messages 数据集
+│   │   ├── deai.ts     # Clean-Chunk 切块与本地 DeAI LoRA 去 AI 味（占位链路）
+│   │   ├── novel-text.ts # train-novel 清洗与整章切窗移植（去广告/接行/标点/场景分隔/4000-6500 字切窗）
+│   │   ├── novel-prepare.ts # 项目、命题→整章样本、5% 验证集、sft/cpt/passages/stats 落盘
+│   │   ├── novel-premise.ts # 命题反推（OpenAI 兼容端点，premises.jsonl 断点续跑）
+│   │   ├── novel-train.ts + novel-train-py.ts # bf16 LoRA 三档预设、显存门槛、训练脚本模板与任务管理
+│   │   └── novel-routes.ts # /api/finetune/novel/* 路由
+│   │   └── finetune-routes.ts # /api/finetune/* 路由
+│   ├── worlds/           # HTML 世界：单文件 HTML 的收藏与打开（见 §2.7）
+│   │   ├── store.ts      # ~/.moe/html-worlds/<id>/{index.html,meta.json} 导入/读取/改名/删除
+│   │   ├── structure.ts  # 世界结构学习：静态抽出引擎/能力/场景对象/着色器/地面平面 → structure.json
+│   │   └── routes.ts     # /api/worlds/* 路由（含 learn / structure）
 │   ├── tools/                  # 内置工具集（registry 注册 56 个：含任务 4 工具、OCR 4 工具、expert_forge 按需构建专家，技能工具随目录动态；见 §11）
 │   │   ├── registry.ts         # 工具注册表（registerTool 动态注册 + getAllTools 门控装配）
 │   │   ├── pipeline.ts         # prepare→execute→finalize 管道 + 大输出落盘
@@ -882,7 +978,7 @@ desktop/
 │       ├── options.ts
 │       └── LICENSE
 ├── tests/                  # 后端测试（tsc 编译到 dist/tests/；源码通过 ../backend 导入）
-│   ├── test.ts             # 后端冒烟测试脚本（1055 断言，含多 Agent 并行编排与 worker 合同/决策门、worktree 卫生、记忆维护与只读巡检、事件触发自动化、SQLite 索引镜像与契约指南、daemon 端点所有权、工作模式、文件夹引用、文件树重命名/删除、专家评测、本地路由、模型自管上下文、主对话重试、自治任务目标内核与后台服务/token 鉴权、资源自给工具、入站 webhook 触发、Web 面板静态托管、消息网关测试、六时钟延迟日志与 replay、多专家协作与按需构建专家、专家三件套内核（llm-wiki 四层底座与 provenance 单向流、ERM KeyStore 与 retrieved 选择性归因、Quipu 写时门控证据核验与冲突追加/遗忘传播、MoE.md 人工专属写权）、OKF v0.3 记忆层（frontmatter 时效 / BM25 检索 / 三态修订 / 会话蒸馏）、harness 组件化（profile 选型 / 工具面收窄 / 确定性检查 / 复盘）、项目层记忆（工作区 .moe/ 与三层分离））
+│   ├── test.ts             # 后端冒烟测试脚本（1125 断言，含多 Agent 并行编排与 worker 合同/决策门、worktree 卫生、记忆维护与只读巡检、事件触发自动化、SQLite 索引镜像与契约指南、daemon 端点所有权、工作模式、文件夹引用、文件树重命名/删除、专家评测、本地路由、模型自管上下文、主对话重试、自治任务目标内核与后台服务/token 鉴权、资源自给工具、入站 webhook 触发、Web 面板静态托管、消息网关测试、六时钟延迟日志与 replay、多专家协作与按需构建专家、专家三件套内核（llm-wiki 四层底座与 provenance 单向流、ERM KeyStore 与 retrieved 选择性归因、Quipu 写时门控证据核验与冲突追加/遗忘传播、MoE.md 人工专属写权）、OKF v0.3 记忆层（frontmatter 时效 / BM25 检索 / 三态修订 / 会话蒸馏）、harness 组件化（profile 选型 / 工具面收窄 / 确定性检查 / 复盘）、项目层记忆（工作区 .moe/ 与三层分离）、小说 txt 库与 LLaMA-Factory 微调、整章文风训练（train-novel 清洗切窗 / 命题反推 / bf16 LoRA 预设与显存门槛）、html 世界（单文件 HTML 导入 / 读取 / 改名 / 删除与路由、世界结构学习））
 │   └── verify-tools.ts     # 工具适配验证脚本（381 断言：元数据一致性 + 动态注册 + 落盘 + MCP 端到端）
 ├── dist/                   # 编译产物（gitignore）：dist/backend/ + dist/tests/ + dist/electron/（tsc -b，含 .js + .d.ts）+ index.html + assets/（vite build）
 ├── dist-package/            # 打包产物（gitignore）：MoE-Setup-<ver>.exe + win-unpacked/（免安装版）

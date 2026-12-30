@@ -53,6 +53,8 @@ import { handleExpertLayerRoutes } from './experts/layer-routes'
 import { handleOkfRoutes } from './experts/okf-routes'
 import { handleHarnessRoutes } from './harness/routes'
 import { handleProjectRoutes } from './projects/project-routes'
+import { handleFinetuneRoutes } from './finetune/finetune-routes'
+import { handleWorldRoutes } from './worlds/routes'
 import {
   expertAgentType,
   expertLaunchSpecFor,
@@ -288,6 +290,10 @@ async function dispatch(req: DispatchRequest): Promise<DispatchResult> {
   const okf = handleOkfRoutes(req)
   if (okf) return okf
 
+  // HTML 世界路由（单文件 HTML 的收藏 / 读取 / 重命名 / 删除）
+  const world = handleWorldRoutes(req)
+  if (world) return world
+
   // Harness 组件化路由（profile 选型 / 复盘统计）
   const harness = handleHarnessRoutes(req)
   if (harness) return harness
@@ -295,6 +301,10 @@ async function dispatch(req: DispatchRequest): Promise<DispatchResult> {
   // 项目（工作区）层记忆路由（清单 / 检索 / 写入 / 人工确认 / 蒸馏）
   const project = handleProjectRoutes(req)
   if (project) return project
+
+  // 小说库与本地模型微调路由（txt 导入 / 语料 / QLoRA 训练 / LoRA 适配器）
+  const finetune = await handleFinetuneRoutes(req)
+  if (finetune) return finetune
 
   // 专家三件套内核路由（llm-wiki 知识底座 + skills 补充 / 门控治理 / ERM 索引演化）独立模块
   const expertLayer = await handleExpertLayerRoutes(req)

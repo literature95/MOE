@@ -405,6 +405,72 @@ import {
 } from '../backend/projects/project-memory'
 import { distillMissionToProject } from '../backend/projects/project-distill'
 import { handleProjectRoutes } from '../backend/projects/project-routes'
+import {
+  closeNovelDb,
+  deleteNovel,
+  getNovelContent,
+  importNovel,
+  listNovels,
+  novelStats,
+  searchNovels,
+  updateNovelMeta,
+} from '../backend/finetune/novel-db'
+import { probeFinetuneEnvironment } from '../backend/finetune/environment'
+import {
+  buildCorpus,
+  adapterLaunchCommand,
+  listAdapters,
+  renderTrainYaml,
+  startTrainingJob,
+} from '../backend/finetune/trainer'
+import { handleFinetuneRoutes } from '../backend/finetune/finetune-routes'
+import { buildChatSftDataset, chatCorpusStats, collectChatPairs } from '../backend/finetune/chat-corpus'
+import {
+  DEAI_LORA_FILE,
+  DEAI_SYSTEM_PROMPT,
+  deaiEnvironment,
+  joinCleanChunks,
+  rewriteDeaiText,
+  splitCleanChunks,
+} from '../backend/finetune/deai'
+import { cleanDocument, iterPassages } from '../backend/finetune/novel-text'
+import {
+  createNovelProject,
+  deleteNovelProject,
+  evalCharsFor,
+  INSTRUCTIONS,
+  listNovelProjects,
+  prepareNovelDataset,
+  sampleOnlyReason,
+  splitTail,
+} from '../backend/finetune/novel-prepare'
+import { premiseAsk, runPremiseBatchForTest, tidyPremise } from '../backend/finetune/novel-premise'
+import {
+  estimateNovelSteps,
+  novelAdapterCommand,
+  novelCptConfig,
+  novelPresetList,
+  novelSftConfig,
+  novelTrainingGate,
+  startNovelTrainJob,
+} from '../backend/finetune/novel-train'
+import { NOVEL_CPT_SCRIPT, NOVEL_SFT_SCRIPT } from '../backend/finetune/novel-train-py'
+import {
+  deleteWorld,
+  extractWorldTitle,
+  getWorld,
+  importWorld,
+  listWorlds,
+  readWorldHtml,
+  renameWorld,
+} from '../backend/worlds/store'
+import { handleWorldRoutes } from '../backend/worlds/routes'
+import {
+  analyzeWorldHtml,
+  getWorldStructure,
+  hasWorldStructure,
+  learnWorldStructure,
+} from '../backend/worlds/structure'
 import { writeVaultNote } from '../backend/missions/memory-vault'
 import { runWithMission } from '../backend/missions/context'
 import {
@@ -10160,6 +10226,9 @@ async function main(): Promise<void> {
 
   // ===== Harness 组件化：按任务类型选型 + 工具面收窄 + 确定性检查 + 复盘 =====
   {
+    // 隔离任务目录：本块的 createMission 会落盘，不能写进真实的 ~/.moe/missions
+    const prevHarnessMissionsDir = process.env.MOE_MISSIONS_DIR
+    process.env.MOE_MISSIONS_DIR = path.join(tmpDir, 'harness-missions')
     // ① 按目标自动选型
     assert(selectHarnessProfile('写一部百万字长篇小说').id === 'writing', 'harness 选型：长篇创作 → writing')
     assert(selectHarnessProfile('做一份市场竞品调研报告').id === 'research', 'harness 选型：调研报告 → research')
@@ -10293,10 +10362,15 @@ async function main(): Promise<void> {
       if (prevHarnessDir === undefined) delete process.env.MOE_HARNESS_DIR
       else process.env.MOE_HARNESS_DIR = prevHarnessDir
     }
+    if (prevHarnessMissionsDir === undefined) delete process.env.MOE_MISSIONS_DIR
+    else process.env.MOE_MISSIONS_DIR = prevHarnessMissionsDir
   }
 
   // ===== 项目（工作区）层记忆：三层分离的中间层 =====
   {
+    // 隔离任务目录：本块的 createMission 会落盘，不能写进真实的 ~/.moe/missions
+    const prevProjectMissionsDir = process.env.MOE_MISSIONS_DIR
+    process.env.MOE_MISSIONS_DIR = path.join(tmpDir, 'project-missions')
     const pWs = path.join(tmpDir, 'project-ws')
     fs.mkdirSync(pWs, { recursive: true })
 
@@ -10465,6 +10539,761 @@ async function main(): Promise<void> {
     )
     const pQueryData = pRouteQuery?.data as { ok: boolean; hits: unknown[] }
     assert(pQueryData.ok === true && pQueryData.hits.length >= 1, '项目层记忆：检索路由返回命中')
+    if (prevProjectMissionsDir === undefined) delete process.env.MOE_MISSIONS_DIR
+    else process.env.MOE_MISSIONS_DIR = prevProjectMissionsDir
+  }
+
+  // ===== 小说库与本地微调（每个 txt 一本小说 + QLoRA 链路） =====
+  {
+    const ftDir = path.join(tmpDir, 'finetune')
+    fs.mkdirSync(ftDir, { recursive: true })
+    const prevNovelsDir = process.env.MOE_NOVELS_DIR
+    const prevFtDir = process.env.MOE_FINETUNE_DIR
+    const prevCfg = process.env.MOE_CONFIG_PATH
+    process.env.MOE_NOVELS_DIR = path.join(ftDir, 'novels')
+    process.env.MOE_FINETUNE_DIR = path.join(ftDir, 'work')
+    const cfgPath = path.join(ftDir, 'config.json')
+    fs.writeFileSync(
+      cfgPath,
+      JSON.stringify({
+        activeModelId: 'm-local',
+        models: [
+          {
+            id: 'm-local',
+            provider: 'llama-cpp',
+            label: '免安装 llama.cpp',
+            baseUrl: 'http://127.0.0.1:8080/v1',
+            model: 'Qwen3.5-4B-Q4_K_M.gguf',
+            category: 'local',
+          },
+        ],
+      }),
+      'utf-8'
+    )
+    process.env.MOE_CONFIG_PATH = cfgPath
+    try {
+      const novelText = '第一章 夜雨\n' + '他在旧书店里翻到一册泛黄的手记，纸页间夹着半张地图。\n'.repeat(12)
+      const imp1 = importNovel({ fileName: '夜雨笔记.txt', content: novelText, tags: ['悬疑'] })
+      assert(
+        imp1.ok && imp1.book?.title === '夜雨笔记' && imp1.book?.chars > 100 && imp1.book?.encoding === 'utf-8',
+        '小说库：UTF-8 txt 导入并按文件名生成书名与字数统计'
+      )
+      const dup = importNovel({ fileName: '副本.txt', content: novelText })
+      assert(!dup.ok && dup.duplicate?.id === imp1.book?.id, '小说库：sha256 去重拒绝重复导入')
+      const gbkBytes = Buffer.from([0xd6, 0xd0, 0xce, 0xc4, 0xd0, 0xa1, 0xcb, 0xb5])
+      const gbkBuf = Buffer.concat(Array.from({ length: 6 }, () => gbkBytes))
+      const imp2 = importNovel({ fileName: '中文小说.txt', contentBase64: gbkBuf.toString('base64') })
+      assert(
+        imp2.ok && imp2.book?.encoding === 'gb18030' && (getNovelContent(imp2.book!.id, 0, 20).content || '').includes('中文小说'),
+        '小说库：GB18030/GBK 中文 txt 正确解码'
+      )
+      assert(!importNovel({ content: '太短' }).ok, '小说库：拒绝过短的非小说内容')
+      assert(!!updateNovelMeta(imp1.book!.id, { author: '某作者', tags: ['悬疑', '手记'] })?.author, '小说库：更新元数据')
+      const paged = getNovelContent(imp1.book!.id, 0, 60)
+      assert(
+        paged.ok && (paged.content || '').length === 60 && paged.hasMore === true,
+        '小说库：分页读取长篇正文'
+      )
+      assert(
+        searchNovels('泛黄的手记').some((h) => h.book.id === imp1.book!.id),
+        '小说库：正文关键词检索命中'
+      )
+      assert(novelStats().count === 2 && listNovels().length === 2, '小说库：统计与清单一致')
+
+      const cpt = buildCorpus({ mode: 'cpt', chunkChars: 200 })
+      const cptInfo = JSON.parse(fs.readFileSync(cpt.datasetInfoPath!, 'utf-8')) as Record<string, { columns?: Record<string, string> }>
+      assert(
+        cpt.ok && (cpt.chunks || 0) >= 2 && !!cpt.dataPath?.endsWith('.txt') &&
+          cptInfo[cpt.datasetName!]?.columns?.prompt === 'text' &&
+          fs.readFileSync(cpt.dataPath!, 'utf-8').trim().split('\n').every((l) => !l.includes('\r') && l.length > 0),
+        '微调：CPT 直接产出 txt，dataset_info.json 映射 prompt=text'
+      )
+      const sft = buildCorpus({ mode: 'sft', chunkChars: 200, instructionTemplate: '请按《{title}》风格写小说' })
+      const sftRows = JSON.parse(fs.readFileSync(sft.dataPath!, 'utf-8')) as Array<{ messages: Array<{ role: string; content: string }> }>
+      const sftInfo = JSON.parse(fs.readFileSync(sft.datasetInfoPath!, 'utf-8')) as Record<string, {
+        formatting?: string
+        columns?: { messages?: string }
+        tags?: Record<string, string>
+      }>
+      const roles = sftRows[0]?.messages.map((m) => m.role).join(',')
+      assert(
+        sft.ok && !!sft.dataPath?.endsWith('.json') && roles === 'system,user,assistant' &&
+          sftRows[0].messages[2].content.length > 20 &&
+          sftInfo[sft.datasetName!]?.formatting === 'sharegpt' &&
+          sftInfo[sft.datasetName!]?.columns?.messages === 'messages' &&
+          sftInfo[sft.datasetName!]?.tags?.role_tag === 'role' &&
+          sftInfo[sft.datasetName!]?.tags?.system_tag === 'system',
+        '微调：SFT 产出 OpenAI messages（system 专家 / user 指令 / assistant 小说正文）'
+      )
+      const sftTargeted = buildCorpus({
+        mode: 'sft',
+        novelIds: [imp1.book!.id],
+        chunkChars: 200,
+        instructionTemplate: '请按《{title}》风格写小说',
+      })
+      const targetedRows = JSON.parse(fs.readFileSync(sftTargeted.dataPath!, 'utf-8')) as Array<{ messages: Array<{ role: string; content: string }> }>
+      assert(
+        sftRows[0].messages[0].content.includes('内化专家') &&
+          targetedRows[0].messages[1].content.includes('请按《夜雨笔记》风格写小说'),
+        '微调：SFT system 取咱们的专家、user 为带书名的写小说指令'
+      )
+      const ptYaml = renderTrainYaml(
+        { datasetName: cpt.datasetName!, datasetDir: cpt.datasetDir!, baseModel: 'Qwen/Qwen3.5-4B', outputName: 'out-pt' },
+        'out-pt'
+      )
+      const sftYaml = renderTrainYaml(
+        { datasetName: sft.datasetName!, datasetDir: sft.datasetDir!, baseModel: 'Qwen/Qwen3.5-4B', outputName: 'out-sft', mode: 'sft' },
+        'out-sft'
+      )
+      assert(
+        ptYaml.includes('stage: pt') && sftYaml.includes('stage: sft') &&
+          ptYaml.includes('quantization_bit: 4') && ptYaml.includes('finetuning_type: lora') &&
+          ptYaml.includes('llamafactory') === false && ptYaml.includes(`dataset: ${cpt.datasetName}`),
+        '微调：生成 LLaMA-Factory train.yaml（stage pt/sft + QLoRA 4bit）'
+      )
+      assert(
+        !startTrainingJob({ datasetName: 'not_registered', datasetDir: cpt.datasetDir!, baseModel: 'Qwen/Qwen3.5-4B', outputName: 'x' }).ok,
+        '微调：未注册数据集拒绝启动训练'
+      )
+      const env = probeFinetuneEnvironment(listNovels().length)
+      assert(
+        env.target?.model === 'Qwen3.5-4B-Q4_K_M.gguf' && env.target?.isActive === true,
+        '微调：环境探测锁定当前本地部署模型'
+      )
+      assert(
+        env.checks.some((c) => c.id === 'local-model' && c.ok) &&
+          env.checks.some((c) => c.id === 'novels' && c.ok) &&
+          env.checks.some((c) => c.id === 'llamafactory') &&
+          env.hfBaseModel.includes('Qwen'),
+        '微调：环境检查覆盖本地模型 / LLaMA-Factory / 小说语料 / HF 基座推导'
+      )
+      assert(
+        adapterLaunchCommand('/tmp/adapter', 'E:/moe-local/models/Qwen3.5-4B-Q4_K_M.gguf').includes('--lora'),
+        '微调：适配器加载命令对接 llama-server --lora'
+      )
+      const rProbe = await handleFinetuneRoutes({ method: 'GET', path: '/api/finetune/probe' })
+      const rExperts = await handleFinetuneRoutes({ method: 'GET', path: '/api/finetune/experts' })
+      const rNovels = await handleFinetuneRoutes({ method: 'GET', path: '/api/finetune/novels' })
+      const rCorpus = await handleFinetuneRoutes({ method: 'POST', path: '/api/finetune/corpus', body: { mode: 'sft', chunkChars: 200 } })
+      const rScript = await handleFinetuneRoutes({ method: 'GET', path: '/api/finetune/script', query: { datasetName: cpt.datasetName!, datasetDir: cpt.datasetDir! } })
+      const rJobs = await handleFinetuneRoutes({ method: 'GET', path: '/api/finetune/jobs' })
+      assert(
+        rProbe?.status === 200 && rExperts?.status === 200 && rNovels?.status === 200 &&
+          rCorpus?.status === 200 && rScript?.status === 200 && rJobs?.status === 200,
+        '微调：HTTP 路由 probe / experts / novels / corpus / script / jobs 全部可用'
+      )
+      // 真实对话积累 SFT：排除工具调用/图片/错误/过短，system 取专家
+      const chatDir = path.join(ftDir, 'sessions')
+      fs.mkdirSync(chatDir, { recursive: true })
+      const mkMsg = (role: string, content: string, extra: Record<string, unknown> = {}) => ({ role, content, ...extra })
+      const cleanMsgs = [
+        mkMsg('user', '请写一段雨夜旧书店的开头'),
+        mkMsg('assistant', '```choices\nA\n```\n雨水顺着玻璃蜿蜒而下，旧书店的灯在雾里晃成一团昏黄。'),
+        mkMsg('user', '继续'),
+        mkMsg('assistant', '好'),
+        mkMsg('user', '查一下天气'),
+        mkMsg('assistant', '正在查询', { tool_calls: [{ id: 'c1' }] }),
+        mkMsg('user', '看这张图'),
+        mkMsg('assistant', '这是一张旧照片', { images: ['data:image/png;base64,xx'] }),
+        mkMsg('user', '再写一段'),
+        mkMsg('assistant', '这是失败回复', { stopReason: 'error', errorMessage: 'boom' }),
+      ]
+      const toolMsgs = [
+        mkMsg('user', '帮我查资料'),
+        mkMsg('assistant', '调用工具中', { tool_calls: [{ id: 'c1' }] }),
+        mkMsg('tool', '结果', { tool_call_id: 'c1' }),
+        mkMsg('assistant', '资料显示旧书店建于民国年间，藏有大量手抄本。'),
+      ]
+      fs.writeFileSync(
+        path.join(chatDir, 's-clean.jsonl'),
+        JSON.stringify({ t: 'meta', id: 's-clean', at: '2026-01-01T00:00:00Z' }) + '\n' +
+          JSON.stringify({ t: 'turn', n: 1, messages: cleanMsgs, toolResults: [], at: '2026-01-01T00:00:01Z' }) + '\n',
+        'utf-8'
+      )
+      fs.writeFileSync(
+        path.join(chatDir, 's-tool.jsonl'),
+        JSON.stringify({ t: 'meta', id: 's-tool', at: '2026-01-01T00:00:00Z' }) + '\n' +
+          JSON.stringify({ t: 'turn', n: 1, messages: toolMsgs, toolResults: [], at: '2026-01-01T00:00:01Z' }) + '\n',
+        'utf-8'
+      )
+      const pairs = collectChatPairs({ dir: chatDir })
+      assert(
+        pairs.length === 1 && pairs[0].assistant.includes('雨水顺着玻璃') && !pairs[0].assistant.includes('```choices'),
+        '对话语料：只抽取干净的 user→assistant 轮次并清理 choices 提示块'
+      )
+      const stats = chatCorpusStats(chatDir)
+      assert(
+        stats.sessions === 1 && stats.pairs === 1 && stats.chars > 20,
+        '对话语料：统计可用会话数、轮次数与字数'
+      )
+      const chatSft = buildChatSftDataset({ dir: chatDir, name: 'moe_test_chat_sft' })
+      const chatRows = JSON.parse(fs.readFileSync(chatSft.dataPath!, 'utf-8')) as Array<{ messages: Array<{ role: string; content: string }> }>
+      const chatInfo = JSON.parse(fs.readFileSync(chatSft.datasetInfoPath!, 'utf-8')) as Record<string, { formatting?: string }>
+      assert(
+        chatSft.ok && chatSft.mode === 'sft' && chatSft.pairs === 1 &&
+          chatRows[0].messages.map((m) => m.role).join(',') === 'system,user,assistant' &&
+          chatRows[0].messages[0].content.includes('内化专家') &&
+          chatInfo[chatSft.datasetName!]?.formatting === 'sharegpt' &&
+          chatRows[0].messages[2].content.includes('雨水顺着玻璃'),
+        '对话语料：产出 LLaMA-Factory OpenAI messages（system 专家 / user 指令 / assistant 回复）'
+      )
+      assert(
+        !buildChatSftDataset({ dir: path.join(ftDir, 'empty-sessions') }).ok,
+        '对话语料：无可用真实对话时明确失败'
+      )
+      const rChatStats = await handleFinetuneRoutes({ method: 'GET', path: '/api/finetune/chat-corpus' })
+      assert(
+        rChatStats?.status === 200 && (rChatStats?.data as { ok: boolean; stats?: unknown }).ok === true &&
+          !!(rChatStats?.data as { stats?: unknown }).stats,
+        '微调：HTTP 路由 /api/finetune/chat-corpus GET 可用'
+      )
+      // 去 AI 味占位链路：Clean-Chunk 无损切块/还原 + LoRA 缺失时明确提示
+      const prevDeaiPath = process.env.MOE_DEAI_LORA_PATH
+      process.env.MOE_DEAI_LORA_PATH = path.join(ftDir, 'missing-lora.gguf')
+      try {
+        const chapter = '雨下了一整夜。\n\n\n沈砚推开旧书店的门，铜铃响了一声。\n他看见柜台后坐着个陌生女人，手里捏着半张泛黄的地图。\n\n“你终于来了。”她说。\n\n' +
+          '外面巷子里的水已经漫过台阶，印刷厂招工的红纸被泡得发白，墙根下堆着几只空木箱。'.repeat(20)
+        const chunks = splitCleanChunks(chapter)
+        const normalized = chapter.replace(/\r\n?/g, '\n').replace(/^\n+|\n+$/g, '')
+        assert(
+          chunks.length >= 3 && chunks.every((c) => c.charCount > 0) &&
+            joinCleanChunks(chunks, chunks.map((c) => c.text)) === normalized,
+          '去AI味：Clean-Chunk 切块并原位还原空行排版'
+        )
+        assert(
+          DEAI_SYSTEM_PROMPT.includes('深度去AI味') && DEAI_SYSTEM_PROMPT.includes('严格保留原文段落数'),
+          '去AI味：内置官方 v7.3 system prompt'
+        )
+        const deaiEnv = deaiEnvironment()
+        assert(
+          !deaiEnv.loraReady && deaiEnv.loraFile === DEAI_LORA_FILE &&
+            deaiEnv.downloadUrl.includes(DEAI_LORA_FILE) &&
+            deaiEnv.launchCommand.includes('--lora') &&
+            deaiEnv.launchCommand.includes('--reasoning off') &&
+            deaiEnv.params.minP === 0,
+          '去AI味：LoRA 缺失时给出下载地址与 llama-server 启动参数'
+        )
+        const wrap = await rewriteDeaiText({ text: chapter })
+        assert(
+          !wrap.ok && !!wrap.error?.includes(DEAI_LORA_FILE) && !!wrap.hint?.includes(DEAI_LORA_FILE),
+          '去AI味：LoRA 未下载时明确失败并给出占位提示，不伪造结果'
+        )
+        const rDeaiProbe = await handleFinetuneRoutes({ method: 'GET', path: '/api/finetune/deai/probe' })
+        const rDeaiPreview = await handleFinetuneRoutes({ method: 'POST', path: '/api/finetune/deai/preview', body: { text: chapter } })
+        const rDeaiRewrite = await handleFinetuneRoutes({ method: 'POST', path: '/api/finetune/deai/rewrite', body: { text: chapter } })
+        const probeData = rDeaiProbe?.data as { ok: boolean; deai?: { loraReady: boolean } }
+        const previewData = rDeaiPreview?.data as { ok: boolean; chunks?: number }
+        const rewriteData = rDeaiRewrite?.data as { ok: boolean; hint?: string }
+        assert(
+          probeData.ok === true && probeData.deai?.loraReady === false &&
+            previewData.ok === true && (previewData.chunks || 0) >= 3 &&
+            rewriteData.ok === false && !!rewriteData.hint?.includes(DEAI_LORA_FILE),
+          '去AI味：HTTP 路由 probe / preview / rewrite 全部可用'
+        )
+      } finally {
+        if (prevDeaiPath === undefined) delete process.env.MOE_DEAI_LORA_PATH
+        else process.env.MOE_DEAI_LORA_PATH = prevDeaiPath
+      }
+      assert(deleteNovel(imp2.book!.id) && listNovels().length === 1, '小说库：删除小说并同步清理 txt')
+      assert(Array.isArray(listAdapters('')), '微调：适配器清单可用')
+    } finally {
+      closeNovelDb()
+      if (prevNovelsDir === undefined) delete process.env.MOE_NOVELS_DIR
+      else process.env.MOE_NOVELS_DIR = prevNovelsDir
+      if (prevFtDir === undefined) delete process.env.MOE_FINETUNE_DIR
+      else process.env.MOE_FINETUNE_DIR = prevFtDir
+      if (prevCfg === undefined) delete process.env.MOE_CONFIG_PATH
+      else process.env.MOE_CONFIG_PATH = prevCfg
+    }
+  }
+
+  // ===== 整章文风训练（train-novel 规范）：清洗、整章切窗、命题反推、bf16 LoRA 配置与显存门槛 =====
+  {
+    const nvDir = path.join(tmpDir, 'novel-train')
+    fs.mkdirSync(nvDir, { recursive: true })
+    const prevNovelsDir = process.env.MOE_NOVELS_DIR
+    const prevFtDir = process.env.MOE_FINETUNE_DIR
+    process.env.MOE_NOVELS_DIR = path.join(nvDir, 'novels')
+    process.env.MOE_FINETUNE_DIR = path.join(nvDir, 'work')
+    try {
+      // 清洗：与上游 textutil.self_check 的期望输出逐字一致
+      const sampleRaw = [
+        '第二章 码头', '第二章 码头', '', '',
+        '　　他把伞收起来，雨水顺着伞骨', '滴到鞋面上，凉得发麻，可他没有', '动，只盯着对岸那盏灯。', '',
+        '“走。”', '“去哪？”', '“别问。”', '她 说 完 就笑了......', '（本章完）', '要求票价便宜一点的那班船，他说。',
+      ].join('\n')
+      const cleaned = cleanDocument(sampleRaw)
+      const expectedParas = [
+        '他把伞收起来，雨水顺着伞骨滴到鞋面上，凉得发麻，可他没有动，只盯着对岸那盏灯。',
+        '“走。”', '“去哪？”', '“别问。”', '她说完就笑了……', '要求票价便宜一点的那班船，他说。',
+      ]
+      assert(
+        cleaned.chapters.length === 1 && cleaned.chapters[0].title === '第二章 码头' &&
+          JSON.stringify(cleaned.chapters[0].paragraphs) === JSON.stringify(expectedParas) &&
+          cleaned.report.junkLines === 1 && cleaned.report.mergedLines === 2,
+        '整章训练：清洗接回硬换行、去广告与本章完、统一省略号（与上游自检一致）'
+      )
+
+      // 整章切窗：不分章长篇按分隔线切，覆盖完整、字数在 4000-6400、不切对话
+      const scenes: string[] = []
+      for (let s = 0; s < 19; s++) {
+        const lines: string[] = []
+        for (let i = 0; i < 30; i++) {
+          if (i % 6 === 3) {
+            lines.push(`“第${s + 1}场，你听见了吗？”`)
+            lines.push('“听见了。”')
+          } else {
+            lines.push(`风从河面上压过来，他把领子竖起，数着桥上的灯一盏一盏地灭，第${s + 1}场第${i + 1}段。`)
+          }
+        }
+        scenes.push(lines.join('\n'))
+      }
+      const unchaptered = cleanDocument(scenes.join('\n\n＊　＊　＊\n\n'))
+      const breaks = new Set(unchaptered.report.sceneBreaks)
+      const passages = iterPassages(unchaptered.chapters, 6000, 4000, breaks)
+      const covered = passages.flatMap((p) => Array.from({ length: p.end - p.start }, (_, i) => p.start + i))
+      const flatParas = unchaptered.chapters[0].paragraphs
+      assert(
+        unchaptered.chapters.length === 1 && unchaptered.chapters[0].title === '正文' && breaks.size === 18 &&
+          covered.length === flatParas.length && covered.every((v, i) => v === i) &&
+          passages.length >= 2 && passages.every((p) => p.chars >= 4000 && p.chars <= 6400) &&
+          passages.slice(1).every((p) => breaks.has(p.start)) &&
+          !passages.slice(1).some((p) => flatParas[p.start].startsWith('“') && flatParas[p.start - 1].startsWith('“')),
+        '整章训练：不分章长篇按场景分隔线切成 4000-6400 字整章，切点落分隔线且不切对话'
+      )
+
+      // 项目 + 清洗切窗 + 数据集落盘
+      let bookText = ''
+      for (let c = 1; c <= 8; c++) {
+        bookText += `第${c}章 雨夜\n`
+        for (let p = 0; p < 26; p++) {
+          bookText += (p % 7 === 0
+            ? `“你终于来了，第${c}章第${p}次。”她说。`
+            : `雨下了一整夜，第${c}章第${p}段，沈砚推开旧书店的门，铜铃响了一声，柜台后的女人捏着半张泛黄的地图，巷子里的水漫过台阶。`) + '\n'
+        }
+        bookText += '\n'
+      }
+      const novel = importNovel({ title: '雨夜书店', content: bookText, fileName: 'yuye.txt' })
+      assert(novel.ok && !!novel.book, '整章训练：导入目标长篇')
+      const project = createNovelProject({ name: '雨夜书店项目', novelIds: [novel.book!.id] })
+      assert(
+        listNovelProjects().some((p) => p.id === project.id) && project.novelIds.length === 1,
+        '整章训练：一个项目放一本目标长篇'
+      )
+      const prep = prepareNovelDataset({ projectId: project.id })
+      const prepStats = prep.stats
+      const trainJsonl = path.join(prep.processedDir!, 'sft', 'train.jsonl')
+      const readTrain = (): Array<{ instruction: string; input: string; output: string; id: string }> =>
+        fs.readFileSync(trainJsonl, 'utf-8').trim().split('\n').map((l) => JSON.parse(l) as { instruction: string; input: string; output: string; id: string })
+      const trainRows = readTrain()
+      assert(
+        prep.ok && !!prepStats && prepStats.books.length === 1 && prepStats.books[0].chapters === 8 &&
+          prepStats.trainSamples === trainRows.length && prepStats.trainSamples >= 2 &&
+          fs.existsSync(path.join(prep.processedDir!, 'cpt', 'books.jsonl')) &&
+          fs.existsSync(path.join(prep.processedDir!, 'passages.jsonl')) &&
+          fs.existsSync(path.join(prep.processedDir!, 'stats.json')),
+        '整章训练：清洗切窗产出 sft/train.jsonl、cpt/books.jsonl、passages.jsonl、stats.json'
+      )
+      assert(
+        trainRows.every((r) => INSTRUCTIONS.includes(r.instruction) && r.output.length >= 200 && r.id.length === 16) &&
+          trainRows.some((r) => r.input.includes('字数：约')) &&
+          new Set(trainRows.map((r) => r.output)).size === trainRows.length,
+        '整章训练：样本为「命题/章节/字数/前情 → 整章正文」，三套指令轮换且正文去重'
+      )
+      assert(
+        evalCharsFor(20 * 6000, 6000, 0.05) === 6000 && evalCharsFor(8 * 6000, 6000, 0.05) === 6000 &&
+          evalCharsFor(5000, 6000, 0.05) === 0,
+        '整章训练：按书长决定验证集大小（≥8 段留 1 段，≥20 段留 5%，短书不留）'
+      )
+      const para100 = '字'.repeat(100)
+      const split = splitTail(
+        [{ title: '一', paragraphs: [para100, para100, para100] }, { title: '二', paragraphs: [para100, para100] }],
+        250
+      )
+      assert(
+        split.cut === 2 && split.train.length === 1 && split.train[0].paragraphs.length === 2 &&
+          split.held.length === 2 && split.held[0].paragraphs.length === 1 && split.held[1].paragraphs.length === 2,
+        '整章训练：验证集取书尾，训练样本不与验证区重叠'
+      )
+
+      // 命题反推：走 OpenAI 兼容端点（本地 mock），结果按段落 id 落盘
+      const mock = http.createServer((req, res) => {
+        let raw = ''
+        req.on('data', (c) => { raw += c })
+        req.on('end', () => {
+          res.writeHead(200, { 'content-type': 'application/json' })
+          res.end(JSON.stringify({
+            choices: [{ message: { content: '命题：雨夜里沈砚在旧书店等一个十年没见的人，女人递来半张地图，气氛从戒备转为试探，停在女人说出暗号那一刻。' } }],
+          }))
+        })
+      })
+      await new Promise<void>((resolve) => mock.listen(0, '127.0.0.1', () => resolve()))
+      const mockPort = (mock.address() as { port: number }).port
+      try {
+        const firstPassage = JSON.parse(
+          fs.readFileSync(path.join(prep.processedDir!, 'passages.jsonl'), 'utf-8').trim().split('\n')[0]
+        ) as { id: string; book: string; chapter: string; text: string }
+        const premiseRes = await runPremiseBatchForTest(
+          { projectId: project.id, baseUrl: `http://127.0.0.1:${mockPort}/v1` },
+          [firstPassage]
+        )
+        assert(
+          premiseRes.ok && premiseRes.written === 1 &&
+            fs.readFileSync(path.join(prep.processedDir!, '..', 'premises.jsonl'), 'utf-8').includes(firstPassage.id),
+          '整章训练：命题反推走 OpenAI 兼容端点并按段落 id 落盘'
+        )
+        const reprep = prepareNovelDataset({ projectId: project.id })
+        assert(
+          reprep.ok && (reprep.stats?.withPremise || 0) >= 1 && readTrain().some((r) => r.input.includes('命题：')),
+          '整章训练：重新切窗后命题并入样本（premises.jsonl 按正文内容寻址不丢）'
+        )
+      } finally {
+        await new Promise<void>((resolve) => mock.close(() => resolve()))
+      }
+      assert(
+        premiseAsk({ book: '雨夜', chapter: '第3章 雨夜', text: '雨下了整夜。' }).includes('《雨夜》「第3章 雨夜」的正文') &&
+          premiseAsk({ book: '雨夜', text: '雨下了整夜。' }).includes('《雨夜》中一段的正文') &&
+          premiseAsk({ book: '雨夜', text: '雨下了整夜。' }).includes('约 6 字') &&
+          tidyPremise('命题：他笑了。\n') === '他笑了。' &&
+          tidyPremise('「她说完就笑了。」') === '她说完就笑了。',
+        '整章训练：命题提示词与输出清理（去前缀 / 引号 / 换行）'
+      )
+
+      // 只有示例书时不能开训
+      let demoText = ''
+      for (let i = 0; i < 60; i++) demoText += `示例短篇的第${i}段正文，风从河面上压过来，他把领子竖起。\n`
+      const demoBook = importNovel({ title: '示例 短篇', content: demoText, fileName: 'demo.txt' })
+      const demoProject = createNovelProject({ name: '示例项目', novelIds: [demoBook.book!.id] })
+      const demoPrep = prepareNovelDataset({ projectId: demoProject.id })
+      const demoReason = demoPrep.ok ? sampleOnlyReason(path.join(demoPrep.processedDir!, 'sft', 'train.jsonl')) : null
+      const demoStart = startNovelTrainJob({ projectId: demoProject.id, mode: 'sft', preset: 'quick', modelKey: '4b' })
+      assert(
+        demoPrep.ok && !!demoReason && demoReason.includes('示例') &&
+          !demoStart.ok && !!demoStart.error?.includes('示例'),
+        '整章训练：训练集只有示例书时拒绝开训'
+      )
+      assert(deleteNovelProject(demoProject.id) && !listNovelProjects().some((p) => p.id === demoProject.id), '整章训练：删除项目')
+
+      // 三档预设、CPT 配置、训练脚本与显存门槛
+      const cfgBase = { trainFile: 't.jsonl', evalFile: 'e.jsonl', outputDir: 'out' }
+      const sftQuick = novelSftConfig({ preset: 'quick', modelKey: '4b', ...cfgBase })
+      const sftStd = novelSftConfig({ preset: 'standard', modelKey: '4b', ...cfgBase })
+      const sftCare = novelSftConfig({ preset: 'careful', modelKey: '9b', ...cfgBase })
+      assert(
+        sftQuick.model_name === 'unsloth/Qwen3.5-4B' && sftQuick.load_in_4bit === false && sftQuick.load_in_16bit === true &&
+          sftQuick.max_seq_length === 6144 && sftQuick.lora_rank === 8 && sftQuick.lora_alpha === 8 && sftQuick.max_steps === 20 &&
+          sftQuick.learning_rate === 0.0002 && sftQuick.gradient_accumulation_steps === 4 &&
+          sftQuick.lr_scheduler_type === 'constant_with_warmup' && sftQuick.early_stopping_patience === 0 &&
+          sftStd.lora_rank === 16 && sftStd.lora_alpha === 16 && sftStd.num_train_epochs === 2 &&
+          sftStd.early_stopping_patience === 2 && sftStd.learning_rate === 0.0001 && sftStd.warmup_steps === 0.05 &&
+          sftStd.weight_decay === 0.01 && sftStd.lr_scheduler_type === 'cosine' && sftStd.max_steps === 0 &&
+          sftCare.lora_rank === 32 && sftCare.num_train_epochs === 3 && sftCare.model_name === 'unsloth/Qwen3.5-9B',
+        '整章训练：三档预设与上游一致（试跑 rank8 20步 / 标准 2轮 rank16 / 细读 3轮 rank32，seq 6144，bf16）'
+      )
+      const cptCfg = novelCptConfig({ modelKey: '4b', booksFile: 'b.jsonl', outputDir: 'out' })
+      assert(
+        cptCfg.max_seq_length === 2048 && cptCfg.lora_rank === 32 && cptCfg.gradient_accumulation_steps === 8 &&
+          cptCfg.learning_rate === 0.0001 && cptCfg.num_train_epochs === 1 && cptCfg.books_file === 'b.jsonl' &&
+          cptCfg.load_in_4bit === false,
+        '整章训练：CPT 配置与上游一致（seq 2048 / rank 32 / 梯度累积 8）'
+      )
+      assert(
+        NOVEL_SFT_SCRIPT.includes('completion_only_loss') && NOVEL_SFT_SCRIPT.includes('load_in_4bit=False') &&
+          NOVEL_SFT_SCRIPT.includes('enable_thinking') && NOVEL_SFT_SCRIPT.includes('EarlyStoppingCallback') &&
+          NOVEL_SFT_SCRIPT.includes('check_response_mask') && NOVEL_SFT_SCRIPT.includes('"max_length": None') &&
+          NOVEL_SFT_SCRIPT.includes('"packing": False') && !NOVEL_SFT_SCRIPT.includes('quantization_bit') &&
+          NOVEL_SFT_SCRIPT.includes('finetune_language_layers=True') &&
+          NOVEL_SFT_SCRIPT.includes('target_modules=cfg.get("lora_target_modules")') &&
+          NOVEL_CPT_SCRIPT.includes('dataset_text_field') && NOVEL_CPT_SCRIPT.includes('chunk_book') &&
+          NOVEL_CPT_SCRIPT.includes('load_in_4bit=False'),
+        '整章训练：训练脚本按上游实现（bf16 LoRA 不写 target_modules、completion_only_loss、超长丢弃不截断、早停）'
+      )
+      const gate4 = novelTrainingGate('4b', { name: 'RTX 3050 Laptop GPU', totalGb: 4, freeGb: 3.87 })
+      const gate9 = novelTrainingGate('9b', { name: 'RTX 4060 Ti', totalGb: 16, freeGb: 15 })
+      const gateOk = novelTrainingGate('4b', { name: 'RTX 4090', totalGb: 24, freeGb: 23 })
+      assert(
+        !gate4.ok && gate4.reasons[0].includes('4GB') && gate4.reasons[0].includes('10GB') &&
+          !gate9.ok && gate9.reasons[0].includes('22GB') && gateOk.ok &&
+          novelTrainingGate('4b', null).reasons[0].includes('NVIDIA'),
+        '整章训练：显存门槛按上游表判定（4B 需 10GB / 9B 需 22GB，不足直接拒绝）'
+      )
+      assert(
+        estimateNovelSteps('quick', 100) === 20 && estimateNovelSteps('standard', 100) === 50 &&
+          novelPresetList('standard', 100).some((p) => p.id === 'standard' && p.steps === 50 && p.selected === true),
+        '整章训练：按样本数估算步数（试跑封顶 20 步，标准 100 条 = 50 步）'
+      )
+      assert(
+        novelAdapterCommand('C:/runs/r1', 'unsloth/Qwen3.5-4B').includes('convert_lora_to_gguf.py') &&
+          novelAdapterCommand('C:/runs/r1', 'unsloth/Qwen3.5-4B').includes('--lora'),
+        '整章训练：训练完的 LoRA 给出转 GGUF 与 llama-server 加载命令'
+      )
+
+      // HTTP 路由
+      const rState = await handleFinetuneRoutes({
+        method: 'GET', path: '/api/finetune/novel/state', query: { projectId: project.id, modelKey: '4b' },
+      })
+      const stateData = rState?.data as {
+        ok: boolean
+        gate?: { ok: boolean }
+        prepared?: { ok: boolean; stats?: { trainSamples: number } }
+        projects?: unknown[]
+        presets?: unknown[]
+        models?: unknown[]
+        premise?: { total: number; withPremise: number }
+      }
+      assert(
+        rState?.status === 200 && stateData.ok === true && stateData.prepared?.ok === true &&
+          (stateData.projects?.length || 0) >= 1 && (stateData.presets?.length || 0) === 3 &&
+          (stateData.models?.length || 0) === 2 && !!stateData.gate && (stateData.premise?.withPremise || 0) >= 1,
+        '整章训练：HTTP /api/finetune/novel/state 返回项目、模型、预设、显存门槛与已切样本'
+      )
+      const rCreate = await handleFinetuneRoutes({
+        method: 'POST', path: '/api/finetune/novel/projects', body: { name: '临时项目', novelIds: [novel.book!.id] },
+      })
+      const createdId = (rCreate?.data as { project?: { id: string } }).project?.id || ''
+      const rPatch = await handleFinetuneRoutes({
+        method: 'PATCH', path: '/api/finetune/novel/projects', body: { id: createdId, name: '改名项目' },
+      })
+      const rDel = await handleFinetuneRoutes({ method: 'DELETE', path: '/api/finetune/novel/projects', query: { id: createdId } })
+      assert(
+        !!createdId && rPatch?.status === 200 && rDel?.status === 200 && !listNovelProjects().some((p) => p.id === createdId),
+        '整章训练：项目 HTTP 路由 create / patch / delete 可用'
+      )
+      const rPrep = await handleFinetuneRoutes({
+        method: 'POST', path: '/api/finetune/novel/prepare', body: { projectId: project.id, passageMax: 6000, passageMin: 4000 },
+      })
+      assert(rPrep?.status === 200 && (rPrep?.data as { ok: boolean }).ok === true, '整章训练：HTTP 路由 /api/finetune/novel/prepare 可用')
+      const emptyProject = createNovelProject({ name: '空项目', novelIds: [novel.book!.id] })
+      const rNoData = await handleFinetuneRoutes({
+        method: 'POST', path: '/api/finetune/novel/jobs', body: { projectId: emptyProject.id, mode: 'sft', preset: 'quick', modelKey: '4b' },
+      })
+      const noDataData = rNoData?.data as { ok: boolean; error?: string }
+      assert(
+        rNoData?.status === 200 && noDataData.ok === false && !!noDataData.error?.includes('数据集'),
+        '整章训练：未切样本的项目拒绝启动训练'
+      )
+      deleteNovelProject(emptyProject.id)
+      assert(deleteNovel(project.novelIds[0]) && deleteNovelProject(project.id), '整章训练：清理项目与书')
+    } finally {
+      closeNovelDb()
+      if (prevNovelsDir === undefined) delete process.env.MOE_NOVELS_DIR
+      else process.env.MOE_NOVELS_DIR = prevNovelsDir
+      if (prevFtDir === undefined) delete process.env.MOE_FINETUNE_DIR
+      else process.env.MOE_FINETUNE_DIR = prevFtDir
+    }
+  }
+
+  // ===== html 世界：单文件 HTML 的收藏 / 打开 / 重命名 / 删除 =====
+  {
+    const prevWorldsDir = process.env.MOE_WORLDS_DIR
+    process.env.MOE_WORLDS_DIR = path.join(tmpDir, 'html-worlds')
+    try {
+      // 从内容导入：标题取 <title>（解码实体），id 形如 w_xxxxxxxx
+      const w1 = importWorld({
+        html: '<!doctype html><html><head><title> 盐线 &amp; 灯塔 </title></head><body><canvas id="v"></canvas></body></html>',
+        source: 'index.html',
+      })
+      assert(
+        /^w_[a-f0-9]{8}$/.test(w1.id) &&
+          w1.title === '盐线 & 灯塔' &&
+          w1.bytes > 0 &&
+          listWorlds().length === 1 &&
+          extractWorldTitle('<html><body>没有标题</body></html>', '') === '未命名世界',
+        'html 世界：从内容导入，标题取 <title> 并解码实体'
+      )
+      // 从路径导入：没有 <title> 时标题回退到文件名，并记录来源
+      const srcFile = path.join(tmpDir, 'world-src.html')
+      fs.writeFileSync(srcFile, '<html><body><h1>来自磁盘</h1><script>1</script></body></html>')
+      const w2 = importWorld({ path: srcFile })
+      assert(
+        w2.title === 'world-src' &&
+          w2.source === srcFile &&
+          getWorld(w2.id)?.bytes === fs.statSync(srcFile).size,
+        'html 世界：从路径导入，标题回退到文件名并记录来源'
+      )
+      // 读回完整 HTML；列表包含两个世界
+      const read = readWorldHtml(w1.id)
+      const listed = listWorlds()
+      assert(
+        !!read &&
+          read.html.includes('<canvas id="v">') &&
+          read.world.id === w1.id &&
+          listed.length === 2 &&
+          listed.some((w) => w.id === w1.id) &&
+          listed.some((w) => w.id === w2.id),
+        'html 世界：读回完整 HTML，列表列出全部世界'
+      )
+      // 空内容 / 非 HTML / 含 NUL / 路径不存在一律拒绝
+      const rejects: Array<() => unknown> = [
+        () => importWorld({ html: '' }),
+        () => importWorld({ html: 'not html at all' }),
+        () => importWorld({ html: 'a\u0000b<div>x</div>' }),
+        () => importWorld({ path: path.join(tmpDir, 'missing.html') }),
+      ]
+      let threw = 0
+      for (const fn of rejects) {
+        try {
+          fn()
+        } catch (_e) {
+          threw++
+        }
+      }
+      assert(threw === 4, 'html 世界：空内容 / 非 HTML / 含 NUL / 路径不存在一律拒绝')
+      // 重命名生效；非法 id 与不存在的世界安全拒绝（防路径穿越）
+      const renamed = renameWorld(w1.id, '  新名字  ')
+      assert(
+        renamed?.title === '新名字' &&
+          renameWorld('../../etc/passwd', 'x') === null &&
+          readWorldHtml('../x') === null &&
+          deleteWorld('w_00000000') === false &&
+          getWorld('w_00000000') === null,
+        'html 世界：重命名生效，非法 id 与不存在的世界安全拒绝'
+      )
+      // HTTP 路由：list / read / rename / import / delete / 未知路由
+      const rList = handleWorldRoutes({ method: 'GET', path: '/api/worlds/list' })
+      const rRead = handleWorldRoutes({ method: 'GET', path: '/api/worlds/read', query: { id: w1.id } })
+      const rRen = handleWorldRoutes({
+        method: 'POST',
+        path: '/api/worlds/rename',
+        body: { id: w2.id, title: '磁盘来的世界' },
+      })
+      const rImp = handleWorldRoutes({
+        method: 'POST',
+        path: '/api/worlds/import',
+        body: { html: '<div>hi</div>', title: '小世界' },
+      })
+      const rDel = handleWorldRoutes({ method: 'POST', path: '/api/worlds/delete', body: { id: w1.id } })
+      const rUnknown = handleWorldRoutes({ method: 'GET', path: '/api/worlds/nope' })
+      const rNotMine = handleWorldRoutes({ method: 'GET', path: '/api/health' })
+      assert(
+        rList?.status === 200 &&
+          (rList?.data as { worlds: unknown[] }).worlds.length === 2 &&
+          (rRead?.data as { ok: boolean }).ok === true &&
+          ((rRead?.data as { html?: string }).html || '').includes('canvas') &&
+          (rRen?.data as { world?: { title: string } }).world?.title === '磁盘来的世界' &&
+          (rImp?.data as { world?: { title: string } }).world?.title === '小世界' &&
+          (rDel?.data as { ok: boolean }).ok === true &&
+          getWorld(w1.id) === null &&
+          (rUnknown?.data as { ok: boolean }).ok === false &&
+          rNotMine === null,
+        'html 世界：HTTP 路由 list / read / rename / import / delete 与未知路由处理'
+      )
+      // 经统一 dispatcher 也能走到
+      const d = await dispatch({ method: 'GET', path: '/api/worlds/list', query: {}, body: null })
+      assert(
+        d.status === 200 &&
+          Array.isArray((d.data as { worlds?: unknown[] }).worlds) &&
+          (d.data as { worlds: unknown[] }).worlds.length === 2,
+        'html 世界：经统一 dispatch 可访问 /api/worlds/list'
+      )
+      assert(
+        listWorlds().every((w) => deleteWorld(w.id)) && listWorlds().length === 0,
+        'html 世界：删除后世界清空'
+      )
+    } finally {
+      if (prevWorldsDir === undefined) delete process.env.MOE_WORLDS_DIR
+      else process.env.MOE_WORLDS_DIR = prevWorldsDir
+    }
+  }
+
+  // ===== html 世界结构学习：静态抽出引擎 / 场景对象 / 着色器 / 地面平面 / 能力 =====
+  {
+    const prevWorldsDir = process.env.MOE_WORLDS_DIR
+    process.env.MOE_WORLDS_DIR = path.join(tmpDir, 'html-worlds-structure')
+    try {
+      const demo = [
+        '<!doctype html><html><head><title>Demo World</title></head><body>',
+        '<h1>Demo</h1><h2>Port</h2>',
+        '<script>',
+        'const r = new THREE.WebGLRenderer();',
+        'const sea = new THREE.Mesh(geo, mat); sea.name = "sea";',
+        'const sky = new THREE.Mesh(geo2, mat2); sky.name = "sky";',
+        'const ground = new THREE.Mesh(new PlaneGeometry(120, 80, 1, 1).rotateX(-Math.PI / 2).translate(5, 0, -3), m);',
+        'mat.customProgramCacheKey = () => "demo-sea";',
+        '// DEMO_SKY',
+        'renderer.getContext(); requestPointerLock(); new AudioContext(); new THREE.InstancedMesh();',
+        'void main() {} void main() {}',
+        '</script></body></html>',
+      ].join('\n')
+      const a = analyzeWorldHtml(demo, 'Demo World')
+      assert(
+        a.engine === 'three' &&
+          a.kind === '3d' &&
+          a.sceneObjects.includes('sea') &&
+          a.sceneObjects.includes('sky'),
+        '世界结构：识别 three.js 3D 世界与场景命名对象'
+      )
+      assert(
+        a.shaders.includes('DEMO_SKY') && a.shaders.includes('demo-sea') && a.shaderEntries === 2,
+        '世界结构：抽出着色器线索（标记注释 + cache key）与着色器入口数'
+      )
+      const g0 = a.groundPlanes[0]
+      assert(
+        a.groundPlanes.length === 1 &&
+          g0.width === 120 &&
+          g0.height === 80 &&
+          g0.x === 5 &&
+          g0.y === 0 &&
+          g0.z === -3,
+        '世界结构：识别水平地面平面尺寸与位置'
+      )
+      assert(
+        a.features.some((f) => f.includes('three.js')) &&
+          a.features.includes('指针锁定') &&
+          a.features.includes('Web Audio 音效') &&
+          a.features.includes('实例化渲染') &&
+          a.uiText.includes('Demo') &&
+          a.summary.includes('three.js 3D 世界'),
+        '世界结构：能力清单、页面文案与一句话摘要'
+      )
+      const a2 = analyzeWorldHtml(
+        '<canvas></canvas><script>const c = document.querySelector("canvas").getContext("2d"); c.fillRect(0,0,1,1);</script>'
+      )
+      assert(
+        a2.engine === 'canvas2d' && a2.kind === '2d' && a2.features.includes('Canvas 2D 渲染'),
+        '世界结构：识别 Canvas 2D 世界'
+      )
+      const w = importWorld({ html: demo, title: 'Demo World' })
+      assert(
+        hasWorldStructure(w.id) === false && getWorldStructure(w.id) === null,
+        '世界结构：未学习时没有档案'
+      )
+      const s1 = learnWorldStructure(w.id)
+      const s2 = getWorldStructure(w.id)
+      assert(
+        !!s1 &&
+          s1.worldId === w.id &&
+          s1.title === 'Demo World' &&
+          !!s2 &&
+          s2.summary === s1.summary &&
+          hasWorldStructure(w.id) === true,
+        '世界结构：学习后写入 structure.json 并可读回'
+      )
+      const rLearn = handleWorldRoutes({ method: 'POST', path: '/api/worlds/learn', body: { id: w.id } })
+      const rStruct = handleWorldRoutes({
+        method: 'GET',
+        path: '/api/worlds/structure',
+        query: { id: w.id },
+      })
+      const rList = handleWorldRoutes({ method: 'GET', path: '/api/worlds/list' })
+      const rBad = handleWorldRoutes({
+        method: 'POST',
+        path: '/api/worlds/learn',
+        body: { id: 'w_00000000' },
+      })
+      const listed = (rList?.data as { worlds: Array<{ id: string; learned?: boolean }> }).worlds
+      assert(
+        (rLearn?.data as { ok: boolean }).ok === true &&
+          (rStruct?.data as { structure?: { worldId: string } }).structure?.worldId === w.id &&
+          listed.find((x) => x.id === w.id)?.learned === true &&
+          (rBad?.data as { ok: boolean }).ok === false,
+        '世界结构：HTTP 路由 learn / structure 与列表 learned 标记可用，未知世界拒绝'
+      )
+      assert(deleteWorld(w.id), '世界结构：清理测试世界')
+    } finally {
+      if (prevWorldsDir === undefined) delete process.env.MOE_WORLDS_DIR
+      else process.env.MOE_WORLDS_DIR = prevWorldsDir
+    }
   }
 
   // 清理（先关闭 SQLite 索引连接，避免 Windows 上文件被占用无法删除临时目录）
