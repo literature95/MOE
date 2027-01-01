@@ -1,8 +1,9 @@
 // HTML 世界：一个单文件 HTML 就是一个自成一体的世界（画面、声音、规则都在一个文件里）。
 // 顶部用浏览器式标签页切换世界（+ 导入 / 双击改名 / × 删除），中间 iframe 直接打开，
-// 右下角是对话浮窗（WorldDialog）：按世界分开保存，可以把当前世界的结构档案作为上下文问 AI。
+// 右侧是对话窗（WorldDialog）：可在浮动小窗 / 停靠右侧两种形态间切换，按世界分开保存，可引用结构档案问 AI。
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { DragEvent } from 'react'
+import SiriOrbCanvas from '../components/SiriOrbCanvas'
 import type { AppConfig } from '../store'
 import {
   deleteWorldApi,
@@ -21,6 +22,7 @@ import WorldStructurePanel from '../components/WorldStructurePanel'
 
 const SELECTED_KEY = 'moe_world_selected'
 const DIALOG_KEY = 'moe_world_dialog_open'
+const DOCK_KEY = 'moe_world_dialog_docked'
 
 function readSavedId(): string {
   try {
@@ -47,6 +49,20 @@ function readDialogOpen(): boolean {
 function saveDialogOpen(open: boolean): void {
   try {
     localStorage.setItem(DIALOG_KEY, open ? '1' : '0')
+  } catch (_e) {
+    /* 忽略 */
+  }
+}
+function readDocked(): boolean {
+  try {
+    return localStorage.getItem(DOCK_KEY) === '1'
+  } catch (_e) {
+    return false
+  }
+}
+function saveDocked(docked: boolean): void {
+  try {
+    localStorage.setItem(DOCK_KEY, docked ? '1' : '0')
   } catch (_e) {
     /* 忽略 */
   }
@@ -81,6 +97,7 @@ export default function HtmlWorldPage({ visible, config }: { visible: boolean; c
   const [structureOpen, setStructureOpen] = useState(false)
   const [learning, setLearning] = useState(false)
   const [dialogOpen, setDialogOpen] = useState(readDialogOpen)
+  const [docked, setDocked] = useState(readDocked)
   const fileRef = useRef<HTMLInputElement>(null)
   const stageRef = useRef<HTMLDivElement>(null)
   const blobUrlRef = useRef('')
@@ -188,6 +205,14 @@ export default function HtmlWorldPage({ visible, config }: { visible: boolean; c
   const toggleDialog = useCallback((open: boolean) => {
     setDialogOpen(open)
     saveDialogOpen(open)
+  }, [])
+
+  const toggleDock = useCallback(() => {
+    setDocked((prev) => {
+      const next = !prev
+      saveDocked(next)
+      return next
+    })
   }, [])
 
   const learnStructure = useCallback(async () => {
@@ -304,7 +329,7 @@ export default function HtmlWorldPage({ visible, config }: { visible: boolean; c
   }, [])
 
   const selected = worlds.find((w) => w.id === selectedId) || null
-  const dialogOffset = structureOpen ? 316 : 16
+  const dialogOffset = structureOpen ? 324 : 24
 
   return (
     <div
@@ -459,6 +484,7 @@ export default function HtmlWorldPage({ visible, config }: { visible: boolean; c
         </>
       )}
 
+      <div className={docked ? 'flex-1 flex min-h-0 relative' : 'flex-1 min-h-0 relative'}>
       <div ref={stageRef} className="flex-1 min-h-0 relative" style={{ background: '#0b0d0f' }}>
         {stageUrl ? (
           <iframe
@@ -538,6 +564,39 @@ export default function HtmlWorldPage({ visible, config }: { visible: boolean; c
         )}
       </div>
 
+      {/* 停靠态占列全高，浮窗态 absolute 悬浮；形态持久化 */}
+      {dialogOpen && selectedId && (
+        <WorldDialog
+          key={selectedId}
+          worldId={selectedId}
+          world={selected}
+          structure={structure}
+          config={config}
+          docked={docked}
+          onToggleDock={toggleDock}
+          offsetRight={dialogOffset}
+          structureOpen={structureOpen}
+          onToggleStructure={() => setStructureOpen((v) => !v)}
+          onClose={() => toggleDialog(false)}
+        />
+      )}
+      {!dialogOpen && selectedId && (
+        <button
+          onClick={() => toggleDialog(true)}
+          title="展开对话窗口"
+          aria-label="展开对话窗口"
+          className="absolute z-30 w-[60px] h-[60px] rounded-full flex items-center justify-center transition-transform hover:scale-105 active:scale-95"
+          style={{
+            right: docked ? 0 : dialogOffset,
+            bottom: 24,
+            filter: 'drop-shadow(0 10px 22px rgba(0,0,0,.55)) drop-shadow(0 0 14px rgba(70,210,255,.28))',
+          }}
+        >
+          <SiriOrbCanvas size={60} />
+        </button>
+      )}
+      </div>
+
       {error && !structureOpen && (
         <div
           className="absolute left-1/2 -translate-x-1/2 bottom-3 z-30 px-3 py-1.5 rounded-lg text-[11px] max-w-[70%] truncate"
@@ -546,35 +605,6 @@ export default function HtmlWorldPage({ visible, config }: { visible: boolean; c
         >
           {error}
         </div>
-      )}
-
-      {/* 对话浮窗：按世界分开保存 */}
-      {dialogOpen && selectedId && (
-        <WorldDialog
-          key={selectedId}
-          worldId={selectedId}
-          world={selected}
-          structure={structure}
-          config={config}
-          offsetRight={dialogOffset}
-          onClose={() => toggleDialog(false)}
-        />
-      )}
-      {!dialogOpen && selectedId && (
-        <button
-          onClick={() => toggleDialog(true)}
-          title="打开对话（问 AI 关于这个世界的任何问题）"
-          className="absolute z-30 px-3 py-2 rounded-full text-xs"
-          style={{
-            right: dialogOffset,
-            bottom: 60,
-            background: 'var(--accent)',
-            color: '#fff',
-            boxShadow: '0 8px 20px rgba(0,0,0,.28)',
-          }}
-        >
-          对话
-        </button>
       )}
 
       {dragOver && (

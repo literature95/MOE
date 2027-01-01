@@ -169,6 +169,61 @@ button,
   border-radius: 3px;
 }
 
+/* 深色对话窗：滚动条独立于应用主题，保持暗底细轨 */
+.orb-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.18) transparent;
+}
+.orb-scroll::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+.orb-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.orb-scroll::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.16);
+  border-radius: 3px;
+}
+.orb-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.3);
+}
+
+/* 对话窗拖拽调尺寸：左边缘调宽、右下角调宽高 */
+.orb-resize-left {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 7px;
+  cursor: ew-resize;
+  z-index: 10;
+  touch-action: none;
+}
+.orb-resize-left:hover,
+.orb-resize-left.on {
+  background: rgba(125, 211, 252, 0.18);
+}
+.orb-resize-corner {
+  position: absolute;
+  right: 2px;
+  bottom: 2px;
+  width: 18px;
+  height: 18px;
+  cursor: nwse-resize;
+  z-index: 10;
+  display: flex;
+  align-items: flex-end;
+  justify-content: flex-end;
+  opacity: 0.35;
+  transition: opacity 0.15s;
+  touch-action: none;
+}
+.orb-resize-corner:hover,
+.orb-resize-corner.on {
+  opacity: 1;
+}
+
 input,
 textarea,
 select {

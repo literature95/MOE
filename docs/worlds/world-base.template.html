@@ -33,7 +33,7 @@
     -webkit-backdrop-filter: blur(6px);
     transition: opacity .18s ease, transform .18s ease;
   }
-  .panel.off { opacity: 0; transform: translateY(4px); pointer-events: none; }
+  .panel.off, .panel.tucked { opacity: 0; transform: translateY(4px); pointer-events: none; }
   #dock {
     position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%);
     display: flex; align-items: center; gap: 6px; pointer-events: auto;
@@ -52,7 +52,7 @@
   #dock button:hover { opacity: .8; }
   #dock button.on:hover { opacity: 1; }
   #coord {
-    position: absolute; left: 50%; bottom: 60px; transform: translateX(-50%);
+    position: absolute; left: 50%; bottom: 106px; transform: translateX(-50%);
     display: none; align-items: center; gap: 10px; white-space: nowrap;
     padding: 5px 12px; border-radius: 8px;
     background: rgba(11, 13, 15, .82); border: 1px solid rgba(255, 179, 71, .45);
@@ -79,13 +79,98 @@
   .dot.up { background: #c9d3da; }
   .dot.mid { background: var(--bone); }
   .dot.down { background: #6f7d86; }
-  .bl { left: 18px; bottom: 18px; font-size: 12px; line-height: 1.75; }
+  .bl { left: 18px; bottom: 18px; font-size: 12px; line-height: 1.75; background: rgba(11, 13, 15, .84); backdrop-filter: blur(3px); -webkit-backdrop-filter: blur(3px); }
   .lg { display: flex; align-items: baseline; gap: 8px; }
   .lg b { display: inline-block; width: 14px; font-weight: 700; }
   .lg span { color: var(--dim); font-family: var(--m); font-size: 11px; }
   .sep { height: 1px; background: rgba(232, 228, 218, .12); margin: 6px 0; }
   .dim { color: var(--faint); font-family: var(--m); font-size: 10px; letter-spacing: .04em; }
   .br { right: 18px; bottom: 18px; font-size: 11px; color: var(--dim); padding: 8px 12px; }
+  .tabs { display: flex; gap: 4px; margin-bottom: 10px; border-bottom: 1px solid rgba(232,228,218,.12); padding-bottom: 8px; }
+  .tabs button {
+    appearance: none; border: 1px solid transparent; background: transparent; color: var(--dim);
+    font-family: var(--f); font-size: 11px; padding: 4px 10px; border-radius: 6px; cursor: pointer;
+  }
+  .tabs button.on { color: var(--bone); border-color: rgba(232,228,218,.32); background: rgba(232,228,218,.08); }
+  .cosmos-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-family: var(--m); font-size: 11px; padding: 2px 0; }
+  .cosmos-row span { color: var(--dim); font-family: var(--f); }
+  .cosmos-row b { color: var(--bone); font-weight: 500; }
+  .cosmos-row b.amber { color: var(--amber); }
+  .cosmos-row input {
+    width: 96px; text-align: right; font-family: var(--m); font-size: 11px;
+    color: var(--cyan); background: rgba(94,200,229,.07);
+    border: 1px solid rgba(94,200,229,.3); border-radius: 5px; padding: 2px 5px;
+  }
+  .cosmos-scale { display: flex; gap: 5px; margin: 6px 0 8px; }
+  .cosmos-scale button {
+    appearance: none; flex: 1; font-family: var(--f); font-size: 11px; padding: 4px 6px;
+    border-radius: 6px; cursor: pointer; color: var(--dim);
+    border: 1px solid rgba(232,228,218,.16); background: transparent;
+  }
+  .cosmos-scale button.on { color: #101316; background: var(--cyan); border-color: var(--cyan); }
+  .cosmos-note { margin: 8px 0 0; font-size: 10px; line-height: 1.5; color: var(--faint); }
+  .cosmos-act {
+    appearance: none; width: 100%; margin-top: 8px; padding: 6px 8px;
+    font-family: var(--f); font-size: 11px; border-radius: 6px; cursor: pointer;
+    color: var(--cyan); border: 1px solid rgba(94,200,229,.38); background: rgba(94,200,229,.08);
+  }
+  .cosmos-act:hover { background: rgba(94,200,229,.16); }
+  #cosmos-status { margin-top: 6px; font-family: var(--m); font-size: 10px; color: var(--amber); }
+  #tl-elements { max-height: calc(100vh - 180px); overflow-y: auto; padding-right: 2px; }
+  .el-hint { margin: 4px 0 8px; font-size: 10px; line-height: 1.5; color: var(--dim); }
+  .el-group-title {
+    margin: 10px 0 5px; font-family: var(--m); font-size: 10px;
+    letter-spacing: .12em; color: var(--steel); border-bottom: 1px solid rgba(232,228,218,.12);
+    padding-bottom: 3px;
+  }
+  .el-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
+  .el-item {
+    appearance: none; text-align: left; cursor: pointer; padding: 5px 7px;
+    border: 1px solid rgba(232,228,218,.16); border-radius: 7px;
+    background: rgba(232,228,218,.03); color: var(--bone);
+    font-family: var(--f); font-size: 11px; line-height: 1.35;
+    transition: border-color .15s, background .15s;
+  }
+  .el-item:hover { border-color: rgba(94,200,229,.55); background: rgba(94,200,229,.08); }
+  .el-item.on { border-color: var(--cyan); background: rgba(94,200,229,.18); }
+  .el-item span { display: block; font-family: var(--m); font-size: 9px; color: var(--faint); }
+  .el-ops {
+    display: flex; gap: 5px; margin-top: 10px;
+    position: sticky; bottom: -2px; padding: 6px 0 2px;
+    background: rgba(11, 13, 15, .94);
+  }
+  .el-ops button {
+    appearance: none; flex: 1; cursor: pointer; padding: 5px 6px;
+    border: 1px solid rgba(232,228,218,.18); border-radius: 6px;
+    background: transparent; color: var(--dim); font-family: var(--f); font-size: 10px;
+  }
+  .el-ops button:hover { color: var(--bone); border-color: rgba(232,228,218,.4); }
+  #timeline-bar {
+    position: absolute; left: 50%; bottom: 56px; transform: translateX(-50%);
+    width: min(500px, calc(100vw - 36px)); box-sizing: border-box;
+    display: flex; align-items: center; gap: 6px; pointer-events: auto;
+    padding: 6px 10px; border-radius: 10px;
+    background: rgba(11, 13, 15, .78);
+    border: 1px solid rgba(232, 228, 218, .16);
+    backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+  }
+  #timeline-bar button {
+    appearance: none; border: 1px solid rgba(232,228,218,.18); background: transparent;
+    color: var(--bone); font-family: var(--f); font-size: 11px; padding: 3px 8px;
+    border-radius: 6px; cursor: pointer; white-space: nowrap;
+  }
+  #timeline-bar button:hover { border-color: rgba(232,228,218,.4); }
+  #timeline-bar button.on { color: #101316; background: var(--amber); border-color: var(--amber); }
+  #tl-scrub { flex: 1; min-width: 60px; accent-color: var(--amber); cursor: pointer; }
+  #tl-readout { font-family: var(--m); font-size: 10px; color: var(--dim); white-space: nowrap; }
+  #tl-event {
+    position: absolute; left: 50%; bottom: 98px; transform: translateX(-50%);
+    font-family: var(--f); font-size: 11px; color: var(--amber);
+    padding: 4px 10px; border-radius: 7px; pointer-events: none; opacity: 0;
+    background: rgba(11,13,15,.82); border: 1px solid rgba(255,179,71,.4);
+    transition: opacity .2s ease; white-space: nowrap;
+  }
+  #tl-event.show { opacity: 1; }
   @media (max-width: 720px) {
     .tl { max-width: 220px; }
     .tl h1 { font-size: 16px; }
@@ -98,9 +183,53 @@
 <canvas id="view"></canvas>
 <div id="hud">
   <div class="panel tl" id="hud-tl">
-    <div class="eyebrow">WORLD MODEL / BASE</div>
-    <h1>世界模型 · 底座</h1>
-    <p>一个平面：东西南北铺在面上，上中下立在面上。</p>
+    <div class="tabs" id="tl-tabs">
+      <button data-tab="base">底座</button>
+      <button data-tab="cosmos">宇宙规则</button>
+      <button data-tab="elements" class="on">3D 元素库</button>
+    </div>
+    <div id="tl-base" style="display:none">
+      <div class="eyebrow">WORLD MODEL / BASE</div>
+      <h1>世界模型 · 底座</h1>
+      <p>一个平面：东西南北铺在面上，上中下立在面上。</p>
+    </div>
+    <div id="tl-cosmos" style="display:none">
+      <div class="eyebrow">COSMOS / RULES</div>
+      <p style="margin:4px 0 4px;font-size:12px;color:var(--bone);font-weight:600">宇宙规则 · 常量与定律</p>
+      <div class="cosmos-scale" id="cosmos-scale">
+        <button data-scale="si">SI 真实尺度</button>
+        <button data-scale="observable" class="on">可观测 ×10⁻⁷</button>
+      </div>
+      <div class="cosmos-row"><span>光速 c</span><input id="cos-c" type="text" value="299792458"></div>
+      <div class="cosmos-row"><span>引力常数 G</span><input id="cos-G" type="text" value="6.67430e-11"></div>
+      <div class="cosmos-row"><span>表面重力 g</span><input id="cos-g" type="text" value="9.80665"></div>
+      <div class="cosmos-row"><span>哈勃常数 H₀</span><input id="cos-H0" type="text" value="67.4"></div>
+      <div class="sep"></div>
+      <div class="cosmos-row"><span>约化普朗克 ħ</span><b>1.0546e-34</b></div>
+      <div class="cosmos-row"><span>玻尔兹曼 k_B</span><b>1.3806e-23</b></div>
+      <div class="cosmos-row"><span>真空介电 ε₀</span><b>8.8542e-12</b></div>
+      <div class="cosmos-row"><span>精细结构 α⁻¹</span><b id="cos-alpha">137.036</b></div>
+      <div class="cosmos-row"><span>真空磁导 μ₀</span><b id="cos-mu0">1.2566e-6</b></div>
+      <div class="cosmos-row"><span>普朗克长度 ℓ_P</span><b id="cos-lp">1.6163e-35 m</b></div>
+      <div class="cosmos-row"><span>哈勃长度 c/H₀</span><b id="cos-rh">1.37e26 m</b></div>
+      <div class="cosmos-row"><span>跨平面光行时</span><b id="cos-cross">2.00e-8 s</b></div>
+      <div class="cosmos-row"><span>1 秒自由落体</span><b id="cos-fall">4.90 m</b></div>
+      <button class="cosmos-act" id="cos-pulse">发射光脉冲 · 观察因果波前</button>
+      <div id="cosmos-status"></div>
+      <p class="cosmos-note">尺度映射：1 u = 1 m，Δt = 1/60 s，重力与光速同源派生。可观测模式仅缩放光速以便看见波前，SI 真值仍保存在常量表；所有改动记入规则日志，供确定性回放。</p>
+    </div>
+    <div id="tl-elements">
+      <div class="eyebrow">ELEMENT LIBRARY / 3D</div>
+      <p style="margin:4px 0 0;font-size:12px;color:var(--bone);font-weight:600">3D 元素库 · 沙盘建模</p>
+      <p class="el-hint">点选元素 → 在地面点击落位（4m 吸附，Shift 精调，Esc 取消）。已放元素可点选拖拽、旋转、Delete 删除。</p>
+      <div id="el-groups"></div>
+      <div class="el-ops">
+        <button id="el-save">保存布局</button>
+        <button id="el-load">恢复布局</button>
+        <button id="el-blank">空白沙盘</button>
+      </div>
+      <div id="el-status" style="margin-top:6px;font-family:var(--m);font-size:10px;color:var(--amber)"></div>
+    </div>
   </div>
   <div class="panel tr" id="hud-tr">
     <div class="group" id="views">
@@ -112,6 +241,12 @@
       <button data-layer="up" class="on"><i class="dot up"></i>上</button>
       <button data-layer="mid" class="on"><i class="dot mid"></i>中</button>
       <button data-layer="down" class="on"><i class="dot down"></i>下</button>
+      <button id="layer-grid" title="坐标参考格：开 / 关">格</button>
+    </div>
+    <div class="group" id="town-acts">
+      <button id="town-drop">投放木箱</button>
+      <button id="town-gust">吹一阵风</button>
+      <button id="town-reset">重置小镇</button>
     </div>
   </div>
   <div class="panel bl" id="hud-bl">
@@ -124,11 +259,20 @@
     <div class="lg"><b>中</b><span>平面 y = 0</span></div>
     <div class="lg"><b>下</b><span>y &lt; 0</span></div>
     <div class="sep"></div>
-    <div class="dim">平面 240 × 240 · 格 20 · 层距 40</div>
+    <div class="dim">平面 240 × 240 m · 格 4 m · 街区 20 m · 层距 40 m</div>
   </div>
   <div class="panel br" id="hud-br">拖拽旋转 · 滚轮缩放 · Ctrl+拖拽平移 · 双击复位</div>
-  <div id="coord"><b id="coord-name"></b><span id="coord-xyz"></span><span>拖拽定位 · 网格 20 · Shift 精调 · Delete 删除</span></div>
-  <div id="dock" title="四个角的面板：亮 = 显示，暗 = 收起">
+  <div id="coord"><b id="coord-name"></b><span id="coord-xyz"></span><span>拖拽定位 · 吸附 4 m · Shift 精调 · Delete 删除</span></div>
+  <div id="tl-event"></div>
+  <div id="timeline-bar" title="确定性时间轴：固定步长 1/60s，物理与时间线共用 tick">
+    <button id="tl-play" class="on">暂停</button>
+    <button id="tl-step">一步</button>
+    <button id="tl-reset">复位</button>
+    <button id="tl-speed">1×</button>
+    <input id="tl-scrub" type="range" min="0" max="720" value="0">
+    <span id="tl-readout">t 0.00s · #0</span>
+  </div>
+  <div id="dock" title="四角面板默认收起；点击图标可按需显示">
     <button data-corner="tl" class="on" title="左上 · 标题" aria-label="左上标题"><svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.2"><rect x="2" y="2" width="12" height="12" rx="2" opacity=".45"/><rect x="2" y="2" width="5" height="5" rx="1" fill="currentColor" stroke="none"/></svg></button>
     <button data-corner="tr" class="on" title="右上 · 视角 / 图层" aria-label="右上视角与图层"><svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.2"><rect x="2" y="2" width="12" height="12" rx="2" opacity=".45"/><rect x="9" y="2" width="5" height="5" rx="1" fill="currentColor" stroke="none"/></svg></button>
     <button data-corner="bl" class="on" title="左下 · 方位 / 规格" aria-label="左下方位与规格"><svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.2"><rect x="2" y="2" width="12" height="12" rx="2" opacity=".45"/><rect x="2" y="9" width="5" height="5" rx="1" fill="currentColor" stroke="none"/></svg></button>
@@ -136,17 +280,22 @@
   </div>
 </div>
 <script>/*__THREE_JS__*/</script>
+<script>(function () { var exports = {}; /*__RAPIER_CJS__*/ window.RAPIER = exports; })();</script>
 <script>
-(function () {
+(async function () {
   'use strict';
   var T = window.THREE;
   if (!T) { document.body.innerHTML = '<p style="font:14px sans-serif;padding:24px">three.js 未加载</p>'; return; }
+  var rapierReady = false;
+  try {
+    if (window.RAPIER && RAPIER.init) { await RAPIER.init(); rapierReady = true; }
+  } catch (e) { console.error('Rapier 初始化失败：', e); }
 
   // ---- 世界模型底座常量（坐标约定：东 +X / 西 −X / 南 +Z / 北 −Z / 中 y=0 / 上 y>0 / 下 y<0）----
-  var HALF = 120;       // 平面半边长 → 240 × 240
-  var CELL = 20;        // 细格
-  var MAJOR = 60;       // 粗格
-  var LAYER = 40;       // 上 / 下 层离中面的距离
+  var HALF = 120;       // 平面半边长 → 240 × 240 m（1u = 1m）
+  var CELL = 4;         // 细格 / 拖拽吸附：4 m
+  var MAJOR = 20;       // 粗格 / 街区：20 m
+  var LAYER = 40;       // 上 / 下 层离中面的距离：40 m
   var AXIS_TOP = 68;
   var AXIS_BOT = -62;
   var COL = {
@@ -159,10 +308,14 @@
   var renderer = new T.WebGLRenderer({ canvas: canvas, antialias: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   renderer.outputEncoding = T.sRGBEncoding;
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = T.PCFSoftShadowMap;
+  renderer.toneMapping = T.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.18;
 
   var scene = new T.Scene();
   scene.background = new T.Color(COL.ink);
-  var camera = new T.PerspectiveCamera(42, 1, 0.1, 3000);
+  var camera = new T.PerspectiveCamera(48, 1, 0.2, 2400);
 
   // ---------- 工具 ----------
   function segments(points, color, opacity) {
@@ -255,25 +408,29 @@
     gMid.add(plane);
   })();
 
-  // 细格 / 粗格 / 边框
-  gMid.add(gridLines(HALF, CELL, COL.minor, 0.34, 0.05, MAJOR));
-  gMid.add(gridLines(HALF, MAJOR, COL.major, 0.5, 0.08, 0));
+  // 坐标参考格（可开关；小镇有自己的地面时默认收起，避免盖住地表）
+  var gGrid = new T.Group();
+  gGrid.name = 'reference-grid';
+  gGrid.add(gridLines(HALF, CELL, COL.minor, 0.22, 0.06, MAJOR));
+  gGrid.add(gridLines(HALF, MAJOR, COL.major, 0.38, 0.09, 0));
+  gGrid.visible = false;
+  gMid.add(gGrid);
   gMid.add(squareOutline(HALF, COL.bone, 0.5, 0.15));
 
-  // 两条主轴线：东西（琥珀）/ 南北（青）
+  // 两条主轴线：东西（琥珀）/ 南北（青），贴地不凸起
   (function () {
     var ew = new T.Mesh(
-      new T.BoxGeometry(HALF * 2, 0.32, 1.1),
-      new T.MeshBasicMaterial({ color: COL.amber, transparent: true, opacity: 0.78 })
+      new T.BoxGeometry(HALF * 2, 0.06, 0.6),
+      new T.MeshBasicMaterial({ color: COL.amber, transparent: true, opacity: 0.7 })
     );
-    ew.position.y = 0.12;
+    ew.position.y = 0.05;
     ew.name = 'axis-ew';
     gMid.add(ew);
     var ns = new T.Mesh(
-      new T.BoxGeometry(1.1, 0.32, HALF * 2),
-      new T.MeshBasicMaterial({ color: COL.cyan, transparent: true, opacity: 0.78 })
+      new T.BoxGeometry(0.6, 0.06, HALF * 2),
+      new T.MeshBasicMaterial({ color: COL.cyan, transparent: true, opacity: 0.7 })
     );
-    ns.position.y = 0.12;
+    ns.position.y = 0.05;
     ns.name = 'axis-ns';
     gMid.add(ns);
   })();
@@ -286,15 +443,15 @@
 
   // 四向标签（放在平面外沿）
   function dirLabel(text, sub, color, x, y, z) {
-    var l = makeLabel(text, sub, color, 96, 24);
+    var l = makeLabel(text, sub, color, 64, 8);
     l.position.set(x, y, z);
     l.name = 'label-' + text;
     gMid.add(l);
   }
-  dirLabel('北', 'N · −Z', '#5ec8e5', 0, 3, -140);
-  dirLabel('南', 'S · +Z', '#5ec8e5', 0, 3, 140);
-  dirLabel('东', 'E · +X', '#ffb347', 140, 3, 0);
-  dirLabel('西', 'W · −X', '#ffb347', -140, 3, 0);
+  dirLabel('北', 'N · −Z', '#5ec8e5', 0, 2, -131);
+  dirLabel('南', 'S · +Z', '#5ec8e5', 0, 2, 131);
+  dirLabel('东', 'E · +X', '#ffb347', 131, 2, 0);
+  dirLabel('西', 'W · −X', '#ffb347', -131, 2, 0);
 
   // 原点「中」：环 + 点 + 标签
   (function () {
@@ -310,8 +467,8 @@
     );
     dot.position.y = 0.24;
     gMid.add(dot);
-    var l = makeLabel('中', '平面 · y = 0', '#e8e4da', 72, 15);
-    l.position.set(22, 4, 22);
+    var l = makeLabel('中', '平面 y = 0', '#e8e4da', 56, 6);
+    l.position.set(10, 2, 10);
     l.name = 'label-中';
     gMid.add(l);
   })();
@@ -346,16 +503,16 @@
 
   var gUp = layerFrame(LAYER, 0.55);
   gUp.name = 'layer-up';
-  var upLabel = makeLabel('上', 'y > 0', '#c9d3da', 72, 15);
-  upLabel.position.set(22, LAYER + 4, 22);
+  var upLabel = makeLabel('上', 'y > 0', '#c9d3da', 56, 6);
+  upLabel.position.set(10, LAYER + 3, 10);
   upLabel.name = 'label-上';
   gUp.add(upLabel);
   scene.add(gUp);
 
   var gDown = layerFrame(-LAYER, 0.42);
   gDown.name = 'layer-down';
-  var downLabel = makeLabel('下', 'y < 0', '#8d9aa3', 72, 15);
-  downLabel.position.set(22, -LAYER + 4, 22);
+  var downLabel = makeLabel('下', 'y < 0', '#8d9aa3', 56, 6);
+  downLabel.position.set(10, -LAYER + 3, 10);
   downLabel.name = 'label-下';
   gDown.add(downLabel);
   scene.add(gDown);
@@ -377,7 +534,7 @@
   var coordXyzEl = document.getElementById('coord-xyz');
 
   var selRing = new T.Mesh(
-    new T.RingGeometry(6, 6.8, 48).rotateX(-Math.PI / 2),
+    new T.RingGeometry(0.7, 0.85, 48).rotateX(-Math.PI / 2),
     new T.MeshBasicMaterial({ color: COL.amber, side: T.DoubleSide, transparent: true, opacity: .9 })
   );
   selRing.name = 'asset-selection-ring';
@@ -406,8 +563,8 @@
       return;
     }
     selRing.visible = true;
-    selRing.position.set(selectedAsset.group.position.x, selectedAsset.group.position.y + 0.35, selectedAsset.group.position.z);
-    var s = Math.max(1, selectedAsset.radius * 1.45 / 6);
+    selRing.position.set(selectedAsset.group.position.x, selectedAsset.group.position.y + 0.08, selectedAsset.group.position.z);
+    var s = Math.max(0.6, selectedAsset.radius * 1.45 / 0.85);
     selRing.scale.set(s, 1, s);
     coordEl.style.display = 'flex';
     updateCoord(selectedAsset);
@@ -423,41 +580,35 @@
     var name = String(opts.name || ('素材 ' + assetSeq));
     var kind = opts.kind || 'box';
     var x = Number(opts.x) || 0, y = Number(opts.y) || 0, z = Number(opts.z) || 0;
-    var w = Number(opts.w) || 8, h = Number(opts.h) || 8, d = Number(opts.d) || 8;
+    var w = Number(opts.w) || 1, h = Number(opts.h) || 1, d = Number(opts.d) || 1;
     var color = typeof opts.color === 'number' ? opts.color : COL.amber;
     var g = new T.Group();
     g.name = 'asset:' + id;
     g.userData.assetId = id;
     var geo, mat;
+    function pbr(c, r) { return new T.MeshStandardMaterial({ color: c, roughness: r === undefined ? 0.82 : r, metalness: 0.04 }); }
     if (kind === 'sphere') {
       geo = new T.SphereGeometry(Math.max(w, h, d) / 2, 20, 14);
-      mat = new T.MeshBasicMaterial({ color: shade(color, .9) });
+      mat = pbr(shade(color, .9));
     } else if (kind === 'cylinder') {
       geo = new T.CylinderGeometry(w / 2, w / 2, h, 20);
-      mat = new T.MeshBasicMaterial({ color: shade(color, .85) });
+      mat = pbr(shade(color, .85));
     } else {
       geo = new T.BoxGeometry(w, h, d);
       mat = [
-        new T.MeshBasicMaterial({ color: shade(color, .72) }),
-        new T.MeshBasicMaterial({ color: shade(color, .6) }),
-        new T.MeshBasicMaterial({ color: shade(color, 1.05) }),
-        new T.MeshBasicMaterial({ color: shade(color, .42) }),
-        new T.MeshBasicMaterial({ color: shade(color, .84) }),
-        new T.MeshBasicMaterial({ color: shade(color, .68) }),
+        pbr(shade(color, .72)), pbr(shade(color, .6)), pbr(shade(color, 1.05)),
+        pbr(shade(color, .42)), pbr(shade(color, .84)), pbr(shade(color, .68)),
       ];
     }
     var mesh = new T.Mesh(geo, mat);
     mesh.position.y = h / 2;
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
     mesh.name = 'asset-body:' + id;
     mesh.userData.assetId = id;
     g.add(mesh);
-    if (kind === 'box' || kind === 'cylinder') {
-      var edges = new T.LineSegments(new T.EdgesGeometry(geo), new T.LineBasicMaterial({ color: COL.bone, transparent: true, opacity: .35 }));
-      edges.position.y = h / 2;
-      g.add(edges);
-    }
-    var label = makeLabel(name, '', '#e8e4da', 22, 5);
-    label.position.set(0, h + 7, 0);
+    var label = makeLabel(name, '', '#e8e4da', 22, Math.max(1.1, h * 0.35));
+    label.position.set(0, h + Math.max(1.2, h * 0.35), 0);
     label.name = 'asset-label:' + id;
     g.add(label);
     g.position.set(x, y, z);
@@ -501,9 +652,155 @@
     return null;
   }
 
+  // ---------- 宇宙规则层：SI 常量 + 尺度映射 + 因果波前 ----------
+  // 空间刻度与底座一致：1 细格 = 20 u = 1 m；时间步 DT = 1/60 s。
+  // SI 常量保留真值；可观测模式只对 c 施加显式缩放，让光速在 240u 平面内可见。
+  var UNIT_PER_METER = 1;
+  var DT = 1 / 60;
+  var COS = {
+    c: 299792458, G: 6.67430e-11, g: 9.80665, H0: 67.4,
+    hbar: 1.054571817e-34, kB: 1.380649e-23, eps0: 8.8541878128e-12,
+    e: 1.602176634e-19, sigma: 5.670374419e-8, TCMB: 2.7255,
+    Lambda: 1.1056e-52, cScale: 1e-7
+  };
+  var COS_EDITABLE = ['c', 'G', 'g', 'H0', 'cScale'];
+  var cosmosLog = [];
+  function cEffU() { return COS.c * UNIT_PER_METER * COS.cScale; }
+  function causalDelay(meters) { return Number(meters) / COS.c; }
+  function fmtSci(n, d) {
+    if (!isFinite(n) || n === 0) return '0';
+    var e = Math.floor(Math.log10(Math.abs(n)));
+    var m = n / Math.pow(10, e);
+    return m.toFixed(d === undefined ? 2 : d) + 'e' + (e >= 0 ? '+' : '') + e;
+  }
+  function cosmosDerived() {
+    var H0si = COS.H0 * 1000 / 3.0856775814913673e22;
+    return {
+      mu0: 1 / (COS.eps0 * COS.c * COS.c),
+      alpha: COS.e * COS.e / (4 * Math.PI * COS.eps0 * COS.hbar * COS.c),
+      lPlanck: Math.sqrt(COS.hbar * COS.G / Math.pow(COS.c, 3)),
+      tPlanck: Math.sqrt(COS.hbar * COS.G / Math.pow(COS.c, 5)),
+      hubbleLength: COS.c / H0si,
+      crossPlaneSec: (HALF * 2 / UNIT_PER_METER) / COS.c,
+      fall1sMeter: 0.5 * COS.g,
+      cEffUnitPerSec: cEffU(),
+      cEffUnitPerTick: cEffU() * DT
+    };
+  }
+  function setCosmos(key, value) {
+    var v = Number(value);
+    if (!isFinite(v) || v <= 0 || COS_EDITABLE.indexOf(key) < 0) return false;
+    if (COS[key] === v) return true;
+    COS[key] = v;
+    cosmosLog.push({ tick: 0, type: 'cosmos.set', key: key, value: v });
+    renderCosmos();
+    return true;
+  }
+  function setCosmosScale(mode) {
+    var s = mode === 'si' ? 1 : 1e-7;
+    if (COS.cScale !== s) {
+      COS.cScale = s;
+      cosmosLog.push({ tick: 0, type: 'cosmos.scale', mode: mode, cScale: s });
+    }
+    renderCosmos();
+  }
+
+  var gCosmos = new T.Group();
+  gCosmos.name = 'cosmos';
+  scene.add(gCosmos);
+  var waveRing = new T.Mesh(
+    new T.RingGeometry(0.965, 1, 96).rotateX(-Math.PI / 2),
+    new T.MeshBasicMaterial({ color: COL.cyan, side: T.DoubleSide, transparent: true, opacity: 0.85 })
+  );
+  var waveSphere = new T.Mesh(
+    new T.SphereGeometry(1, 24, 16),
+    new T.MeshBasicMaterial({ color: COL.cyan, transparent: true, opacity: 0.12, wireframe: true })
+  );
+  var waveCore = new T.Mesh(
+    new T.SphereGeometry(2.2, 14, 10),
+    new T.MeshBasicMaterial({ color: COL.cyan, transparent: true, opacity: 0.9 })
+  );
+  gCosmos.add(waveRing); gCosmos.add(waveSphere); gCosmos.add(waveCore);
+  gCosmos.visible = false;
+  var pulse = null;
+  var cosmosStatusEl = document.getElementById('cosmos-status');
+  function emitPulse(x, z) {
+    pulse = { x: Number(x) || 0, y: 0, z: Number(z) || 0, t: 0 };
+    gCosmos.position.set(pulse.x, 0, pulse.z);
+    gCosmos.visible = true;
+    cosmosLog.push({ tick: 0, type: 'cosmos.pulse', x: pulse.x, z: pulse.z, cScale: COS.cScale });
+    renderCosmos();
+  }
+  function stepPulse(dtSec) {
+    if (!pulse) return;
+    pulse.t += dtSec;
+    var r = cEffU() * pulse.t;
+    if (r > HALF * 2.4) {
+      pulse = null;
+      gCosmos.visible = false;
+      cosmosStatusEl.textContent = '波前已越出平面边界';
+      return;
+    }
+    var k = Math.max(0.001, r);
+    waveRing.scale.set(k, 1, k);
+    waveSphere.scale.set(k, k, k);
+    var fade = Math.max(0.18, 1 - r / (HALF * 2.4));
+    waveRing.material.opacity = 0.85 * fade;
+    waveSphere.material.opacity = 0.12 * fade;
+    cosmosStatusEl.textContent = '波前 r ' + fmtNum(r) + ' u · 光速 ' + fmtSci(COS.c * COS.cScale) + ' m/s(观测)';
+  }
+  function renderCosmos() {
+    var d = cosmosDerived();
+    var set = function (id, text) { var e = document.getElementById(id); if (e) e.textContent = text; };
+    set('cos-alpha', (1 / d.alpha).toFixed(3));
+    set('cos-mu0', fmtSci(d.mu0) + ' H/m');
+    set('cos-lp', fmtSci(d.lPlanck) + ' m');
+    set('cos-rh', fmtSci(d.hubbleLength) + ' m');
+    set('cos-cross', fmtSci(d.crossPlaneSec) + ' s');
+    set('cos-fall', d.fall1sMeter.toFixed(2) + ' m');
+    var cInput = document.getElementById('cos-c');
+    if (cInput && document.activeElement !== cInput) cInput.value = String(COS.c);
+    document.querySelectorAll('#cosmos-scale button').forEach(function (b) {
+      b.classList.toggle('on', b.getAttribute('data-scale') === (COS.cScale === 1 ? 'si' : 'observable'));
+    });
+    if (!pulse) {
+      cosmosStatusEl.textContent = '观测光速 ' + fmtSci(COS.c * COS.cScale) + ' m/s · 每步 ' + fmtNum(d.cEffUnitPerTick) + ' u';
+    }
+  }
+  document.querySelectorAll('#tl-tabs button').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var tab = b.getAttribute('data-tab');
+      document.querySelectorAll('#tl-tabs button').forEach(function (x) { x.classList.toggle('on', x === b); });
+      ['base', 'cosmos', 'elements'].forEach(function (k) {
+        var p = document.getElementById('tl-' + k);
+        if (p) p.style.display = tab === k ? '' : 'none';
+      });
+      var bl = document.getElementById('hud-bl');
+      if (bl) bl.classList.toggle('tucked', tab === 'elements');
+    });
+  });
+  document.querySelectorAll('#cosmos-scale button').forEach(function (b) {
+    b.addEventListener('click', function () { setCosmosScale(b.getAttribute('data-scale')); });
+  });
+  COS_EDITABLE.forEach(function (key) {
+    var el = document.getElementById('cos-' + key);
+    if (!el) return;
+    el.addEventListener('change', function () {
+      if (!setCosmos(key, el.value)) {
+        el.value = String(COS[key]);
+        cosmosStatusEl.textContent = key + ' 需为正数';
+      }
+    });
+  });
+  document.getElementById('cos-pulse').addEventListener('click', function () {
+    var p = selectedAsset ? selectedAsset.group.position : { x: 0, z: 0 };
+    emitPulse(p.x, p.z);
+  });
+  renderCosmos();
+
   // ---------- 四角面板显隐（底部中央菜单：亮 = 显示，暗 = 收起） ----------
-  var CORNER_KEY = 'moe_world_base_corners';
-  var cornerState = { tl: true, tr: true, bl: true, br: true };
+  var CORNER_KEY = 'moe_world_base_corners_v2';
+  var cornerState = { tl: false, tr: false, bl: false, br: false };
   try {
     var savedCorners = JSON.parse(localStorage.getItem(CORNER_KEY) || '{}');
     ['tl', 'tr', 'bl', 'br'].forEach(function (k) {
@@ -523,6 +820,10 @@
     b.addEventListener('click', function () {
       var k = b.getAttribute('data-corner');
       cornerState[k] = !cornerState[k];
+      if (k === 'bl' && cornerState.bl) {
+        var bl = document.getElementById('hud-bl');
+        if (bl) bl.classList.remove('tucked');
+      }
       applyCorners();
     });
   });
@@ -530,11 +831,11 @@
 
   // ---------- 相机：自写轨道控制（拖拽旋转 / 滚轮缩放 / Ctrl+拖拽平移） ----------
   var VIEWS = {
-    oblique: { theta: 0.42, phi: 1.02, radius: 400 },
-    top: { theta: 0.0, phi: 0.1, radius: 470 },
-    side: { theta: 0.0, phi: 1.5, radius: 400 }
+    oblique: { theta: 0.48, phi: 1.12, radius: 225 },
+    top: { theta: 0.0, phi: 0.08, radius: 285 },
+    side: { theta: 0.0, phi: 1.48, radius: 205 }
   };
-  var HOME_LOOK = new T.Vector3(0, 6, 0);
+  var HOME_LOOK = new T.Vector3(0, 5, 0);
   var startView = 'oblique';
   try {
     var qv = new URLSearchParams(location.search).get('view');
@@ -609,7 +910,7 @@
       if (raycaster.ray.intersectPlane(dragPlane, pt)) {
         var nx = pt.x + assetDrag.offset.x;
         var nz = pt.z + assetDrag.offset.z;
-        // 默认吸附 20 格；按住 Shift 精细定位（不吸附）
+        // 默认吸附 4 m 细格；按住 Shift 精细定位（不吸附）
         if (!e.shiftKey) {
           nx = Math.round(nx / CELL) * CELL;
           nz = Math.round(nz / CELL) * CELL;
@@ -664,7 +965,7 @@
   canvas.addEventListener('contextmenu', function (e) { e.preventDefault(); });
   canvas.addEventListener('wheel', function (e) {
     e.preventDefault();
-    want.radius = Math.max(110, Math.min(700, want.radius * Math.exp(e.deltaY * 0.0012)));
+    want.radius = Math.max(35, Math.min(600, want.radius * Math.exp(e.deltaY * 0.0012)));
   }, { passive: false });
   canvas.addEventListener('dblclick', function () {
     resetView('oblique');
@@ -736,20 +1037,33 @@
         for (var i = 0; i < assets.length; i++) if (assets[i].id === id) { selectAsset(assets[i]); return true; }
         selectAsset(null);
         return false;
+      },
+      cosmos: {
+        constants: function () { return Object.assign({}, COS); },
+        derived: cosmosDerived,
+        get: function (key) { return COS[key]; },
+        set: setCosmos,
+        setScale: setCosmosScale,
+        causalDelay: causalDelay,
+        emitPulse: emitPulse,
+        log: function () { return cosmosLog.slice(); },
+        snapshot: function () { return { constants: Object.assign({}, COS), derived: cosmosDerived(), log: cosmosLog.slice() }; }
       }
     };
   };
   // ?demo=1 放一个可点选拖拽的示例素材；默认底座保持干净
   try {
     if (new URLSearchParams(location.search).get('demo') === '1') {
-      placeAsset({ id: 'demo-crate', name: '示例素材', x: 40, z: -20, w: 10, h: 10, d: 10 });
+      placeAsset({ id: 'demo-crate', name: '示例素材', x: 12, z: -8, w: 1, h: 1, d: 1 });
     }
   } catch (e) { /* 忽略 */ }
 
   var last = 0;
   function frame(t) {
+    var rawDt = Math.max(0, Math.min(0.25, (t - last) / 1000));
     var k = 1 - Math.exp(-(t - last) / 120) || 0.15;
     last = t;
+    stepPulse(rawDt);
     cur.theta += (want.theta - cur.theta) * k;
     cur.phi += (want.phi - cur.phi) * k;
     cur.radius += (want.radius - cur.radius) * k;
@@ -758,8 +1072,13 @@
     renderer.render(scene, camera);
     requestAnimationFrame(frame);
   }
+  /*__WORLD_RUNTIME__*/
   requestAnimationFrame(function (t) { last = t; frame(t); });
-})();
+})().catch(function (e) {
+  console.error('世界底座启动失败：', e);
+  var el = document.getElementById('tl-event');
+  if (el) { el.textContent = '世界启动异常：' + (e && e.message ? e.message : String(e)); el.classList.add('show'); }
+});
 </script>
 </body>
 </html>
